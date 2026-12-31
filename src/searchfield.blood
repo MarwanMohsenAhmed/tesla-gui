@@ -1,6 +1,6 @@
 namespace vitro_spike.searchfield
 
-// Component #8: SearchField (v0.7.0 + Ship Round 5 Stage 1 — Apple HIG / SwiftUI Liquid Glass SearchField)
+// Component #8: SearchField (v0.7.0 + Ship Round 5 Stage 2 — macOS 26 Liquid Glass Twin SearchField)
 // - HIG proportion floors (min collapsed_w 120, expanded_w >= collapsed_w, min height 32)
 // - Unified popover geometry (popover_rect + popover_row_rect shared between hit-testing and drawing — 0px drift)
 // - Keyboard navigation (Up/Down arrow recent selection, Enter submits highlighted item or query, Esc cancels)
@@ -14,6 +14,9 @@ pub const SEARCHFIELD_MIN_HEIGHT: f32 = 32.0
 pub const SEARCHFIELD_POPOVER_HEADER_H: f32 = 26.0
 pub const SEARCHFIELD_POPOVER_ROW_H: f32 = 30.0
 pub const SEARCHFIELD_POPOVER_BOTTOM_PAD: f32 = 8.0
+pub const SEARCHFIELD_SIZE_SMALL: i32 = 0
+pub const SEARCHFIELD_SIZE_REGULAR: i32 = 1
+pub const SEARCHFIELD_SIZE_LARGE: i32 = 2
 
 pub struct SearchFieldState {
     pub id: str,
@@ -25,8 +28,15 @@ pub struct SearchFieldState {
     pub just_submitted: bool,
     pub just_cancelled: bool,
     pub submitted_query: str,
+    pub group_id: i32,
+    pub smooth_min_k: f32,
     pub union_id: i32,
     pub in_group: bool,
+    pub material_preset: i32,
+    pub custom_tint_enabled: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
     pub width_spring: vitro_spike.spring.Spring1D,
     pub popover_spring: vitro_spike.spring.Spring1D,
     pub merge_spring: vitro_spike.spring.Spring1D,
@@ -54,6 +64,16 @@ pub fn effective_searchfield_height(height: f32) -> f32 {
     if height < SEARCHFIELD_MIN_HEIGHT { SEARCHFIELD_MIN_HEIGHT } else { height }
 }
 
+pub fn searchfield_preset_height(size_preset: i32) -> f32 {
+    if size_preset == SEARCHFIELD_SIZE_SMALL {
+        SEARCHFIELD_MIN_HEIGHT
+    } else if size_preset == SEARCHFIELD_SIZE_LARGE {
+        42.0
+    } else {
+        36.0
+    }
+}
+
 pub fn searchfield_new(
     id: str,
     x: f32,
@@ -78,6 +98,7 @@ pub fn searchfield_new(
     tf.cfg.secure_mode = false
     tf.skip_register_node = true
     tf.is_pill = true
+    tf.material_preset = vitro_spike.material.MATERIAL_REGULAR
 
     let rec: Vec<str> = ["LiquidLens", "GlassTabBar", "Inter font", "Spring physics"]
     SearchFieldState {
@@ -90,8 +111,15 @@ pub fn searchfield_new(
         just_submitted: false,
         just_cancelled: false,
         submitted_query: "",
+        group_id: 0,
+        smooth_min_k: 0.0,
         union_id: 0,
         in_group: false,
+        material_preset: vitro_spike.material.MATERIAL_REGULAR,
+        custom_tint_enabled: false,
+        tint_r: 0.18,
+        tint_g: 0.56,
+        tint_b: 1.00,
         width_spring: vitro_spike.spring.preset_search_expand(cw),
         popover_spring: vitro_spike.spring.preset_search_popover(0.0),
         merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
@@ -116,6 +144,24 @@ pub fn reposition_searchfield(
     sf.width_spring.target = target_w
     sf.width_spring.velocity = 0.0
     vitro_spike.textfield.reposition_textfield(mut sf.field, x, y, target_w, eh)
+}
+
+pub fn set_searchfield_material(mut sf: SearchFieldState, preset: i32) {
+    let p = vitro_spike.textfield.sanitize_textfield_material(preset)
+    sf.material_preset = p
+    sf.field.material_preset = p
+}
+
+pub fn set_searchfield_tint(mut sf: SearchFieldState, enabled: bool, r: f32, g: f32, b: f32) {
+    sf.custom_tint_enabled = enabled
+    sf.tint_r = clamp_f32(r, 0.0, 1.0)
+    sf.tint_g = clamp_f32(g, 0.0, 1.0)
+    sf.tint_b = clamp_f32(b, 0.0, 1.0)
+    vitro_spike.textfield.set_textfield_tint(mut sf.field, enabled, sf.tint_r, sf.tint_g, sf.tint_b)
+}
+
+pub fn set_searchfield_size_preset(mut sf: SearchFieldState, size_preset: i32) {
+    sf.field.height = searchfield_preset_height(size_preset)
 }
 
 pub fn is_searchfield_animating(sf: SearchFieldState) -> bool {
@@ -159,7 +205,7 @@ pub fn searchfield_damage_rect(sf: SearchFieldState) -> (f32, f32, f32, f32) {
     let (fx, fy, fw, fh) = vitro_spike.textfield.textfield_damage_rect(sf.field)
     if sf.popover_spring.value > 0.02 && sf.recent.len() > 0 {
         let (px, py, pw, ph) = popover_rect(sf)
-        let pad: f32 = 8.0
+        let pad: f32 = 12.0
         let min_x = min_f32(fx, px - pad)
         let min_y = min_f32(fy, py - pad)
         let max_x = max_f32(fx + fw, px + pw + pad)
@@ -207,6 +253,11 @@ pub fn update_searchfield_env(
     sf.field.cfg.max_length = sf.cfg.max_length
     sf.field.cfg.text_dir = sf.cfg.text_dir
     sf.field.cfg.secure_mode = false
+    sf.field.material_preset = vitro_spike.textfield.sanitize_textfield_material(sf.material_preset)
+    sf.field.custom_tint_enabled = sf.custom_tint_enabled
+    sf.field.tint_r = sf.tint_r
+    sf.field.tint_g = sf.tint_g
+    sf.field.tint_b = sf.tint_b
 
     let rec_n = sf.recent.len().to_i32()
     let pop_open = sf.popover_spring.value > 0.25 && rec_n > 0 && !sf.cfg.disabled
@@ -260,11 +311,13 @@ pub fn update_searchfield_env(
         }
     }
 
-    // 3. Esc cancels search, clears & collapses
+    // 3. Esc cancels search, clears & collapses (single-action guard: never double-fires into inner TextField or outer host)
     if !consumed && !ui_consumed && sf.field.focused && inp.key_escape != 0 {
         let _ = vitro_spike.textfield.clear_text(mut sf.field)
         sf.cfg.text = ""
         sf.field.focused = false
+        sf.field.selecting = false
+        sf.field.secure_revealed = false
         sf.keyboard_recent = -1
         sf.just_cancelled = true
         changed = true
@@ -344,11 +397,15 @@ pub fn update_searchfield_env(
     sf.field.width = sf.width_spring.value
     let pop_k = clamp_f32(sf.popover_spring.value, 0.0, 1.0) * 22.0
     if pop_k > 0.5 {
-        sf.field.group_id_override = 1
+        sf.field.group_id_override = if sf.group_id > 0 { sf.group_id } else { 1 }
         sf.field.smooth_min_k_override = pop_k
-    } else if !sf.in_group {
+    } else {
         sf.field.group_id_override = 0
         sf.field.smooth_min_k_override = 0.0
+        sf.field.group_id = sf.group_id
+        sf.field.in_group = sf.in_group
+        sf.field.smooth_min_k = sf.smooth_min_k
+        sf.field.merge_spring = sf.merge_spring
     }
 
     (changed, consumed, clip_out)
@@ -404,45 +461,69 @@ pub fn draw_searchfield_env(
     vitro_spike.textfield.draw_textfield_env(sf.field, glass_cfg, env, mut reg)
     vitro_spike.meta.register_node(mut reg, sf.id, "SearchField", sf.field.x, sf.field.y, ew, eh)
 
-    // 2. Crisp SF-style magnifying glass (RTL-aware leading edge + Light/Dark adaptive ink)
-    let mx = if sf.cfg.text_dir == 1 { sf.field.x + ew - 18.0 } else { sf.field.x + 18.0 }
+    // 2. Crisp SF-style magnifying glass (RTL-mirrored lens + handle & Light/Dark adaptive ink)
+    let is_rtl = sf.cfg.text_dir == 1
+    let mx = if is_rtl { sf.field.x + ew - 18.0 } else { sf.field.x + 18.0 }
     let my = sf.field.y + eh * 0.5
     let foc = clamp_f32(sf.field.focus_spring.value, 0.0, 1.0)
     let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
     let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
-    let (acc_r, acc_g, acc_b) = vitro_spike.material.adaptive_active_accent_rgb(0.18, 0.56, 1.00, env)
+    let src_tr: f32 = if sf.custom_tint_enabled { sf.tint_r } else { 0.18 }
+    let src_tg: f32 = if sf.custom_tint_enabled { sf.tint_g } else { 0.56 }
+    let src_tb: f32 = if sf.custom_tint_enabled { sf.tint_b } else { 1.00 }
+    let (acc_r, acc_g, acc_b) = vitro_spike.material.adaptive_active_accent_rgb(src_tr, src_tg, src_tb, env)
     let mr = sec_r + (acc_r - sec_r) * foc
     let mg = sec_g + (acc_g - sec_g) * foc
     let mb = sec_b + (acc_b - sec_b) * foc
     let ma: f32 = if sf.cfg.disabled { 0.40 } else if env.increase_contrast { 0.96 } else { 0.84 + 0.14 * foc }
+    let lens_x: f32 = if is_rtl { mx - 3.8 } else { mx - 5.8 }
+    let h1_x: f32 = if is_rtl { mx - 4.2 } else { mx + 2.0 }
+    let h2_x: f32 = if is_rtl { mx - 6.0 } else { mx + 3.8 }
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: mx - 5.8, y: my - 6.0, w: 9.6, h: 9.6, radius: 4.8,
+        x: lens_x, y: my - 6.0, w: 9.6, h: 9.6, radius: 4.8,
         r: 0.0, g: 0.0, b: 0.0, a: 0.0,
         border_px: 1.5, br: mr, bg: mg, bb: mb, ba: ma,
         _pad0: 0.0, _pad1: 0.0,
     })
-    // Diagonal 45-degree handle segments
+    // Diagonal 45-degree handle segments (mirrored bottom-left in RTL, bottom-right in LTR)
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: mx + 2.0, y: my + 1.8, w: 2.2, h: 2.2, radius: 0.9,
+        x: h1_x, y: my + 1.8, w: 2.2, h: 2.2, radius: 0.9,
         r: mr, g: mg, b: mb, a: ma,
         border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
         _pad0: 0.0, _pad1: 0.0,
     })
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: mx + 3.8, y: my + 3.6, w: 2.2, h: 2.2, radius: 0.9,
+        x: h2_x, y: my + 3.6, w: 2.2, h: 2.2, radius: 0.9,
         r: mr, g: mg, b: mb, a: ma,
         border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
         _pad0: 0.0, _pad1: 0.0,
     })
 
-    // 3. Recent-searches airy Tahoe Regular glass popover with smooth-min droplet merge (group_id = 1)
+    // 3. Recent-searches airy Tahoe Liquid Glass popover with smooth-min droplet merge
     let pop_t = clamp_f32(sf.popover_spring.value, 0.0, 1.0)
     if pop_t > 0.06 && sf.recent.len() > 0 {
         let (px, py, pw, ph) = popover_rect(sf)
         vitro_spike.meta.register_node(mut reg, "${sf.id}_popover", "SearchPopover", px, py, pw, ph)
 
+        let pop_is_clear = sf.material_preset == vitro_spike.material.MATERIAL_CLEAR
+        let pop_preset = if pop_is_clear {
+            vitro_spike.material.MATERIAL_CLEAR
+        } else {
+            vitro_spike.material.MATERIAL_REGULAR
+        }
+
+        // Floating two-layer elevation + lift shadow under the Liquid Glass popover
+        vitro_spike.material.push_glass_shadow(
+            px, py, pw, ph, 14.0,
+            pop_t * 0.85, 0.0, sf.cfg.disabled, pop_is_clear, env,
+        )
+        vitro_spike.material.push_lens_lift_shadow(
+            px + pw * 0.5, py + ph * 0.5, pw, ph, 14.0,
+            pop_t * 0.65, sf.cfg.disabled, env,
+        )
+
         let pop_mat = vitro_spike.material.resolve_adaptive_material(
-            vitro_spike.material.MATERIAL_REGULAR,
+            pop_preset,
             glass_cfg,
             1.0,
             0.0,
@@ -450,6 +531,9 @@ pub fn draw_searchfield_env(
             0.30 * pop_t,
             env,
         )
+        if sf.custom_tint_enabled {
+            pop_mat = vitro_spike.material.with_tint(pop_mat, sf.tint_r, sf.tint_g, sf.tint_b)
+        }
         let pop_pill = vitro_spike.material.build_pill(
             pop_mat,
             px + pw * 0.5,
@@ -464,17 +548,41 @@ pub fn draw_searchfield_env(
             0,
             0,
         )
-        pop_pill.group_id = 1
+        pop_pill.group_id = if sf.group_id > 0 { sf.group_id } else { 1 }
         vitro_spike.host.VitroHost.push_pill(pop_pill)
 
-        // Adaptive Tahoe vibrancy veil matching Menu popovers
+        // Adaptive Tahoe vibrancy veil + directional dual-lobe specular rim matching Menu popovers
         vitro_spike.material.push_material_veil(pop_mat, px, py, pw, ph, 14.0, pop_t * 1.45, 1.0)
+        vitro_spike.material.push_specular_rim(
+            px, py, pw, ph, 14.0,
+            pop_mat.rim_intensity, pop_t * 0.45, 0.0, sf.cfg.disabled, env,
+        )
 
         if pop_t > 0.35 {
             let ta = clamp_f32((pop_t - 0.35) / 0.65, 0.0, 1.0)
             let hdr_a: f32 = (if env.increase_contrast { 0.88 } else { 0.68 }) * ta
             vitro_spike.host.VitroHost.set_ui_clip(px + 4.0, py + 4.0, max_f32(16.0, pw - 8.0), max_f32(12.0, ph - 8.0))
-            vitro_spike.host.draw_text(px + 13.0, py + 8.0, 0.94, "Recent Searches", sec_r, sec_g, sec_b, hdr_a)
+            let hdr_text = "Recent Searches"
+            let hdr_x: f32 = if is_rtl {
+                let hw = vitro_spike.font_metrics.measure_text_width_for(sf.field.font_family, 0.94, hdr_text)
+                px + pw - 13.0 - hw
+            } else {
+                px + 13.0
+            }
+            vitro_spike.host.draw_text(hdr_x, py + 8.0, 0.94, hdr_text, sec_r, sec_g, sec_b, hdr_a)
+
+            // Adaptive hairline divider separating header from recent items
+            let (div_r, div_g, div_b, div_a) = vitro_spike.material.adaptive_divider_rgba(env)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: px + 10.0,
+                y: py + SEARCHFIELD_POPOVER_HEADER_H - 1.0,
+                w: max_f32(16.0, pw - 20.0),
+                h: 1.0,
+                radius: 0.5,
+                r: div_r, g: div_g, b: div_b, a: div_a * ta,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
 
             let row_scale: f32 = 1.14
             let cap_h = vitro_spike.font_metrics.text_cap_height_for(sf.field.font_family, row_scale)
@@ -487,9 +595,12 @@ pub fn draw_searchfield_env(
                 let is_hi = (sf.hovered_recent == idx_i) || (sf.keyboard_recent == idx_i)
                 if is_hi {
                     let hi_a: f32 = (if env.increase_contrast { 0.84 } else if light_bg { 0.78 } else { 0.62 }) * ta
+                    let hi_r: f32 = if sf.custom_tint_enabled { sf.tint_r } else { 0.14 }
+                    let hi_g: f32 = if sf.custom_tint_enabled { sf.tint_g } else { 0.50 }
+                    let hi_b: f32 = if sf.custom_tint_enabled { sf.tint_b } else { 1.00 }
                     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
                         x: rx, y: ry, w: rw, h: rh, radius: 7.5,
-                        r: 0.14, g: 0.50, b: 1.00, a: hi_a,
+                        r: hi_r, g: hi_g, b: hi_b, a: hi_a,
                         border_px: if env.increase_contrast { 1.2 } else { 0.8 },
                         br: 0.68, bg: 0.88, bb: 1.00, ba: 0.55 * ta,
                         _pad0: 0.0, _pad1: 0.0,

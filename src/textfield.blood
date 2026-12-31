@@ -1,6 +1,6 @@
 namespace vitro_spike.textfield
 
-// Component #7: TextField (v0.7.0 + Ship Round 5 Stage 1 — Apple HIG / SwiftUI Liquid Glass TextField & SecureField)
+// Component #7: TextField (v0.7.0 + Ship Round 5 Stage 2 — macOS 26 Liquid Glass Twin TextField & SecureField)
 // - HIG proportions & geometry floors (min 88x28, optical font centering, unified update/draw bounds — 0px drift)
 // - Pixel-aligned caret (hidden during selection, line-height proportional, smooth zero-overshoot glide)
 // - Selection (drag, Shift+Arrows, Ctrl+Left/Right word jump, Ctrl+Backspace/Delete word erase, double/triple click)
@@ -17,6 +17,9 @@ pub const TEXTFIELD_UNDO_CAP: i32 = 64
 pub const TEXTFIELD_UNDO_COALESCE_SEC: f32 = 0.60
 pub const TEXTFIELD_DBLCLICK_SEC: f32 = 0.38
 pub const TEXTFIELD_BLINK_PERIOD_SEC: f32 = 0.54
+pub const TEXTFIELD_SIZE_SMALL: i32 = 0
+pub const TEXTFIELD_SIZE_REGULAR: i32 = 1
+pub const TEXTFIELD_SIZE_LARGE: i32 = 2
 
 pub struct TextFieldState {
     pub id: str,
@@ -55,8 +58,17 @@ pub struct TextFieldState {
     pub click_count: i32,
     pub click_timer: f32,
     pub last_click_x: f32,
+    pub group_id: i32,
+    pub smooth_min_k: f32,
     pub union_id: i32,
     pub in_group: bool,
+    pub material_preset: i32,
+    pub custom_tint_enabled: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
     pub caret_blink_spring: vitro_spike.spring.Spring1D,
     pub caret_x_spring: vitro_spike.spring.Spring1D,
     pub focus_spring: vitro_spike.spring.Spring1D,
@@ -91,6 +103,26 @@ pub fn effective_textfield_size(width: f32, height: f32) -> (f32, f32) {
     let w = if width < TEXTFIELD_MIN_WIDTH { TEXTFIELD_MIN_WIDTH } else { width }
     let h = if height < TEXTFIELD_MIN_HEIGHT { TEXTFIELD_MIN_HEIGHT } else { height }
     (w, h)
+}
+
+pub fn textfield_preset_height(size_preset: i32) -> f32 {
+    if size_preset == TEXTFIELD_SIZE_SMALL {
+        28.0
+    } else if size_preset == TEXTFIELD_SIZE_LARGE {
+        42.0
+    } else {
+        TEXTFIELD_DEFAULT_HEIGHT
+    }
+}
+
+pub fn sanitize_textfield_material(preset: i32) -> i32 {
+    if preset == vitro_spike.material.MATERIAL_REGULAR ||
+       preset == vitro_spike.material.MATERIAL_CLEAR ||
+       preset == vitro_spike.material.MATERIAL_CHROME {
+        preset
+    } else {
+        vitro_spike.material.MATERIAL_CHROME
+    }
 }
 
 pub fn textfield_text_scale(height: f32) -> f32 {
@@ -271,7 +303,7 @@ pub fn textfield_text_origin_x(tf: TextFieldState, total_px: f32) -> f32 {
 
 pub fn textfield_damage_rect(tf: TextFieldState) -> (f32, f32, f32, f32) {
     let (ew, eh) = effective_textfield_size(tf.width, tf.height)
-    let pad: f32 = 8.0 // covers outer focus ring + subtle drop shadow
+    let pad: f32 = 10.0 // covers two-layer Liquid Glass shadow + outer focus ring + specular rim
     (tf.x - pad, tf.y - pad, ew + pad * 2.0, eh + pad * 2.0)
 }
 
@@ -348,8 +380,17 @@ pub fn textfield_new(
         click_count: 0,
         click_timer: 0.0,
         last_click_x: 0.0,
+        group_id: 0,
+        smooth_min_k: 0.0,
         union_id: 0,
         in_group: false,
+        material_preset: vitro_spike.material.MATERIAL_CHROME,
+        custom_tint_enabled: false,
+        tint_r: 0.16,
+        tint_g: 0.52,
+        tint_b: 1.00,
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
         caret_blink_spring: vitro_spike.spring.preset_caret_blink(0.0),
         caret_x_spring: vitro_spike.spring.preset_caret_slide(init_cx),
         focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
@@ -368,6 +409,21 @@ pub fn reposition_textfield(mut tf: TextFieldState, x: f32, y: f32, width: f32, 
     tf.y = y
     tf.width = ew
     tf.height = eh
+}
+
+pub fn set_textfield_material(mut tf: TextFieldState, preset: i32) {
+    tf.material_preset = sanitize_textfield_material(preset)
+}
+
+pub fn set_textfield_tint(mut tf: TextFieldState, enabled: bool, r: f32, g: f32, b: f32) {
+    tf.custom_tint_enabled = enabled
+    tf.tint_r = clamp_f32(r, 0.0, 1.0)
+    tf.tint_g = clamp_f32(g, 0.0, 1.0)
+    tf.tint_b = clamp_f32(b, 0.0, 1.0)
+}
+
+pub fn set_textfield_size_preset(mut tf: TextFieldState, size_preset: i32) {
+    tf.height = textfield_preset_height(size_preset)
 }
 
 pub fn has_selection(tf: TextFieldState) -> bool {
@@ -870,8 +926,14 @@ pub fn update_textfield_env(
         tf.secure_revealed = false
         tf.clear_hovered = false
         tf.reveal_hovered = false
+        tf.ptr_norm_x = 0.5
+        tf.ptr_norm_y = 0.5
     } else {
         tf.hovered = inside
+        if inside || tf.selecting {
+            tf.ptr_norm_x = clamp_f32((inp.mouse_x - tf.x) / ew, 0.0, 1.0)
+            tf.ptr_norm_y = clamp_f32((inp.mouse_y - tf.y) / eh, 0.0, 1.0)
+        }
 
         if inp.mouse_just_pressed != 0 {
             if over_clear {
@@ -1075,7 +1137,8 @@ pub fn update_textfield_env(
                 commit_undo_boundary(mut tf)
                 consumed = true
             }
-            if inp.key_escape != 0 && !ui_consumed {
+            // Esc single-action guard: never double-fire if already consumed in this frame
+            if !consumed && !ui_consumed && inp.key_escape != 0 {
                 tf.focused = false
                 tf.selecting = false
                 tf.secure_revealed = false
@@ -1208,9 +1271,18 @@ pub fn draw_textfield_env(
     let corner_r = textfield_corner_radius(eh, tf.is_pill)
     let scale = textfield_text_scale(eh)
 
-    // 1. Adaptive Tahoe Chrome glass shell via resolve_adaptive_material
+    let mat_preset = sanitize_textfield_material(tf.material_preset)
+    let is_clear = mat_preset == vitro_spike.material.MATERIAL_CLEAR
+
+    // 0. Two-layer macOS 26 Liquid Glass shadow (contact + ambient elevation)
+    vitro_spike.material.push_glass_shadow(
+        tf.x, tf.y, ew, eh, corner_r,
+        hov, foc * 0.35, tf.cfg.disabled, is_clear, env,
+    )
+
+    // 1. Adaptive Tahoe Liquid Glass shell via resolve_adaptive_material (Chrome / Regular / Clear)
     let mat = vitro_spike.material.resolve_adaptive_material(
-        vitro_spike.material.MATERIAL_CHROME,
+        mat_preset,
         glass_cfg,
         1.0,
         0.0,
@@ -1220,9 +1292,24 @@ pub fn draw_textfield_env(
     )
     if err > 0.25 {
         mat = vitro_spike.material.with_tint(mat, 0.98, 0.34, 0.38)
+    } else if tf.custom_tint_enabled {
+        mat = vitro_spike.material.with_tint(mat, tf.tint_r, tf.tint_g, tf.tint_b)
     }
-    let eff_k = if tf.smooth_min_k_override > 0.5 { tf.smooth_min_k_override } else { tf.merge_spring.value }
-    let eff_group = if tf.group_id_override > 0 && eff_k > 0.5 { tf.group_id_override } else { 0 }
+    let use_override = tf.group_id_override > 0 && tf.smooth_min_k_override > 0.5
+    let eff_k: f32 = if use_override {
+        tf.smooth_min_k_override
+    } else if tf.in_group || tf.merge_spring.value > 0.5 {
+        tf.merge_spring.value
+    } else {
+        0.0
+    }
+    let eff_group: i32 = if use_override {
+        tf.group_id_override
+    } else if tf.group_id > 0 && eff_k > 0.5 {
+        tf.group_id
+    } else {
+        0
+    }
     let pill = vitro_spike.material.build_pill(
         mat,
         tf.x + ew * 0.5,
@@ -1240,11 +1327,27 @@ pub fn draw_textfield_env(
     pill.group_id = eff_group
     vitro_spike.host.VitroHost.push_pill(pill)
 
+    // Vibrancy veil for Regular / Clear floating glass pills (matches Tahoe toolbar controls)
+    if mat_preset != vitro_spike.material.MATERIAL_CHROME {
+        vitro_spike.material.push_material_veil(mat, tf.x, tf.y, ew, eh, corner_r, 0.48, 0.0)
+    }
+
+    // Resolve contrast-safe accent RGB (custom tint or canonical Apple system blue)
+    let base_acc_r: f32 = if tf.custom_tint_enabled { tf.tint_r } else if light_bg { 0.10 } else { 0.26 }
+    let base_acc_g: f32 = if tf.custom_tint_enabled { tf.tint_g } else if light_bg { 0.44 } else { 0.64 }
+    let base_acc_b: f32 = if tf.custom_tint_enabled { tf.tint_b } else if light_bg { 0.94 } else { 1.00 }
+
     // 2. Adaptive Tahoe recessed input well (Light/Dark + Reduce Transparency + Increase Contrast)
     let well_r: f32 = if light_bg { 0.96 - 0.04 * err } else { 0.08 + 0.14 * err }
     let well_g: f32 = if light_bg { 0.97 - 0.10 * err } else { 0.10 }
     let well_b: f32 = if light_bg { 0.99 - 0.10 * err } else { 0.16 }
-    let base_well_a: f32 = if light_bg {
+    let base_well_a: f32 = if is_clear {
+        if light_bg {
+            if env.reduce_transparency { 0.80 } else { 0.36 }
+        } else {
+            if env.reduce_transparency { 0.74 } else { 0.26 }
+        }
+    } else if light_bg {
         if env.reduce_transparency { 0.84 } else { 0.52 }
     } else {
         if env.reduce_transparency { 0.78 } else { 0.38 }
@@ -1259,7 +1362,7 @@ pub fn draw_textfield_env(
     let br: f32 = if err > 0.25 {
         if light_bg { 0.84 } else { 0.98 }
     } else if foc > 0.15 {
-        if light_bg { 0.10 } else { 0.26 }
+        base_acc_r
     } else if light_bg {
         0.10
     } else {
@@ -1268,7 +1371,7 @@ pub fn draw_textfield_env(
     let bg: f32 = if err > 0.25 {
         if light_bg { 0.16 } else { 0.30 }
     } else if foc > 0.15 {
-        if light_bg { 0.44 } else { 0.64 }
+        base_acc_g
     } else if light_bg {
         0.12
     } else {
@@ -1277,7 +1380,7 @@ pub fn draw_textfield_env(
     let bb: f32 = if err > 0.25 {
         if light_bg { 0.20 } else { 0.34 }
     } else if foc > 0.15 {
-        if light_bg { 0.94 } else { 1.00 }
+        base_acc_b
     } else if light_bg {
         0.18
     } else {
@@ -1306,9 +1409,54 @@ pub fn draw_textfield_env(
         _pad0: 0.0, _pad1: 0.0,
     })
 
-    // 2b. Apple HIG contrast-safe concentric outer focus ring (with white halo in Increase Contrast)
+    // 2a. Subtle inner top recess bevel so TextField reads as inset beneath Liquid Glass rim
+    if !tf.cfg.disabled && !env.increase_contrast {
+        let rec_inset = min_f32(corner_r * 0.65, ew * 0.24)
+        let rec_w = max_f32(ew - rec_inset * 2.0, ew * 0.35)
+        let rec_a: f32 = (if light_bg { 0.07 } else { 0.16 }) * (1.0 - foc * 0.45)
+        if rec_a > 0.008 && rec_w > 6.0 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: tf.x + (ew - rec_w) * 0.5,
+                y: tf.y + 1.8,
+                w: rec_w,
+                h: 1.0,
+                radius: 0.5,
+                r: 0.01, g: 0.02, b: 0.04, a: rec_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // 2b. Directional dual-lobe specular rim + pointer-tracking illumination shimmer (0 rects at idle)
+    vitro_spike.material.push_specular_rim(
+        tf.x, tf.y, ew, eh, corner_r,
+        mat.rim_intensity, hov, foc * 0.35, tf.cfg.disabled, env,
+    )
+    if !tf.cfg.disabled {
+        vitro_spike.material.push_pointer_shimmer(
+            tf.x, tf.y, ew, eh,
+            tf.ptr_norm_x, tf.ptr_norm_y, hov, foc * 0.25, env,
+        )
+    }
+
+    // 2c. Apple HIG contrast-safe concentric outer focus ring (with white halo in Increase Contrast)
     if foc > 0.01 && !tf.cfg.disabled {
         if err > 0.25 {
+            if env.increase_contrast {
+                let sep_out: f32 = 1.0
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: tf.x - sep_out,
+                    y: tf.y - sep_out,
+                    w: ew + sep_out * 2.0,
+                    h: eh + sep_out * 2.0,
+                    radius: corner_r + sep_out,
+                    r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                    border_px: 1.2,
+                    br: 1.0, bg: 1.0, bb: 1.0, ba: 0.85 * foc,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
             let outset: f32 = if env.increase_contrast { 2.6 } else { 2.0 }
             let stroke: f32 = if env.increase_contrast { 3.0 } else { 2.4 }
             vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
@@ -1319,7 +1467,35 @@ pub fn draw_textfield_env(
                 radius: corner_r + outset,
                 r: 0.0, g: 0.0, b: 0.0, a: 0.0,
                 border_px: stroke,
-                br: 0.96, bg: 0.26, bb: 0.30, ba: 0.88 * foc,
+                br: 0.96, bg: 0.26, bb: 0.30, ba: (if env.increase_contrast { 0.98 } else { 0.88 }) * foc,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        } else if tf.custom_tint_enabled {
+            if env.increase_contrast {
+                let sep_out: f32 = 1.0
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: tf.x - sep_out,
+                    y: tf.y - sep_out,
+                    w: ew + sep_out * 2.0,
+                    h: eh + sep_out * 2.0,
+                    radius: corner_r + sep_out,
+                    r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                    border_px: 1.2,
+                    br: 1.0, bg: 1.0, bb: 1.0, ba: 0.85 * foc,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+            let outset: f32 = if env.increase_contrast { 2.6 } else { 2.0 }
+            let stroke: f32 = if env.increase_contrast { 3.0 } else { 2.5 }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: tf.x - outset,
+                y: tf.y - outset,
+                w: ew + outset * 2.0,
+                h: eh + outset * 2.0,
+                radius: corner_r + outset,
+                r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                border_px: stroke,
+                br: tf.tint_r, bg: tf.tint_g, bb: tf.tint_b, ba: (if env.increase_contrast { 0.98 } else { 0.88 }) * foc,
                 _pad0: 0.0, _pad1: 0.0,
             })
         } else {
@@ -1348,9 +1524,9 @@ pub fn draw_textfield_env(
         let x0 = measure_display_prefix_px(tf, scale, lo)
         let x1 = measure_display_prefix_px(tf, scale, hi)
         if x1 - x0 > 1.0 {
-            let sel_r: f32 = if err > 0.25 { 0.96 } else if light_bg { 0.10 } else { 0.20 }
-            let sel_g: f32 = if err > 0.25 { 0.28 } else if light_bg { 0.48 } else { 0.56 }
-            let sel_b: f32 = if err > 0.25 { 0.34 } else if light_bg { 1.00 } else { 1.00 }
+            let sel_r: f32 = if err > 0.25 { 0.96 } else if tf.custom_tint_enabled { tf.tint_r } else if light_bg { 0.10 } else { 0.20 }
+            let sel_g: f32 = if err > 0.25 { 0.28 } else if tf.custom_tint_enabled { tf.tint_g } else if light_bg { 0.48 } else { 0.56 }
+            let sel_b: f32 = if err > 0.25 { 0.34 } else if tf.custom_tint_enabled { tf.tint_b } else if light_bg { 1.00 } else { 1.00 }
             let sel_a: f32 = if env.increase_contrast { 0.52 } else if light_bg { 0.28 } else { 0.42 }
             vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
                 x: origin_x + x0,
@@ -1406,9 +1582,9 @@ pub fn draw_textfield_env(
     // 5. Spring-blinking caret (Apple HIG: hidden while selection is non-empty, 2px rounded bar tracking line_h)
     let blink_a = clamp_f32(tf.caret_blink_spring.value * foc, 0.0, 1.0)
     if blink_a > 0.03 && !tf.cfg.disabled && !has_selection(tf) {
-        let caret_r: f32 = if err > 0.25 { 0.98 } else if light_bg { 0.04 } else { 0.30 }
-        let caret_g: f32 = if err > 0.25 { 0.28 } else if light_bg { 0.44 } else { 0.72 }
-        let caret_b: f32 = if err > 0.25 { 0.34 } else if light_bg { 0.98 } else { 1.00 }
+        let caret_r: f32 = if err > 0.25 { 0.98 } else if tf.custom_tint_enabled { tf.tint_r } else if light_bg { 0.04 } else { 0.30 }
+        let caret_g: f32 = if err > 0.25 { 0.28 } else if tf.custom_tint_enabled { tf.tint_g } else if light_bg { 0.44 } else { 0.72 }
+        let caret_b: f32 = if err > 0.25 { 0.34 } else if tf.custom_tint_enabled { tf.tint_b } else if light_bg { 0.98 } else { 1.00 }
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: origin_x + tf.caret_x_spring.value,
             y: line_y,
@@ -1462,20 +1638,30 @@ pub fn draw_textfield_env(
     if clr_a > 0.05 {
         let (cx, cy) = textfield_clear_center(tf)
         vitro_spike.meta.register_node(mut reg, "${tf.id}_clear", "ClearButton", cx - 8.5, cy - 8.5, 17.0, 17.0)
-        let cbg_c: f32 = if light_bg { 0.08 } else { 1.0 }
-        let cbg_a: f32 = (if tf.clear_hovered { 0.34 } else { 0.22 }) * clr_a
+        let cbg_c: f32 = if light_bg { 0.12 } else { 0.96 }
+        let cbg_a: f32 = (if env.increase_contrast {
+            if tf.clear_hovered { 0.86 } else { 0.74 }
+        } else if light_bg {
+            if tf.clear_hovered { 0.44 } else { 0.30 }
+        } else {
+            if tf.clear_hovered { 0.38 } else { 0.26 }
+        }) * clr_a
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: cx - 7.5, y: cy - 7.5, w: 15.0, h: 15.0, radius: 7.5,
             r: cbg_c, g: cbg_c, b: cbg_c, a: cbg_a,
             border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
             _pad0: 0.0, _pad1: 0.0,
         })
-        let ca = 0.92 * clr_a
-        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 2.8, y: cy - 2.8, w: 1.8, h: 1.8, radius: 0.7, r: fg_r, g: fg_g, b: fg_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
-        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx + 1.0, y: cy - 2.8, w: 1.8, h: 1.8, radius: 0.7, r: fg_r, g: fg_g, b: fg_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
-        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 1.0, y: cy - 1.0, w: 2.0, h: 2.0, radius: 0.8, r: fg_r, g: fg_g, b: fg_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
-        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 2.8, y: cy + 1.0, w: 1.8, h: 1.8, radius: 0.7, r: fg_r, g: fg_g, b: fg_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
-        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx + 1.0, y: cy + 1.0, w: 1.8, h: 1.8, radius: 0.7, r: fg_r, g: fg_g, b: fg_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        // Inverted high-contrast X ink so clear badge stays legible on Light, Dark, and Increase Contrast
+        let x_r: f32 = if light_bg { 0.99 } else if env.increase_contrast { 0.06 } else { 0.98 }
+        let x_g: f32 = if light_bg { 0.99 } else if env.increase_contrast { 0.08 } else { 0.99 }
+        let x_b: f32 = if light_bg { 1.00 } else if env.increase_contrast { 0.12 } else { 1.00 }
+        let ca = 0.96 * clr_a
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 2.8, y: cy - 2.8, w: 1.8, h: 1.8, radius: 0.7, r: x_r, g: x_g, b: x_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx + 1.0, y: cy - 2.8, w: 1.8, h: 1.8, radius: 0.7, r: x_r, g: x_g, b: x_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 1.0, y: cy - 1.0, w: 2.0, h: 2.0, radius: 0.8, r: x_r, g: x_g, b: x_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 2.8, y: cy + 1.0, w: 1.8, h: 1.8, radius: 0.7, r: x_r, g: x_g, b: x_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx + 1.0, y: cy + 1.0, w: 1.8, h: 1.8, radius: 0.7, r: x_r, g: x_g, b: x_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
     }
 }
 
