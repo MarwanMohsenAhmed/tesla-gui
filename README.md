@@ -1,5 +1,7 @@
 # Tesla GUI — Liquid Glass UI library for Blood (component #1: GlassSurface spike)
 
+![GlassSurface spike running on Windows / Vega iGPU at 57 FPS](docs/glasssurface-windows-vega.png)
+
 **Pinned Toolchain:** Blood `0.0.28` + `wgpu-native v29.0.1.1` (C FFI)  
 **Target:** Windows 10/11 x86-64 (Win32 `WindowShell` + D3D12/Vulkan — verdict machine: Ryzen 5 3400G, Vega 11 iGPU, 16 GB RAM); Linux x86-64 headless Vulkan verification.
 
