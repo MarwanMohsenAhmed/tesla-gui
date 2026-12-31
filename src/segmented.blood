@@ -1,10 +1,24 @@
 namespace vitro_spike.segmented
 
-// Component #5: SegmentedControl (v0.7.2 — macOS Tahoe Segmented Picker + Shared GlassMaterial)
-// - Airy Tahoe Chrome glass shell (never heavy dark charcoal) with luminous LiquidLens
-//   selection capsule wired through shared GlassMaterial presets.
-// - Smoothstep separator alpha fade eliminates binary pop/flicker during spring overshoot.
-// - SF-style vector icons + Inter/Noto measured text alignment.
+// Component #5: SegmentedControl (Ship Round 4 Stage 1 — Apple HIG / SwiftUI Liquid Glass)
+// - HIG-calibrated capsule proportions (28px Small / 34px Regular / 40px Large, >=44px hit target).
+// - Adaptive Chrome shell + smooth rest-to-active LiquidLens selection capsule via shared GlassMaterial.
+// - Grab-offset preserved drag with soft rubber-band overdrag, resolution-independent flick snap,
+//   and clean tap commit without stray cursor velocity injection.
+// - Full GlassAppearanceEnv adaptation (light/dark backdrop ink & dividers, Tinted Mode,
+//   Reduce Transparency, Increase Contrast, Reduce Motion critical damping).
+// - Keyboard navigation (Left/Right/Home/End/Escape), control-level disabled state, per-segment
+//   hover wash, tail-ellipsis truncation, optical vertical centering, focus ring, and GlassEffectContainer sync.
+
+pub const SEGMENTED_HEIGHT_SMALL: f32 = 28.0
+pub const SEGMENTED_HEIGHT_REGULAR: f32 = 34.0
+pub const SEGMENTED_HEIGHT_LARGE: f32 = 40.0
+pub const SEGMENTED_MIN_HEIGHT_PX: f32 = 28.0
+pub const SEGMENTED_MIN_SEG_WIDTH_PX: f32 = 44.0
+pub const SEGMENTED_MIN_HIT_TARGET_PX: f32 = 44.0
+pub const SEGMENTED_INNER_PAD_PX: f32 = 3.0
+pub const SEGMENTED_DRAG_THRESHOLD_PX: f32 = 5.0
+pub const SEGMENTED_MAX_OVERDRAG_SLOTS: f32 = 0.14
 
 pub struct SegmentItem {
     pub id: str,
@@ -25,15 +39,29 @@ pub struct SegmentedControlState {
     pub pressed: bool,
     pub dragging: bool,
     pub focused: bool,
+    pub disabled: bool,
+    pub pressed_idx: i32,
+    pub drag_origin_idx: i32,
+    pub drag_grab_offset_slots: f32,
     pub press_start_x: f32,
     pub drag_start_slot: f32,
     pub drag_slot: f32,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
     pub slide_spring: vitro_spike.spring.Spring1D,
     pub lens_spring: vitro_spike.spring.Spring1D,
     pub stretch_spring: vitro_spike.spring.Spring1D,
     pub hover_spring: vitro_spike.spring.Spring1D,
     pub focus_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub seg_hover_spring: vitro_spike.spring.Spring1D,
     pub font_family: i32,
+    pub env: vitro_spike.material.GlassAppearanceEnv,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub merge_spring: vitro_spike.spring.Spring1D,
 }
 
 fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
@@ -44,9 +72,64 @@ fn abs_f32(v: f32) -> f32 {
     if v < 0.0 { 0.0 - v } else { v }
 }
 
+fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
 fn smoothstep_f32(e0: f32, e1: f32, x: f32) -> f32 {
     let t = clamp_f32((x - e0) / (e1 - e0), 0.0, 1.0)
     t * t * (3.0 - 2.0 * t)
+}
+
+fn rubber_band_slot(raw_slot: f32, max_slot: f32, reduce_motion: bool) -> f32 {
+    if reduce_motion {
+        return clamp_f32(raw_slot, 0.0, max_slot)
+    }
+    if raw_slot < 0.0 {
+        let over = 0.0 - raw_slot
+        0.0 - clamp_f32(over * 0.35, 0.0, SEGMENTED_MAX_OVERDRAG_SLOTS)
+    } else if raw_slot > max_slot {
+        let over = raw_slot - max_slot
+        max_slot + clamp_f32(over * 0.35, 0.0, SEGMENTED_MAX_OVERDRAG_SLOTS)
+    } else {
+        raw_slot
+    }
+}
+
+// HIG-clamped effective visual size (ensures >=28px height and >=44px width per segment).
+pub fn effective_segmented_size(width: f32, height: f32, count: i32) -> (f32, f32) {
+    let c = if count < 1 { 1 } else { count }
+    let min_w = c.to_f32() * SEGMENTED_MIN_SEG_WIDTH_PX
+    let ew = if width < min_w { min_w } else { width }
+    let eh = if height < SEGMENTED_MIN_HEIGHT_PX { SEGMENTED_MIN_HEIGHT_PX } else { height }
+    (ew, eh)
+}
+
+// Apple HIG >=44px minimum interactive hit rect (expands vertically around visual center).
+pub fn segmented_hit_rect(sc: SegmentedControlState) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_segmented_size(sc.width, sc.height, sc.items.len().to_i32())
+    let pad_y = if eh < SEGMENTED_MIN_HIT_TARGET_PX {
+        (SEGMENTED_MIN_HIT_TARGET_PX - eh) * 0.5
+    } else {
+        0.0
+    }
+    (sc.x, sc.y - pad_y, ew, eh + pad_y * 2.0)
+}
+
+// Tight scissor damage rect covering elevation shadow, focus ring, and lifted lens capsule.
+pub fn segmented_damage_rect(sc: SegmentedControlState) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_segmented_size(sc.width, sc.height, sc.items.len().to_i32())
+    let pad: f32 = 14.0
+    (sc.x - pad, sc.y - pad, ew + pad * 2.0, eh + pad * 2.0)
+}
+
+pub fn segmented_edge_distance(a: SegmentedControlState, b: SegmentedControlState) -> f32 {
+    let (aw, ah) = effective_segmented_size(a.width, a.height, a.items.len().to_i32())
+    let (bw, bh) = effective_segmented_size(b.width, b.height, b.items.len().to_i32())
+    vitro_spike.container.rect_edge_distance(
+        a.x + aw * 0.5, a.y + ah * 0.5, aw * 0.5, ah * 0.5,
+        b.x + bw * 0.5, b.y + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
 }
 
 // Smooth alpha for divider sitting between segment (sep_idx - 1) and sep_idx.
@@ -78,6 +161,14 @@ pub fn segmented_new(
 ) -> SegmentedControlState {
     let n = items.len().to_i32()
     let safe_idx = if n <= 0 { 0 } else if initial_idx < 0 { 0 } else if initial_idx >= n { n - 1 } else { initial_idx }
+    if n > 0 && items[safe_idx.to_u64()].disabled {
+        for i in 0..items.len() {
+            if !items[i].disabled {
+                safe_idx = i.to_i32()
+                break
+            }
+        }
+    }
     let cfg = vitro_spike.meta.default_segmented_config()
     cfg.selected_index = safe_idx
     cfg.segment_count = n
@@ -95,26 +186,59 @@ pub fn segmented_new(
         pressed: false,
         dragging: false,
         focused: false,
+        disabled: false,
+        pressed_idx: -1,
+        drag_origin_idx: safe_idx,
+        drag_grab_offset_slots: 0.0,
         press_start_x: 0.0,
         drag_start_slot: init_f,
         drag_slot: init_f,
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
         slide_spring: vitro_spike.spring.preset_segment_slide(init_f),
         lens_spring: vitro_spike.spring.preset_lens_expand(0.0),
         stretch_spring: vitro_spike.spring.preset_stretch_decay(0.0),
         hover_spring: vitro_spike.spring.preset_hover_lift(0.0),
         focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        press_spring: vitro_spike.spring.preset_glass_interactive_press(0.0),
+        seg_hover_spring: vitro_spike.spring.preset_segment_hover(0.0),
         font_family: 0,
+        env: vitro_spike.material.default_glass_env(),
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+    }
+}
+
+pub fn set_segmented_env(mut sc: SegmentedControlState, env: vitro_spike.material.GlassAppearanceEnv) {
+    sc.env = env
+}
+
+pub fn set_segmented_disabled(mut sc: SegmentedControlState, disabled: bool) {
+    sc.disabled = disabled
+    if disabled {
+        sc.pressed = false
+        sc.dragging = false
+        sc.hovered_idx = -1
+        sc.pressed_idx = -1
     }
 }
 
 pub fn set_selected_index(mut sc: SegmentedControlState, idx: i32) -> bool {
+    if sc.disabled { return false }
     let n = sc.items.len().to_i32()
     if idx < 0 || idx >= n { return false }
     if sc.items[idx.to_u64()].disabled { return false }
     if sc.cfg.selected_index == idx { return false }
     sc.cfg.selected_index = idx
     vitro_spike.spring.retarget(mut sc.slide_spring, idx.to_f32())
-    vitro_spike.spring.retarget_with_velocity(mut sc.lens_spring, 0.0, 7.5)
+    if !sc.env.reduce_motion {
+        vitro_spike.spring.retarget_with_velocity(mut sc.lens_spring, 0.0, 7.5)
+    } else {
+        vitro_spike.spring.retarget(mut sc.lens_spring, 0.0)
+    }
     true
 }
 
@@ -124,7 +248,10 @@ pub fn is_segmented_animating(sc: SegmentedControlState) -> bool {
     vitro_spike.spring.is_moving(sc.lens_spring) ||
     vitro_spike.spring.is_moving(sc.stretch_spring) ||
     vitro_spike.spring.is_moving(sc.hover_spring) ||
-    vitro_spike.spring.is_moving(sc.focus_spring)
+    vitro_spike.spring.is_moving(sc.focus_spring) ||
+    vitro_spike.spring.is_moving(sc.press_spring) ||
+    vitro_spike.spring.is_moving(sc.seg_hover_spring) ||
+    vitro_spike.spring.is_moving(sc.merge_spring)
 }
 
 fn find_nearest_enabled(sc: SegmentedControlState, target_f: f32) -> i32 {
@@ -142,61 +269,145 @@ fn find_nearest_enabled(sc: SegmentedControlState, target_f: f32) -> i32 {
     best_idx
 }
 
-pub fn update_segmented(
+fn find_first_enabled(sc: SegmentedControlState) -> i32 {
+    for i in 0..sc.items.len() {
+        if !sc.items[i].disabled {
+            return i.to_i32()
+        }
+    }
+    sc.cfg.selected_index
+}
+
+fn find_last_enabled(sc: SegmentedControlState) -> i32 {
+    let n = sc.items.len()
+    let i = n
+    while i > 0 {
+        i -= 1
+        if !sc.items[i].disabled {
+            return i.to_i32()
+        }
+    }
+    sc.cfg.selected_index
+}
+
+pub fn update_segmented_with_env(
     mut sc: SegmentedControlState,
     inp: vitro_spike.host.VitroInput,
     ui_consumed: bool,
     vel_x: f32,
     mcfg: vitro_spike.meta.MotionLensConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
 ) -> (bool, bool) {
-    let slide_resp = clamp_f32(0.24 * (mcfg.toggle_slide_response / 0.26), 0.10, 0.44)
-    let slide_damp = clamp_f32(mcfg.lens_expand_damping, 0.56, 0.90)
-    vitro_spike.spring.retune_response(mut sc.slide_spring, slide_resp, slide_damp)
-    vitro_spike.spring.retune_response(mut sc.lens_spring, mcfg.lens_expand_response, mcfg.lens_expand_damping)
-    vitro_spike.spring.retune_response(mut sc.stretch_spring, mcfg.stretch_decay_response, 0.70)
+    sc.env = env
+    let rm = env.reduce_motion
+
+    let slide_dur = clamp_f32(0.24 * (mcfg.toggle_slide_response / 0.26), 0.10, 0.44)
+    let slide_dr = clamp_f32(mcfg.lens_expand_damping + 0.08, 0.66, 0.94)
+    let slide_bounce = vitro_spike.spring.damping_ratio_to_bounce(slide_dr)
+    let lens_bounce = vitro_spike.spring.damping_ratio_to_bounce(mcfg.lens_expand_damping)
+    vitro_spike.spring.retune_accessible(mut sc.slide_spring, slide_dur, slide_bounce, rm)
+    vitro_spike.spring.retune_accessible(mut sc.lens_spring, mcfg.lens_expand_response, lens_bounce, rm)
+    vitro_spike.spring.retune_accessible(mut sc.stretch_spring, mcfg.stretch_decay_response, 0.30, rm)
+    vitro_spike.spring.retune_accessible(mut sc.hover_spring, 0.24, 0.15, rm)
+    vitro_spike.spring.retune_accessible(mut sc.focus_spring, 0.26, 0.0, rm)
+    vitro_spike.spring.retune_accessible(mut sc.press_spring, 0.18, 0.24, rm)
+    vitro_spike.spring.retune_accessible(mut sc.seg_hover_spring, 0.20, 0.15, rm)
 
     let n = sc.items.len()
     if n == 0 { return (false, false) }
-    let seg_w = sc.width / n.to_f32()
+    let n_i32 = n.to_i32()
+    let max_slot = (n - 1).to_f32()
+    let (eff_w, eff_h) = effective_segmented_size(sc.width, sc.height, n_i32)
+    let seg_w = eff_w / n.to_f32()
 
+    if sc.disabled {
+        sc.pressed = false
+        sc.dragging = false
+        sc.hovered_idx = -1
+        sc.pressed_idx = -1
+        vitro_spike.spring.retarget(mut sc.slide_spring, sc.cfg.selected_index.to_f32())
+        vitro_spike.spring.retarget(mut sc.lens_spring, 0.0)
+        vitro_spike.spring.retarget(mut sc.stretch_spring, 0.0)
+        vitro_spike.spring.retarget(mut sc.hover_spring, 0.0)
+        vitro_spike.spring.retarget(mut sc.focus_spring, 0.0)
+        vitro_spike.spring.retarget(mut sc.press_spring, 0.0)
+        vitro_spike.spring.retarget(mut sc.seg_hover_spring, 0.0)
+        vitro_spike.spring.step(mut sc.slide_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut sc.lens_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut sc.stretch_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut sc.hover_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut sc.focus_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut sc.press_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut sc.seg_hover_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut sc.merge_spring, inp.dt_sec)
+        return (false, false)
+    }
+
+    let (hx, hy, hw, hh) = segmented_hit_rect(sc)
     let inside = !ui_consumed &&
-        inp.mouse_x >= sc.x && inp.mouse_x <= sc.x + sc.width &&
-        inp.mouse_y >= sc.y && inp.mouse_y <= sc.y + sc.height
+        inp.mouse_x >= hx && inp.mouse_x <= hx + hw &&
+        inp.mouse_y >= hy && inp.mouse_y <= hy + hh
 
     let changed = false
     let consumed = false
 
     if inside {
         let hi = ((inp.mouse_x - sc.x) / seg_w).to_i64().to_i32()
-        sc.hovered_idx = if hi < 0 { 0 } else if hi >= n.to_i32() { n.to_i32() - 1 } else { hi }
+        sc.hovered_idx = if hi < 0 { 0 } else if hi >= n_i32 { n_i32 - 1 } else { hi }
+        sc.ptr_norm_x = clamp_f32((inp.mouse_x - sc.x) / eff_w, 0.0, 1.0)
+        sc.ptr_norm_y = clamp_f32((inp.mouse_y - sc.y) / eff_h, 0.0, 1.0)
     } else {
         sc.hovered_idx = -1
     }
 
     if inside && inp.mouse_just_pressed != 0 {
         let clicked = sc.hovered_idx
-        if clicked >= 0 && clicked < n.to_i32() && !sc.items[clicked.to_u64()].disabled {
+        if clicked >= 0 && clicked < n_i32 && !sc.items[clicked.to_u64()].disabled {
             sc.pressed = true
             sc.dragging = false
+            sc.pressed_idx = clicked
+            sc.drag_origin_idx = sc.cfg.selected_index
             sc.press_start_x = inp.mouse_x
-            sc.drag_start_slot = clamp_f32(sc.slide_spring.value, 0.0, (n - 1).to_f32())
-            sc.drag_slot = sc.drag_start_slot
+            let cur_slot = clamp_f32(sc.slide_spring.value, 0.0, max_slot)
+            let ptr_slot = (inp.mouse_x - sc.x) / seg_w - 0.5
+            sc.drag_grab_offset_slots = if clicked == sc.cfg.selected_index {
+                clamp_f32(ptr_slot - cur_slot, -0.45, 0.45)
+            } else {
+                0.0
+            }
+            sc.drag_start_slot = cur_slot
+            sc.drag_slot = cur_slot
             consumed = true
         }
     }
 
+    if sc.pressed && inp.key_escape != 0 {
+        sc.pressed = false
+        sc.dragging = false
+        sc.pressed_idx = -1
+        vitro_spike.spring.retarget(mut sc.slide_spring, sc.drag_origin_idx.to_f32())
+        vitro_spike.spring.retarget(mut sc.stretch_spring, 0.0)
+        consumed = true
+    }
+
     if sc.pressed && inp.mouse_down != 0 {
         consumed = true
+        sc.ptr_norm_x = clamp_f32((inp.mouse_x - sc.x) / eff_w, 0.0, 1.0)
+        sc.ptr_norm_y = clamp_f32((inp.mouse_y - sc.y) / eff_h, 0.0, 1.0)
         let dx = inp.mouse_x - sc.press_start_x
-        if !sc.dragging && abs_f32(dx) > 5.0 {
+        if !sc.dragging && abs_f32(dx) > SEGMENTED_DRAG_THRESHOLD_PX {
             sc.dragging = true
         }
         if sc.dragging {
-            let raw_slot = (inp.mouse_x - sc.x) / seg_w - 0.5
-            sc.drag_slot = clamp_f32(raw_slot, -0.15, (n - 1).to_f32() + 0.15)
-            vitro_spike.spring.retarget(mut sc.slide_spring, clamp_f32(sc.drag_slot, 0.0, (n - 1).to_f32()))
-            let st_t = clamp_f32(abs_f32(vel_x) * 0.00032 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
-            vitro_spike.spring.retarget(mut sc.stretch_spring, st_t)
+            let raw_slot = (inp.mouse_x - sc.x) / seg_w - 0.5 - sc.drag_grab_offset_slots
+            sc.drag_slot = rubber_band_slot(raw_slot, max_slot, rm)
+            vitro_spike.spring.retarget(mut sc.slide_spring, sc.drag_slot)
+            if rm {
+                vitro_spike.spring.retarget(mut sc.stretch_spring, 0.0)
+            } else {
+                let st_t = clamp_f32(abs_f32(vel_x) * 0.00032 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
+                vitro_spike.spring.retarget(mut sc.stretch_spring, st_t)
+            }
         }
     }
 
@@ -205,60 +416,115 @@ pub fn update_segmented(
         let was_drag = sc.dragging
         sc.pressed = false
         sc.dragging = false
+        sc.pressed_idx = -1
+        let mid_y = sc.y + eff_h * 0.5
         let target_idx = if was_drag {
-            let proj = sc.drag_slot + clamp_f32(vel_x * 0.0006, -0.45, 0.45)
+            let flick_proj = if rm { 0.0 } else { clamp_f32((vel_x / seg_w) * 0.08, -0.45, 0.45) }
+            let proj = sc.drag_slot + flick_proj
             find_nearest_enabled(sc, proj)
-        } else {
+        } else if abs_f32(inp.mouse_y - mid_y) <= eff_h * 0.5 + 36.0 {
             let hi = ((inp.mouse_x - sc.x) / seg_w).to_i64().to_i32()
-            let clamped_i = if hi < 0 { 0 } else if hi >= n.to_i32() { n.to_i32() - 1 } else { hi }
+            let clamped_i = if hi < 0 { 0 } else if hi >= n_i32 { n_i32 - 1 } else { hi }
             if !sc.items[clamped_i.to_u64()].disabled { clamped_i } else { sc.cfg.selected_index }
+        } else {
+            sc.cfg.selected_index
         }
         if target_idx != sc.cfg.selected_index {
             sc.cfg.selected_index = target_idx
             changed = true
         }
-        let slot_vel = clamp_f32(vel_x / (seg_w * 1.4), -6.0, 6.0)
-        vitro_spike.spring.retarget_with_velocity(mut sc.slide_spring, sc.cfg.selected_index.to_f32(), slot_vel)
-        if !was_drag && changed {
-            vitro_spike.spring.retarget_with_velocity(mut sc.lens_spring, 0.0, 8.0)
+        if was_drag && !rm {
+            let slot_vel = clamp_f32(vel_x / (seg_w * 1.6), -5.5, 5.5)
+            vitro_spike.spring.retarget_with_velocity(mut sc.slide_spring, sc.cfg.selected_index.to_f32(), slot_vel)
+        } else {
+            vitro_spike.spring.retarget(mut sc.slide_spring, sc.cfg.selected_index.to_f32())
+        }
+        if !was_drag && changed && !rm {
+            vitro_spike.spring.retarget_with_velocity(mut sc.lens_spring, 0.0, 7.5)
         }
         vitro_spike.spring.retarget(mut sc.stretch_spring, 0.0)
     }
 
-    if sc.focused && (inp.key_left != 0 || inp.key_right != 0) {
-        let step_dir: i32 = if inp.key_right != 0 { 1 } else { -1 }
-        let cand = sc.cfg.selected_index + step_dir
-        while cand >= 0 && cand < n.to_i32() {
-            if !sc.items[cand.to_u64()].disabled {
-                if set_selected_index(mut sc, cand) {
-                    changed = true
-                }
-                break
+    if sc.focused {
+        if inp.key_home != 0 {
+            let first = find_first_enabled(sc)
+            if set_selected_index(mut sc, first) {
+                changed = true
             }
-            cand += step_dir
+            consumed = true
+        } else if inp.key_end != 0 {
+            let last = find_last_enabled(sc)
+            if set_selected_index(mut sc, last) {
+                changed = true
+            }
+            consumed = true
+        } else if inp.key_left != 0 || inp.key_right != 0 {
+            let step_dir: i32 = if inp.key_right != 0 { 1 } else { -1 }
+            let cand = sc.cfg.selected_index + step_dir
+            while cand >= 0 && cand < n_i32 {
+                if !sc.items[cand.to_u64()].disabled {
+                    if set_selected_index(mut sc, cand) {
+                        changed = true
+                    }
+                    break
+                }
+                cand += step_dir
+            }
+            consumed = true
         }
     }
 
     let traveling = abs_f32(sc.slide_spring.velocity) > 0.35 || abs_f32(sc.slide_spring.value - sc.slide_spring.target) > 0.08
-    let target_lens: f32 = if sc.pressed || sc.dragging || traveling { 1.0 } else { 0.0 }
+    let target_lens: f32 = if rm {
+        0.0
+    } else if sc.pressed || sc.dragging || traveling {
+        1.0
+    } else {
+        0.0
+    }
     let target_hover: f32 = if inside || sc.dragging { 1.0 } else { 0.0 }
     let target_focus: f32 = if sc.focused { 1.0 } else { 0.0 }
+    let target_press: f32 = if sc.pressed { 1.0 } else { 0.0 }
+    let has_seg_hover = inside && !sc.dragging && sc.hovered_idx >= 0 && sc.hovered_idx < n_i32 &&
+        sc.hovered_idx != sc.cfg.selected_index && !sc.items[sc.hovered_idx.to_u64()].disabled
+    let target_seg_hover: f32 = if has_seg_hover { 1.0 } else { 0.0 }
+
     if !sc.dragging {
-        let travel_stretch = clamp_f32(abs_f32(sc.slide_spring.velocity) * 0.032 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount * 0.85)
-        vitro_spike.spring.retarget(mut sc.stretch_spring, travel_stretch)
+        if rm {
+            vitro_spike.spring.retarget(mut sc.stretch_spring, 0.0)
+        } else {
+            let travel_stretch = clamp_f32(abs_f32(sc.slide_spring.velocity) * 0.032 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount * 0.85)
+            vitro_spike.spring.retarget(mut sc.stretch_spring, travel_stretch)
+        }
     }
 
     vitro_spike.spring.retarget(mut sc.lens_spring, target_lens)
     vitro_spike.spring.retarget(mut sc.hover_spring, target_hover)
     vitro_spike.spring.retarget(mut sc.focus_spring, target_focus)
+    vitro_spike.spring.retarget(mut sc.press_spring, target_press)
+    vitro_spike.spring.retarget(mut sc.seg_hover_spring, target_seg_hover)
 
     vitro_spike.spring.step(mut sc.slide_spring, inp.dt_sec)
     vitro_spike.spring.step(mut sc.lens_spring, inp.dt_sec)
     vitro_spike.spring.step(mut sc.stretch_spring, inp.dt_sec)
     vitro_spike.spring.step(mut sc.hover_spring, inp.dt_sec)
     vitro_spike.spring.step(mut sc.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sc.press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sc.seg_hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sc.merge_spring, inp.dt_sec)
 
     (changed, consumed)
+}
+
+pub fn update_segmented(
+    mut sc: SegmentedControlState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    vel_x: f32,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+) -> (bool, bool) {
+    let env = sc.env
+    update_segmented_with_env(mut sc, inp, ui_consumed, vel_x, mcfg, env)
 }
 
 fn push_seg_bar(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
@@ -270,6 +536,9 @@ fn push_seg_bar(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f32
 }
 
 fn push_seg_icon(kind: i32, cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    if kind <= 0 {
+        return
+    }
     if kind == 1 {
         // Ocean: 3 crisp horizontal wave strokes
         push_seg_bar(cx - 4.5, cy - 3.6, 9.0, 1.5, 0.75, r, g, b, a)
@@ -296,114 +565,208 @@ fn push_seg_icon(kind: i32, cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) ne
     }
 }
 
-pub fn draw_segmented(
+pub fn draw_segmented_with_env(
     sc: SegmentedControlState,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     mcfg: vitro_spike.meta.MotionLensConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
     let n = sc.items.len()
     if n == 0 { return }
-    let seg_w = sc.width / n.to_f32()
+    let n_i32 = n.to_i32()
+    let (eff_w, eff_h) = effective_segmented_size(sc.width, sc.height, n_i32)
+    let seg_w = eff_w / n.to_f32()
     let (tr, tg, tb) = tint_rgb(sc.cfg.tint_variant)
+    let dis_i: i32 = if sc.disabled { 1 } else { 0 }
 
-    vitro_spike.meta.register_node(mut reg, sc.id, "SegmentedControl", sc.x, sc.y, sc.width, sc.height)
+    vitro_spike.meta.register_node(mut reg, sc.id, "SegmentedControl", sc.x, sc.y, eff_w, eff_h)
 
-    // 1. Tahoe Chrome glass shell via shared GlassMaterial
-    let shell_mat = vitro_spike.material.resolve_material(
+    // 1. Grounded contact + ambient elevation shadow
+    vitro_spike.material.push_glass_shadow(
+        sc.x, sc.y, eff_w, eff_h, eff_h * 0.5,
+        sc.hover_spring.value, sc.press_spring.value, sc.disabled, false, env,
+    )
+
+    // 2. Adaptive Tahoe Chrome glass shell via shared GlassMaterial
+    let shell_mat = vitro_spike.material.resolve_adaptive_material(
         vitro_spike.material.MATERIAL_CHROME,
         glass_cfg,
         1.0,
         0.0,
         sc.hover_spring.value,
         sc.focus_spring.value,
+        env,
     )
+    if sc.disabled {
+        shell_mat.tint_alpha = shell_mat.tint_alpha * 0.52
+        shell_mat.veil_a = shell_mat.veil_a * 0.60
+        shell_mat.border_a = shell_mat.border_a * 0.55
+        shell_mat.rim_intensity = shell_mat.rim_intensity * 0.55
+    }
     let shell_pill = vitro_spike.material.build_pill(
         shell_mat,
-        sc.x + sc.width * 0.5,
-        sc.y + sc.height * 0.5,
-        sc.width * 0.5,
-        sc.height * 0.5,
-        sc.height * 0.5,
+        sc.x + eff_w * 0.5,
+        sc.y + eff_h * 0.5,
+        eff_w * 0.5,
+        eff_h * 0.5,
+        eff_h * 0.5,
         0.0,
-        0.0,
+        sc.hover_spring.value,
         sc.focus_spring.value,
-        0.0,
+        if sc.in_group { sc.merge_spring.value } else { 0.0 },
         if reg.selected_id == sc.id { 1 } else { 0 },
-        0,
+        dis_i,
     )
+    shell_pill.group_id = sc.group_id
     vitro_spike.host.VitroHost.push_pill(shell_pill)
 
-    // Airy Tahoe vibrancy veil (never opaque charcoal)
-    vitro_spike.material.push_material_veil(shell_mat, sc.x, sc.y, sc.width, sc.height, sc.height * 0.5, 1.0, 1.0)
+    // Adaptive Tahoe vibrancy veil + directional specular rim + pointer shimmer
+    vitro_spike.material.push_material_veil(shell_mat, sc.x, sc.y, eff_w, eff_h, eff_h * 0.5, 1.0, 1.0)
+    vitro_spike.material.push_specular_rim(
+        sc.x, sc.y, eff_w, eff_h, eff_h * 0.5,
+        shell_mat.rim_intensity, sc.hover_spring.value, sc.press_spring.value, sc.disabled, env,
+    )
+    if !sc.disabled {
+        vitro_spike.material.push_pointer_shimmer(
+            sc.x, sc.y, eff_w, eff_h,
+            sc.ptr_norm_x, sc.ptr_norm_y, sc.hover_spring.value, sc.press_spring.value, env,
+        )
+    }
 
-    // Subtle luminous backing under sliding capsule for crisp Tahoe contrast
-    let pad: f32 = 3.0
-    let cap_w = seg_w - pad * 2.0
-    let cap_h_pill = sc.height - pad * 2.0
-    let cap_cx = sc.x + (clamp_f32(sc.slide_spring.value, -0.18, (n - 1).to_f32() + 0.18) + 0.5) * seg_w
-    let cap_cy = sc.y + sc.height * 0.5
+    // 3. Per-segment hover highlight wash (hovered unselected enabled segment)
+    let pad: f32 = SEGMENTED_INNER_PAD_PX
+    if sc.seg_hover_spring.value > 0.01 && sc.hovered_idx >= 0 && sc.hovered_idx < n_i32 && !sc.disabled {
+        let (hr, hg, hb, ha) = vitro_spike.material.adaptive_hover_wash_rgba(env)
+        let hx_seg = sc.x + sc.hovered_idx.to_f32() * seg_w + pad
+        let hw_seg = max_f32(seg_w - pad * 2.0, 4.0)
+        let hh_seg = max_f32(eff_h - pad * 2.0, 4.0)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: hx_seg,
+            y: sc.y + pad,
+            w: hw_seg,
+            h: hh_seg,
+            radius: hh_seg * 0.5,
+            r: hr, g: hg, b: hb, a: ha * clamp_f32(sc.seg_hover_spring.value, 0.0, 1.0),
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 4. Adaptive luminous backing under sliding selection capsule
+    let lens_amt = if env.reduce_motion { 0.0 } else { clamp_f32(sc.lens_spring.value, 0.0, 1.15) }
+    let lens_blend = clamp_f32(lens_amt, 0.0, 1.0)
+    let lift_scale: f32 = if env.reduce_motion { 1.0 } else { 1.0 + 0.03 * lens_blend }
+    let cap_w = max_f32((seg_w - pad * 2.0) * lift_scale, 8.0)
+    let cap_h_pill = max_f32((eff_h - pad * 2.0) * lift_scale, 8.0)
+    let cap_cx = sc.x + (clamp_f32(sc.slide_spring.value, 0.0 - SEGMENTED_MAX_OVERDRAG_SLOTS, (n - 1).to_f32() + SEGMENTED_MAX_OVERDRAG_SLOTS) + 0.5) * seg_w
+    let cap_cy = sc.y + eff_h * 0.5
+    let (sfr, sfg, sfb, sfa, sbr, sbg, sbb, sba) = vitro_spike.material.adaptive_selection_backing_rgba(
+        tr, tg, tb, lens_blend, sc.disabled, env,
+    )
+    let cap_border_px: f32 = if env.increase_contrast { 1.4 } else { 0.9 }
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
         x: cap_cx - cap_w * 0.5,
         y: cap_cy - cap_h_pill * 0.5,
         w: cap_w,
         h: cap_h_pill,
         radius: cap_h_pill * 0.5,
-        r: 0.76 + 0.24 * tr,
-        g: 0.80 + 0.20 * tg,
-        b: 0.86 + 0.14 * tb,
-        a: 0.24,
-        border_px: 0.9,
-        br: 1.0, bg: 1.0, bb: 1.0, ba: 0.34,
+        r: sfr, g: sfg, b: sfb, a: sfa,
+        border_px: cap_border_px,
+        br: sbr, bg: sbg, bb: sbb, ba: sba,
         _pad0: 0.0, _pad1: 0.0,
     })
 
-    // 2. Segment icons, labels & smoothstep dividers
-    let lbl_scale: f32 = 1.16
+    // 5. Segment icons, adaptive-contrast truncated labels & smoothstep dividers
+    let lbl_scale: f32 = if eff_h <= 30.0 { 1.06 } else if eff_h >= 38.0 { 1.22 } else { 1.14 }
     let cap_h = vitro_spike.font_metrics.text_cap_height_for(sc.font_family, lbl_scale)
+    let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(sc.font_family, lbl_scale)
+    let (pri_r, pri_g, pri_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
+    let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
+    let (div_r, div_g, div_b, div_base_a) = vitro_spike.material.adaptive_divider_rgba(env)
+    let div_h = clamp_f32(eff_h * 0.44, 10.0, 20.0)
+    let div_y = sc.y + (eff_h - div_h) * 0.5
+
     for i in 0..n {
         let sx = sc.x + i.to_f32() * seg_w
         let item = sc.items[i]
-        vitro_spike.meta.register_node(mut reg, item.id, "SegmentItem", sx, sc.y, seg_w, sc.height)
+        vitro_spike.meta.register_node(mut reg, item.id, "SegmentItem", sx, sc.y, seg_w, eff_h)
 
         if i > 0 {
             let sep_a = separator_alpha(sc.slide_spring.value, i.to_i32())
             if sep_a > 0.004 {
+                let div_alpha = clamp_f32((sep_a / 0.16) * div_base_a, 0.0, 0.75)
                 vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-                    x: sx - 0.5, y: sc.y + 8.0, w: 1.0, h: sc.height - 16.0, radius: 0.5,
-                    r: 1.0, g: 1.0, b: 1.0, a: sep_a * 1.25,
+                    x: sx - 0.5, y: div_y, w: 1.0, h: div_h, radius: 0.5,
+                    r: div_r, g: div_g, b: div_b, a: div_alpha,
                     border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
                 })
             }
         }
 
+        let item_disabled = sc.disabled || item.disabled
         let sel_prox = clamp_f32(1.0 - abs_f32(sc.slide_spring.value - i.to_f32()), 0.0, 1.0)
-        let alpha: f32 = if item.disabled { 0.36 } else { 0.76 + 0.24 * sel_prox }
-        let ir: f32 = if item.disabled { 0.76 } else { 0.90 + 0.10 * sel_prox }
-        let ig: f32 = if item.disabled { 0.80 } else { 0.93 + 0.07 * sel_prox }
-        let ib: f32 = if item.disabled { 0.86 } else { 0.97 + 0.03 * sel_prox }
+        let is_hov = !item_disabled && sc.hovered_idx == i.to_i32()
+        let base_unsel_a: f32 = if env.increase_contrast { 0.86 } else if is_hov { 0.84 } else { 0.68 }
+        let alpha: f32 = if item_disabled {
+            if env.increase_contrast { 0.52 } else { 0.38 }
+        } else {
+            base_unsel_a + (1.0 - base_unsel_a) * sel_prox
+        }
+        let ir = sec_r + (pri_r - sec_r) * sel_prox
+        let ig = sec_g + (pri_g - sec_g) * sel_prox
+        let ib = sec_b + (pri_b - sec_b) * sel_prox
 
-        let txt_w = vitro_spike.font_metrics.measure_text_width_for(sc.font_family, lbl_scale, item.label)
-        let total_w = 13.0 + txt_w
+        let has_icon = item.icon_kind > 0
+        let has_label = item.label.len() > 0
+        let icon_w: f32 = if has_icon { 10.0 } else { 0.0 }
+        let gap: f32 = if has_icon && has_label { 4.5 } else { 0.0 }
+        let max_txt_w = max_f32(seg_w - pad * 2.0 - 8.0 - icon_w - gap, 10.0)
+        let draw_lbl = if has_label {
+            vitro_spike.font_metrics.truncate_text_for(sc.font_family, lbl_scale, item.label, max_txt_w)
+        } else {
+            ""
+        }
+        let txt_w = if has_label {
+            vitro_spike.font_metrics.measure_text_width_for(sc.font_family, lbl_scale, draw_lbl)
+        } else {
+            0.0
+        }
+        let total_w = icon_w + gap + txt_w
         let start_x = sx + (seg_w - total_w) * 0.5
-        let mid_y = sc.y + sc.height * 0.5
-        push_seg_icon(item.icon_kind, start_x + 4.0, mid_y, ir, ig, ib, alpha)
-        vitro_spike.host.draw_text(start_x + 13.0, mid_y - cap_h * 0.5, lbl_scale, item.label, ir, ig, ib, alpha)
+        let mid_y = sc.y + eff_h * 0.5
+        if has_icon {
+            push_seg_icon(item.icon_kind, start_x + icon_w * 0.5, mid_y, ir, ig, ib, alpha)
+        }
+        if has_label {
+            vitro_spike.host.draw_text(start_x + icon_w + gap, mid_y - cap_h * 0.5 + opt_y, lbl_scale, draw_lbl, ir, ig, ib, alpha)
+        }
     }
 
-    // 3. Sliding LiquidLens Glass Capsule via shared GlassMaterial
-    let lens_amt = clamp_f32(sc.lens_spring.value, 0.0, 1.15)
-    let vel_stretch = clamp_f32(sc.stretch_spring.value + abs_f32(sc.slide_spring.velocity) * 0.018 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
+    // 6. Adaptive Sliding LiquidLens Glass Capsule via shared GlassMaterial
+    let vel_stretch = if env.reduce_motion {
+        0.0
+    } else {
+        clamp_f32(sc.stretch_spring.value + abs_f32(sc.slide_spring.velocity) * 0.018 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
+    }
 
-    let cap_mat = vitro_spike.material.resolve_liquid_lens(
+    let cap_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
         vitro_spike.material.LENS_ROLE_CAPSULE,
+        lens_blend,
         glass_cfg,
         mcfg.lens_refraction_gain,
         lens_amt,
         sc.hover_spring.value,
         0.0,
+        env,
     )
-    cap_mat = vitro_spike.material.with_tint(cap_mat, 0.74 + 0.26 * tr, 0.78 + 0.22 * tg, 0.84 + 0.16 * tb)
+    if !vitro_spike.material.is_light_backdrop(env) {
+        cap_mat = vitro_spike.material.with_tint(cap_mat, 0.74 + 0.26 * tr, 0.78 + 0.22 * tg, 0.84 + 0.16 * tb)
+    }
+    if sc.disabled {
+        cap_mat.tint_alpha = cap_mat.tint_alpha * 0.50
+        cap_mat.rim_intensity = cap_mat.rim_intensity * 0.50
+    }
     let cap_pill = vitro_spike.material.build_pill(
         cap_mat,
         cap_cx,
@@ -416,7 +779,28 @@ pub fn draw_segmented(
         0.0,
         vel_stretch,
         0,
-        0,
+        dis_i,
     )
     vitro_spike.host.VitroHost.push_pill(cap_pill)
+
+    // Subtle specular catch-light on the selection capsule
+    vitro_spike.material.push_specular_rim(
+        cap_cx - cap_w * 0.5, cap_cy - cap_h_pill * 0.5, cap_w, cap_h_pill, cap_h_pill * 0.5,
+        cap_mat.rim_intensity * 0.82, sc.hover_spring.value, lens_blend, sc.disabled, env,
+    )
+
+    // 7. Contrast-safe concentric Apple HIG outer keyboard focus ring
+    vitro_spike.material.push_focus_ring(
+        sc.x, sc.y, eff_w, eff_h, eff_h * 0.5,
+        sc.focus_spring.value, false, env,
+    )
+}
+
+pub fn draw_segmented(
+    sc: SegmentedControlState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_segmented_with_env(sc, glass_cfg, mcfg, sc.env, mut reg)
 }

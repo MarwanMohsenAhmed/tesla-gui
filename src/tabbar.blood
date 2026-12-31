@@ -1,10 +1,26 @@
 namespace vitro_spike.tabbar
 
-// Component #6: GlassTabBar (v0.7.2 — macOS Tahoe Floating Glass Tab Bar + Shared GlassMaterial)
-// - Airy Tahoe Chrome floating capsule bar with luminous LiquidLens active droplet
-//   wired through shared GlassMaterial presets.
-// - Continuous Bhaskara bell necking + bell-tapered anchor_dx.
-// - Crisp SF-style vector icons (Home, Explore, Inbox, Media, Profile) & sleek badges.
+// Component #6: GlassTabBar (Ship Round 4 Stage 1 — Apple HIG / SwiftUI Floating Liquid Glass Tab Bar)
+// - HIG-calibrated floating capsule proportions (48px Compact / 56px Regular / 62px Large, >=44px hit target)
+//   with proportional vertical icon + label stacking (zero hardcoded pixel Y offsets).
+// - Grounded two-layer floating shadow, directional specular rim, pointer illumination shimmer,
+//   and smooth rest-to-active adaptive LiquidLens droplet via shared GlassMaterial.
+// - Continuous Bhaskara bell necking + grab-offset preserved drag with soft rubber-band overdrag,
+//   velocity-projected flick snap, and clean tap commit without stray cursor velocity injection.
+// - Full GlassAppearanceEnv adaptation (light/dark backdrop ink, Tinted Mode, Reduce Transparency,
+//   Increase Contrast, Reduce Motion critical damping + zero necking/stretch).
+// - Keyboard navigation (Left/Right/Home/End/Escape), control-level disabled state, per-tab hover wash,
+//   tail-ellipsis truncation, clamped contrast-safe badges, focus ring, and GlassEffectContainer sync.
+
+pub const TABBAR_HEIGHT_COMPACT: f32 = 48.0
+pub const TABBAR_HEIGHT_REGULAR: f32 = 56.0
+pub const TABBAR_HEIGHT_LARGE: f32 = 62.0
+pub const TABBAR_MIN_HEIGHT_PX: f32 = 48.0
+pub const TABBAR_MIN_TAB_WIDTH_PX: f32 = 56.0
+pub const TABBAR_MIN_HIT_TARGET_PX: f32 = 44.0
+pub const TABBAR_INNER_PAD_PX: f32 = 4.5
+pub const TABBAR_DRAG_THRESHOLD_PX: f32 = 5.0
+pub const TABBAR_MAX_OVERDRAG_SLOTS: f32 = 0.14
 
 pub struct TabItem {
     pub id: str,
@@ -23,13 +39,18 @@ pub struct GlassTabBarState {
     pub tabs: Vec<TabItem>,
     pub preview_index: i32,
     pub drag_origin_index: i32,
+    pub hovered_idx: i32,
     pub pressed: bool,
     pub dragging: bool,
     pub focused: bool,
+    pub disabled: bool,
     pub font_family: i32,
     pub press_start_x: f32,
     pub press_start_y: f32,
     pub drag_slot: f32,
+    pub drag_grab_offset_slots: f32,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
     pub press_hold_sec: f32,
     pub long_press_triggered: bool,
     pub long_press_fired: bool,
@@ -42,6 +63,14 @@ pub struct GlassTabBarState {
     pub stretch_spring: vitro_spike.spring.Spring1D,
     pub hover_spring: vitro_spike.spring.Spring1D,
     pub focus_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub tab_hover_spring: vitro_spike.spring.Spring1D,
+    pub env: vitro_spike.material.GlassAppearanceEnv,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub merge_spring: vitro_spike.spring.Spring1D,
 }
 
 fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
@@ -52,9 +81,64 @@ fn abs_f32(v: f32) -> f32 {
     if v < 0.0 { 0.0 - v } else { v }
 }
 
+fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
 fn floor_f32(v: f32) -> f32 {
     let i = v.to_i64().to_f32()
     if v < i { i - 1.0 } else { i }
+}
+
+fn rubber_band_tab_slot(raw_slot: f32, max_slot: f32, reduce_motion: bool) -> f32 {
+    if reduce_motion {
+        return clamp_f32(raw_slot, 0.0, max_slot)
+    }
+    if raw_slot < 0.0 {
+        let over = 0.0 - raw_slot
+        0.0 - clamp_f32(over * 0.35, 0.0, TABBAR_MAX_OVERDRAG_SLOTS)
+    } else if raw_slot > max_slot {
+        let over = raw_slot - max_slot
+        max_slot + clamp_f32(over * 0.35, 0.0, TABBAR_MAX_OVERDRAG_SLOTS)
+    } else {
+        raw_slot
+    }
+}
+
+// HIG-clamped effective visual size (ensures >=48px height and >=56px width per tab).
+pub fn effective_tabbar_size(width: f32, height: f32, count: i32) -> (f32, f32) {
+    let c = if count < 1 { 1 } else { count }
+    let min_w = c.to_f32() * TABBAR_MIN_TAB_WIDTH_PX
+    let ew = if width < min_w { min_w } else { width }
+    let eh = if height < TABBAR_MIN_HEIGHT_PX { TABBAR_MIN_HEIGHT_PX } else { height }
+    (ew, eh)
+}
+
+// Apple HIG >=44px minimum interactive hit rect.
+pub fn tabbar_hit_rect(tb: GlassTabBarState) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_tabbar_size(tb.width, tb.height, tb.tabs.len().to_i32())
+    let pad_y = if eh < TABBAR_MIN_HIT_TARGET_PX {
+        (TABBAR_MIN_HIT_TARGET_PX - eh) * 0.5
+    } else {
+        0.0
+    }
+    (tb.x, tb.y - pad_y, ew, eh + pad_y * 2.0)
+}
+
+// Tight scissor damage rect covering floating elevation shadow, focus ring, and lifted droplet.
+pub fn tabbar_damage_rect(tb: GlassTabBarState) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_tabbar_size(tb.width, tb.height, tb.tabs.len().to_i32())
+    let pad: f32 = 16.0
+    (tb.x - pad, tb.y - pad, ew + pad * 2.0, eh + pad * 2.0)
+}
+
+pub fn tabbar_edge_distance(a: GlassTabBarState, b: GlassTabBarState) -> f32 {
+    let (aw, ah) = effective_tabbar_size(a.width, a.height, a.tabs.len().to_i32())
+    let (bw, bh) = effective_tabbar_size(b.width, b.height, b.tabs.len().to_i32())
+    vitro_spike.container.rect_edge_distance(
+        a.x + aw * 0.5, a.y + ah * 0.5, aw * 0.5, ah * 0.5,
+        b.x + bw * 0.5, b.y + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
 }
 
 // Continuous Bhaskara sine bell on fractional slot f in [0, 1):
@@ -72,7 +156,7 @@ pub fn neck_anchor_dx(slot: f32, tab_w: f32, max_slot: f32) -> f32 {
     }
     let f = slot - floor_f32(slot)
     let bell = neck_bell(slot)
-    clamp_f32(bell * (0.5 - f) * tab_w, -tab_w * 0.35, tab_w * 0.35)
+    clamp_f32(bell * (0.5 - f) * tab_w, 0.0 - tab_w * 0.35, tab_w * 0.35)
 }
 
 pub fn tabbar_new(
@@ -102,13 +186,18 @@ pub fn tabbar_new(
         tabs: move tabs,
         preview_index: safe_idx,
         drag_origin_index: safe_idx,
+        hovered_idx: -1,
         pressed: false,
         dragging: false,
         focused: false,
+        disabled: false,
         font_family: 0,
         press_start_x: 0.0,
         press_start_y: 0.0,
         drag_slot: init_f,
+        drag_grab_offset_slots: 0.0,
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
         press_hold_sec: 0.0,
         long_press_triggered: false,
         long_press_fired: false,
@@ -121,10 +210,34 @@ pub fn tabbar_new(
         stretch_spring: vitro_spike.spring.preset_stretch_decay(0.0),
         hover_spring: vitro_spike.spring.preset_hover_lift(0.0),
         focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        press_spring: vitro_spike.spring.preset_glass_interactive_press(0.0),
+        tab_hover_spring: vitro_spike.spring.preset_tab_hover(0.0),
+        env: vitro_spike.material.default_glass_env(),
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+    }
+}
+
+pub fn set_tabbar_env(mut tb: GlassTabBarState, env: vitro_spike.material.GlassAppearanceEnv) {
+    tb.env = env
+}
+
+pub fn set_tabbar_disabled(mut tb: GlassTabBarState, disabled: bool) {
+    tb.disabled = disabled
+    if disabled {
+        tb.pressed = false
+        tb.dragging = false
+        tb.hovered_idx = -1
+        tb.press_hold_sec = 0.0
+        tb.long_press_triggered = false
     }
 }
 
 pub fn set_selected_tab(mut tb: GlassTabBarState, idx: i32) -> bool {
+    if tb.disabled { return false }
     let n = tb.tabs.len().to_i32()
     if idx < 0 || idx >= n { return false }
     if tb.cfg.selected_index == idx { return false }
@@ -133,7 +246,11 @@ pub fn set_selected_tab(mut tb: GlassTabBarState, idx: i32) -> bool {
     tb.drag_origin_index = idx
     vitro_spike.spring.retarget(mut tb.droplet_spring, idx.to_f32())
     vitro_spike.spring.retarget(mut tb.page_spring, idx.to_f32())
-    vitro_spike.spring.retarget_with_velocity(mut tb.lens_spring, 0.0, 7.5)
+    if !tb.env.reduce_motion {
+        vitro_spike.spring.retarget_with_velocity(mut tb.lens_spring, 0.0, 7.5)
+    } else {
+        vitro_spike.spring.retarget(mut tb.lens_spring, 0.0)
+    }
     true
 }
 
@@ -145,38 +262,92 @@ pub fn is_tabbar_animating(tb: GlassTabBarState) -> bool {
     vitro_spike.spring.is_moving(tb.neck_spring) ||
     vitro_spike.spring.is_moving(tb.stretch_spring) ||
     vitro_spike.spring.is_moving(tb.hover_spring) ||
-    vitro_spike.spring.is_moving(tb.focus_spring)
+    vitro_spike.spring.is_moving(tb.focus_spring) ||
+    vitro_spike.spring.is_moving(tb.press_spring) ||
+    vitro_spike.spring.is_moving(tb.tab_hover_spring) ||
+    vitro_spike.spring.is_moving(tb.merge_spring)
 }
 
-pub fn update_tabbar(
+pub fn update_tabbar_with_env(
     mut tb: GlassTabBarState,
     inp: vitro_spike.host.VitroInput,
     ui_consumed: bool,
     vel_x: f32,
     mcfg: vitro_spike.meta.MotionLensConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
 ) -> (bool, bool) {
+    tb.env = env
     tb.long_press_fired = false
     tb.long_press_cleared_badge = false
+    let rm = env.reduce_motion
 
-    let slide_resp = clamp_f32(0.28 * (mcfg.toggle_slide_response / 0.26), 0.12, 0.48)
-    let slide_damp = clamp_f32(mcfg.lens_expand_damping, 0.56, 0.90)
-    vitro_spike.spring.retune_response(mut tb.droplet_spring, slide_resp, slide_damp)
-    vitro_spike.spring.retune_response(mut tb.page_spring, clamp_f32(slide_resp * 1.15, 0.16, 0.54), clamp_f32(slide_damp + 0.06, 0.68, 0.94))
-    vitro_spike.spring.retune_response(mut tb.lens_spring, mcfg.lens_expand_response, mcfg.lens_expand_damping)
-    vitro_spike.spring.retune_response(mut tb.stretch_spring, mcfg.stretch_decay_response, 0.70)
+    let slide_dur = clamp_f32(0.28 * (mcfg.toggle_slide_response / 0.26), 0.12, 0.48)
+    let slide_dr = clamp_f32(mcfg.lens_expand_damping + 0.06, 0.64, 0.94)
+    let slide_bounce = vitro_spike.spring.damping_ratio_to_bounce(slide_dr)
+    let page_dr = clamp_f32(slide_dr + 0.06, 0.72, 0.96)
+    let page_bounce = vitro_spike.spring.damping_ratio_to_bounce(page_dr)
+    let lens_bounce = vitro_spike.spring.damping_ratio_to_bounce(mcfg.lens_expand_damping)
+    vitro_spike.spring.retune_accessible(mut tb.droplet_spring, slide_dur, slide_bounce, rm)
+    vitro_spike.spring.retune_accessible(mut tb.page_spring, clamp_f32(slide_dur * 1.15, 0.16, 0.54), page_bounce, rm)
+    vitro_spike.spring.retune_accessible(mut tb.lens_spring, mcfg.lens_expand_response, lens_bounce, rm)
+    vitro_spike.spring.retune_accessible(mut tb.neck_spring, 0.20, 0.18, rm)
+    vitro_spike.spring.retune_accessible(mut tb.stretch_spring, mcfg.stretch_decay_response, 0.30, rm)
+    vitro_spike.spring.retune_accessible(mut tb.hover_spring, 0.24, 0.15, rm)
+    vitro_spike.spring.retune_accessible(mut tb.focus_spring, 0.26, 0.0, rm)
+    vitro_spike.spring.retune_accessible(mut tb.press_spring, 0.18, 0.24, rm)
+    vitro_spike.spring.retune_accessible(mut tb.tab_hover_spring, 0.20, 0.15, rm)
 
     let n = tb.tabs.len()
     if n == 0 { return (false, false) }
     let n_i32 = n.to_i32()
     let max_slot = (n - 1).to_f32()
-    let tab_w = tb.width / n.to_f32()
+    let (eff_w, eff_h) = effective_tabbar_size(tb.width, tb.height, n_i32)
+    let tab_w = eff_w / n.to_f32()
 
+    if tb.disabled {
+        tb.pressed = false
+        tb.dragging = false
+        tb.hovered_idx = -1
+        tb.press_hold_sec = 0.0
+        tb.long_press_triggered = false
+        vitro_spike.spring.retarget(mut tb.droplet_spring, tb.cfg.selected_index.to_f32())
+        vitro_spike.spring.retarget(mut tb.page_spring, tb.cfg.selected_index.to_f32())
+        vitro_spike.spring.retarget(mut tb.lens_spring, 0.0)
+        vitro_spike.spring.retarget(mut tb.neck_spring, 0.0)
+        vitro_spike.spring.retarget(mut tb.stretch_spring, 0.0)
+        vitro_spike.spring.retarget(mut tb.hover_spring, 0.0)
+        vitro_spike.spring.retarget(mut tb.focus_spring, 0.0)
+        vitro_spike.spring.retarget(mut tb.press_spring, 0.0)
+        vitro_spike.spring.retarget(mut tb.tab_hover_spring, 0.0)
+        vitro_spike.spring.step(mut tb.droplet_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut tb.page_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut tb.lens_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut tb.neck_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut tb.stretch_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut tb.hover_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut tb.focus_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut tb.press_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut tb.tab_hover_spring, inp.dt_sec)
+        vitro_spike.spring.step(mut tb.merge_spring, inp.dt_sec)
+        return (false, false)
+    }
+
+    let (hx, hy, hw, hh) = tabbar_hit_rect(tb)
     let inside = !ui_consumed &&
-        inp.mouse_x >= tb.x && inp.mouse_x <= tb.x + tb.width &&
-        inp.mouse_y >= tb.y && inp.mouse_y <= tb.y + tb.height
+        inp.mouse_x >= hx && inp.mouse_x <= hx + hw &&
+        inp.mouse_y >= hy && inp.mouse_y <= hy + hh
 
     let changed = false
     let consumed = false
+
+    if inside {
+        let hi = ((inp.mouse_x - tb.x) / tab_w).to_i64().to_i32()
+        tb.hovered_idx = if hi < 0 { 0 } else if hi >= n_i32 { n_i32 - 1 } else { hi }
+        tb.ptr_norm_x = clamp_f32((inp.mouse_x - tb.x) / eff_w, 0.0, 1.0)
+        tb.ptr_norm_y = clamp_f32((inp.mouse_y - tb.y) / eff_h, 0.0, 1.0)
+    } else {
+        tb.hovered_idx = -1
+    }
 
     if inside && inp.mouse_just_pressed != 0 {
         tb.pressed = true
@@ -188,27 +359,51 @@ pub fn update_tabbar(
         let pi = ((inp.mouse_x - tb.x) / tab_w).to_i64().to_i32()
         tb.long_press_index = if pi < 0 { 0 } else if pi >= n_i32 { n_i32 - 1 } else { pi }
         tb.drag_origin_index = tb.cfg.selected_index
-        tb.drag_slot = clamp_f32(tb.droplet_spring.value, 0.0, max_slot)
+        let cur_slot = clamp_f32(tb.droplet_spring.value, 0.0, max_slot)
+        let ptr_slot = (inp.mouse_x - tb.x) / tab_w - 0.5
+        tb.drag_grab_offset_slots = if tb.long_press_index == tb.cfg.selected_index {
+            clamp_f32(ptr_slot - cur_slot, -0.45, 0.45)
+        } else {
+            0.0
+        }
+        tb.drag_slot = cur_slot
         tb.preview_index = tb.cfg.selected_index
+        consumed = true
+    }
+
+    if tb.pressed && inp.key_escape != 0 {
+        tb.pressed = false
+        tb.dragging = false
+        tb.press_hold_sec = 0.0
+        tb.long_press_triggered = false
+        tb.preview_index = tb.drag_origin_index
+        vitro_spike.spring.retarget(mut tb.droplet_spring, tb.drag_origin_index.to_f32())
+        vitro_spike.spring.retarget(mut tb.stretch_spring, 0.0)
         consumed = true
     }
 
     if tb.pressed && inp.mouse_down != 0 {
         consumed = true
+        tb.ptr_norm_x = clamp_f32((inp.mouse_x - tb.x) / eff_w, 0.0, 1.0)
+        tb.ptr_norm_y = clamp_f32((inp.mouse_y - tb.y) / eff_h, 0.0, 1.0)
         let dx = inp.mouse_x - tb.press_start_x
         let dy = inp.mouse_y - tb.press_start_y
-        if !tb.dragging && abs_f32(dx) > 5.0 {
+        if !tb.dragging && abs_f32(dx) > TABBAR_DRAG_THRESHOLD_PX {
             tb.dragging = true
             tb.long_press_triggered = false
         }
         if tb.dragging {
-            let raw_slot = (inp.mouse_x - tb.x) / tab_w - 0.5
-            tb.drag_slot = clamp_f32(raw_slot, -0.18, max_slot + 0.18)
-            vitro_spike.spring.retarget(mut tb.droplet_spring, clamp_f32(tb.drag_slot, 0.0, max_slot))
+            let raw_slot = (inp.mouse_x - tb.x) / tab_w - 0.5 - tb.drag_grab_offset_slots
+            tb.drag_slot = rubber_band_tab_slot(raw_slot, max_slot, rm)
+            vitro_spike.spring.retarget(mut tb.droplet_spring, tb.drag_slot)
             let p_idx = (clamp_f32(tb.drag_slot, 0.0, max_slot) + 0.5).to_i64().to_i32()
             tb.preview_index = if p_idx < 0 { 0 } else if p_idx >= n_i32 { n_i32 - 1 } else { p_idx }
-            let st_t = clamp_f32(abs_f32(vel_x) * 0.00030 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
-            vitro_spike.spring.retarget(mut tb.stretch_spring, st_t)
+            if rm {
+                vitro_spike.spring.retarget(mut tb.stretch_spring, 0.0)
+            } else {
+                let st_t = clamp_f32(abs_f32(vel_x) * 0.00030 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
+                vitro_spike.spring.retarget(mut tb.stretch_spring, st_t)
+            }
         } else if abs_f32(dy) > 8.0 {
             tb.press_hold_sec = 0.0
             tb.long_press_triggered = false
@@ -219,7 +414,9 @@ pub fn update_tabbar(
                 tb.long_press_triggered = true
                 tb.preview_index = tb.long_press_index
                 vitro_spike.spring.retarget(mut tb.droplet_spring, tb.long_press_index.to_f32())
-                vitro_spike.spring.retarget_with_velocity(mut tb.lens_spring, 1.0, 5.5)
+                if !rm {
+                    vitro_spike.spring.retarget_with_velocity(mut tb.lens_spring, 1.0, 5.5)
+                }
             }
         }
     }
@@ -232,13 +429,19 @@ pub fn update_tabbar(
         tb.dragging = false
         tb.press_hold_sec = 0.0
         tb.long_press_triggered = false
+        let mid_y = tb.y + eff_h * 0.5
         let commit_idx = if was_drag {
-            tb.preview_index
+            let flick_proj = if rm { 0.0 } else { clamp_f32((vel_x / tab_w) * 0.08, -0.45, 0.45) }
+            let proj = clamp_f32(tb.drag_slot + flick_proj, 0.0, max_slot)
+            let ci = (proj + 0.5).to_i64().to_i32()
+            if ci < 0 { 0 } else if ci >= n_i32 { n_i32 - 1 } else { ci }
         } else if was_lp {
             tb.long_press_index
-        } else {
+        } else if abs_f32(inp.mouse_y - mid_y) <= eff_h * 0.5 + 36.0 {
             let ci = ((inp.mouse_x - tb.x) / tab_w).to_i64().to_i32()
             if ci < 0 { 0 } else if ci >= n_i32 { n_i32 - 1 } else { ci }
+        } else {
+            tb.cfg.selected_index
         }
         if commit_idx != tb.cfg.selected_index {
             tb.cfg.selected_index = commit_idx
@@ -253,46 +456,80 @@ pub fn update_tabbar(
         }
         tb.preview_index = tb.cfg.selected_index
         tb.drag_origin_index = tb.cfg.selected_index
-        let slot_vel = clamp_f32(vel_x / (tab_w * 1.5), -5.5, 5.5)
-        vitro_spike.spring.retarget_with_velocity(mut tb.droplet_spring, tb.cfg.selected_index.to_f32(), slot_vel)
+        if was_drag && !rm {
+            let slot_vel = clamp_f32(vel_x / (tab_w * 1.6), -5.5, 5.5)
+            vitro_spike.spring.retarget_with_velocity(mut tb.droplet_spring, tb.cfg.selected_index.to_f32(), slot_vel)
+        } else {
+            vitro_spike.spring.retarget(mut tb.droplet_spring, tb.cfg.selected_index.to_f32())
+        }
         vitro_spike.spring.retarget(mut tb.page_spring, tb.cfg.selected_index.to_f32())
-        if !was_drag && changed {
+        if !was_drag && changed && !rm {
             vitro_spike.spring.retarget_with_velocity(mut tb.lens_spring, 0.0, 7.8)
         }
         vitro_spike.spring.retarget(mut tb.stretch_spring, 0.0)
     }
 
-    if tb.focused && (inp.key_left != 0 || inp.key_right != 0) {
-        let dir: i32 = if inp.key_right != 0 { 1 } else { -1 }
-        let next = tb.cfg.selected_index + dir
-        if next >= 0 && next < n_i32 {
-            if set_selected_tab(mut tb, next) {
+    if tb.focused {
+        if inp.key_home != 0 {
+            if set_selected_tab(mut tb, 0) {
                 changed = true
             }
+            consumed = true
+        } else if inp.key_end != 0 {
+            if set_selected_tab(mut tb, n_i32 - 1) {
+                changed = true
+            }
+            consumed = true
+        } else if inp.key_left != 0 || inp.key_right != 0 {
+            let dir: i32 = if inp.key_right != 0 { 1 } else { -1 }
+            let next = tb.cfg.selected_index + dir
+            if next >= 0 && next < n_i32 {
+                if set_selected_tab(mut tb, next) {
+                    changed = true
+                }
+            }
+            consumed = true
         }
     }
 
     let clamped_slot = clamp_f32(tb.droplet_spring.value, 0.0, max_slot)
     let bell = neck_bell(clamped_slot)
-    let target_neck: f32 = if tb.dragging && bell > 0.03 {
+    let target_neck: f32 = if !rm && tb.dragging && bell > 0.03 {
         bell * 32.0
     } else {
         0.0
     }
 
     let traveling = abs_f32(tb.droplet_spring.velocity) > 0.30 || abs_f32(tb.droplet_spring.value - tb.droplet_spring.target) > 0.06
-    let target_lens: f32 = if tb.pressed || tb.dragging || tb.long_press_triggered || traveling { 1.0 } else { 0.0 }
+    let target_lens: f32 = if rm {
+        0.0
+    } else if tb.pressed || tb.dragging || tb.long_press_triggered || traveling {
+        1.0
+    } else {
+        0.0
+    }
     let target_hover: f32 = if inside || tb.dragging { 1.0 } else { 0.0 }
     let target_focus: f32 = if tb.focused { 1.0 } else { 0.0 }
+    let target_press: f32 = if tb.pressed { 1.0 } else { 0.0 }
+    let active_idx = if tb.dragging || tb.long_press_triggered { tb.preview_index } else { tb.cfg.selected_index }
+    let has_tab_hover = inside && !tb.dragging && tb.hovered_idx >= 0 && tb.hovered_idx < n_i32 && tb.hovered_idx != active_idx
+    let target_tab_hover: f32 = if has_tab_hover { 1.0 } else { 0.0 }
+
     if !tb.dragging {
-        let travel_stretch = clamp_f32(abs_f32(tb.droplet_spring.velocity) * 0.028 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount * 0.85)
-        vitro_spike.spring.retarget(mut tb.stretch_spring, travel_stretch)
+        if rm {
+            vitro_spike.spring.retarget(mut tb.stretch_spring, 0.0)
+        } else {
+            let travel_stretch = clamp_f32(abs_f32(tb.droplet_spring.velocity) * 0.028 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount * 0.85)
+            vitro_spike.spring.retarget(mut tb.stretch_spring, travel_stretch)
+        }
     }
 
     vitro_spike.spring.retarget(mut tb.neck_spring, target_neck)
     vitro_spike.spring.retarget(mut tb.lens_spring, target_lens)
     vitro_spike.spring.retarget(mut tb.hover_spring, target_hover)
     vitro_spike.spring.retarget(mut tb.focus_spring, target_focus)
+    vitro_spike.spring.retarget(mut tb.press_spring, target_press)
+    vitro_spike.spring.retarget(mut tb.tab_hover_spring, target_tab_hover)
 
     vitro_spike.spring.step(mut tb.droplet_spring, inp.dt_sec)
     vitro_spike.spring.step(mut tb.page_spring, inp.dt_sec)
@@ -301,8 +538,22 @@ pub fn update_tabbar(
     vitro_spike.spring.step(mut tb.stretch_spring, inp.dt_sec)
     vitro_spike.spring.step(mut tb.hover_spring, inp.dt_sec)
     vitro_spike.spring.step(mut tb.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut tb.press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut tb.tab_hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut tb.merge_spring, inp.dt_sec)
 
     (changed, consumed)
+}
+
+pub fn update_tabbar(
+    mut tb: GlassTabBarState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    vel_x: f32,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+) -> (bool, bool) {
+    let env = tb.env
+    update_tabbar_with_env(mut tb, inp, ui_consumed, vel_x, mcfg, env)
 }
 
 fn push_tab_rect(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
@@ -314,6 +565,9 @@ fn push_tab_rect(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f3
 }
 
 fn push_tab_icon(kind: i32, cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    if kind <= 0 {
+        return
+    }
     if kind == 1 {
         // SF-style House (peaked roof + outlined body)
         push_tab_rect(cx - 2.4, cy - 6.0, 4.8, 1.8, 0.9, r, g, b, a)
@@ -353,125 +607,252 @@ fn push_tab_icon(kind: i32, cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) ne
     }
 }
 
-pub fn draw_tabbar(
+pub fn draw_tabbar_with_env(
     tb: GlassTabBarState,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     mcfg: vitro_spike.meta.MotionLensConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
     let n = tb.tabs.len()
     if n == 0 { return }
+    let n_i32 = n.to_i32()
     let max_slot = (n - 1).to_f32()
-    let tab_w = tb.width / n.to_f32()
+    let (eff_w, eff_h) = effective_tabbar_size(tb.width, tb.height, n_i32)
+    let tab_w = eff_w / n.to_f32()
     let (tr, tg, tb_c) = vitro_spike.segmented.tint_rgb(tb.cfg.tint_variant)
+    let dis_i: i32 = if tb.disabled { 1 } else { 0 }
+    let light_bg = vitro_spike.material.is_light_backdrop(env)
 
-    vitro_spike.meta.register_node(mut reg, tb.id, "GlassTabBar", tb.x, tb.y, tb.width, tb.height)
+    vitro_spike.meta.register_node(mut reg, tb.id, "GlassTabBar", tb.x, tb.y, eff_w, eff_h)
 
-    // 1. Floating Tahoe Chrome Glass Capsule Bar via shared GlassMaterial
-    let shell_mat = vitro_spike.material.resolve_material(
+    // 1. Grounded two-layer floating elevation + contact shadow
+    vitro_spike.material.push_glass_shadow(
+        tb.x, tb.y, eff_w, eff_h, eff_h * 0.5,
+        tb.hover_spring.value, tb.press_spring.value, tb.disabled, false, env,
+    )
+
+    // 2. Floating Tahoe Chrome Glass Capsule Bar via shared GlassMaterial
+    let shell_mat = vitro_spike.material.resolve_adaptive_material(
         vitro_spike.material.MATERIAL_CHROME,
         glass_cfg,
         1.0,
         0.0,
         tb.hover_spring.value,
         tb.focus_spring.value,
+        env,
     )
+    if tb.disabled {
+        shell_mat.tint_alpha = shell_mat.tint_alpha * 0.52
+        shell_mat.veil_a = shell_mat.veil_a * 0.60
+        shell_mat.border_a = shell_mat.border_a * 0.55
+        shell_mat.rim_intensity = shell_mat.rim_intensity * 0.55
+    }
     let shell_pill = vitro_spike.material.build_pill(
         shell_mat,
-        tb.x + tb.width * 0.5,
-        tb.y + tb.height * 0.5,
-        tb.width * 0.5,
-        tb.height * 0.5,
-        tb.height * 0.5,
+        tb.x + eff_w * 0.5,
+        tb.y + eff_h * 0.5,
+        eff_w * 0.5,
+        eff_h * 0.5,
+        eff_h * 0.5,
         0.0,
-        0.0,
+        tb.hover_spring.value,
         tb.focus_spring.value,
-        0.0,
+        if tb.in_group { tb.merge_spring.value } else { 0.0 },
         if reg.selected_id == tb.id { 1 } else { 0 },
-        0,
+        dis_i,
     )
+    shell_pill.group_id = tb.group_id
     vitro_spike.host.VitroHost.push_pill(shell_pill)
 
-    // Airy Tahoe vibrancy veil (replaces dark charcoal shelf)
-    vitro_spike.material.push_material_veil(shell_mat, tb.x, tb.y, tb.width, tb.height, tb.height * 0.5, 1.0, 1.0)
+    // Adaptive Tahoe vibrancy veil + directional specular rim + pointer shimmer
+    vitro_spike.material.push_material_veil(shell_mat, tb.x, tb.y, eff_w, eff_h, eff_h * 0.5, 1.0, 1.0)
+    vitro_spike.material.push_specular_rim(
+        tb.x, tb.y, eff_w, eff_h, eff_h * 0.5,
+        shell_mat.rim_intensity, tb.hover_spring.value, tb.press_spring.value, tb.disabled, env,
+    )
+    if !tb.disabled {
+        vitro_spike.material.push_pointer_shimmer(
+            tb.x, tb.y, eff_w, eff_h,
+            tb.ptr_norm_x, tb.ptr_norm_y, tb.hover_spring.value, tb.press_spring.value, env,
+        )
+    }
 
-    // Subtle luminous backing under active tab droplet
-    let pad: f32 = 4.5
-    let drop_w = tab_w - pad * 2.0
-    let drop_h = tb.height - pad * 2.0
-    let clamped_slot = clamp_f32(tb.droplet_spring.value, -0.18, max_slot + 0.18)
+    // 3. Subtle per-tab hover highlight wash (hovered inactive tab)
+    let pad: f32 = TABBAR_INNER_PAD_PX
+    if tb.tab_hover_spring.value > 0.01 && tb.hovered_idx >= 0 && tb.hovered_idx < n_i32 && !tb.disabled {
+        let (hr, hg, hb, ha) = vitro_spike.material.adaptive_hover_wash_rgba(env)
+        let hx_tab = tb.x + tb.hovered_idx.to_f32() * tab_w + pad
+        let hw_tab = max_f32(tab_w - pad * 2.0, 8.0)
+        let hh_tab = max_f32(eff_h - pad * 2.0, 8.0)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: hx_tab,
+            y: tb.y + pad,
+            w: hw_tab,
+            h: hh_tab,
+            radius: hh_tab * 0.5,
+            r: hr, g: hg, b: hb, a: ha * clamp_f32(tb.tab_hover_spring.value, 0.0, 1.0),
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 4. Adaptive luminous backing under active tab droplet
+    let lp_boost: f32 = if !env.reduce_motion && tb.long_press_triggered { 0.15 } else { 0.0 }
+    let lens_amt = if env.reduce_motion { 0.0 } else { clamp_f32(tb.lens_spring.value + lp_boost, 0.0, 1.15) }
+    let lens_blend = clamp_f32(lens_amt, 0.0, 1.0)
+    let lift_scale: f32 = if env.reduce_motion { 1.0 } else { 1.0 + 0.035 * lens_blend }
+    let drop_w = max_f32((tab_w - pad * 2.0) * lift_scale, 12.0)
+    let drop_h = max_f32((eff_h - pad * 2.0) * lift_scale, 12.0)
+    let clamped_slot = clamp_f32(tb.droplet_spring.value, 0.0 - TABBAR_MAX_OVERDRAG_SLOTS, max_slot + TABBAR_MAX_OVERDRAG_SLOTS)
     let drop_cx = tb.x + (clamped_slot + 0.5) * tab_w
-    let drop_cy = tb.y + tb.height * 0.5
+    let drop_cy = tb.y + eff_h * 0.5
+    let (dfr, dfg, dfb, dfa, dbr, dbg, dbb, dba) = vitro_spike.material.adaptive_selection_backing_rgba(
+        tr, tg, tb_c, lens_blend, tb.disabled, env,
+    )
+    let drop_border_px: f32 = if env.increase_contrast { 1.4 } else { 0.9 }
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
         x: drop_cx - drop_w * 0.5,
         y: drop_cy - drop_h * 0.5,
         w: drop_w,
         h: drop_h,
         radius: drop_h * 0.5,
-        r: 0.78 + 0.22 * tr,
-        g: 0.82 + 0.18 * tg,
-        b: 0.88 + 0.12 * tb_c,
-        a: 0.22,
-        border_px: 0.9,
-        br: 1.0, bg: 1.0, bb: 1.0, ba: 0.34,
+        r: dfr, g: dfg, b: dfb, a: dfa,
+        border_px: drop_border_px,
+        br: dbr, bg: dbg, bb: dbb, ba: dba,
         _pad0: 0.0, _pad1: 0.0,
     })
 
-    // 2. Tab icons, labels & badges
+    // 5. Proportional tab icons, adaptive-contrast truncated labels & clamped badges
     let active_idx = if tb.dragging || tb.long_press_triggered { tb.preview_index } else { tb.cfg.selected_index }
+    let lbl_scale: f32 = if eff_h <= 50.0 { 0.96 } else { 1.02 }
+    let lbl_cap = vitro_spike.font_metrics.text_cap_height_for(tb.font_family, lbl_scale)
+    let lbl_opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(tb.font_family, lbl_scale)
     let badge_cap = vitro_spike.font_metrics.text_cap_height_for(tb.font_family, 0.92)
+    let (pri_r, pri_g, pri_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
+    let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
+
+    // Contrast-safe active ink (pure high-contrast under Increase Contrast, subtle semantic accent otherwise)
+    let act_r: f32 = if env.increase_contrast {
+        pri_r
+    } else if light_bg {
+        pri_r * 0.72 + (tr * 0.55) * 0.28
+    } else {
+        pri_r * 0.86 + tr * 0.14
+    }
+    let act_g: f32 = if env.increase_contrast {
+        pri_g
+    } else if light_bg {
+        pri_g * 0.72 + (tg * 0.55) * 0.28
+    } else {
+        pri_g * 0.86 + tg * 0.14
+    }
+    let act_b: f32 = if env.increase_contrast {
+        pri_b
+    } else if light_bg {
+        pri_b * 0.72 + (tb_c * 0.65) * 0.28
+    } else {
+        pri_b * 0.86 + tb_c * 0.14
+    }
+
+    let stack_gap: f32 = if eff_h >= 56.0 { 5.0 } else { 3.5 }
+    let stack_h = 12.0 + stack_gap + lbl_cap
+    let stack_top = tb.y + (eff_h - stack_h) * 0.5
+    let max_lbl_w = max_f32(tab_w - 10.0, 12.0)
+
     for i in 0..n {
         let tx = tb.x + i.to_f32() * tab_w
         let item = tb.tabs[i]
-        vitro_spike.meta.register_node(mut reg, item.id, "TabItem", tx, tb.y, tab_w, tb.height)
+        vitro_spike.meta.register_node(mut reg, item.id, "TabItem", tx, tb.y, tab_w, eff_h)
 
         let is_act = i.to_i32() == active_idx
+        let is_hov = !tb.disabled && tb.hovered_idx == i.to_i32()
         let prox = clamp_f32(1.0 - abs_f32(tb.droplet_spring.value - i.to_f32()), 0.0, 1.0)
-        let ir = if is_act { 0.96 } else { 0.84 + 0.14 * prox }
-        let ig = if is_act { 0.98 } else { 0.88 + 0.10 * prox }
-        let ib = if is_act { 1.00 } else { 0.94 + 0.06 * prox }
-        let ia: f32 = if is_act { 1.0 } else { 0.76 + 0.22 * prox }
+        let blend = if is_act { max_f32(prox, 0.85) } else { prox }
+        let ir = sec_r + (act_r - sec_r) * blend
+        let ig = sec_g + (act_g - sec_g) * blend
+        let ib = sec_b + (act_b - sec_b) * blend
+        let base_inact_a: f32 = if env.increase_contrast { 0.88 } else if is_hov { 0.86 } else { 0.70 }
+        let ia: f32 = if tb.disabled {
+            if env.increase_contrast { 0.52 } else { 0.38 }
+        } else if is_act {
+            1.0
+        } else {
+            base_inact_a + (1.0 - base_inact_a) * prox
+        }
 
         let tab_cx = tx + tab_w * 0.5
-        push_tab_icon(item.icon_kind, tab_cx, tb.y + 19.0, ir, ig, ib, ia)
+        let has_icon = item.icon_kind > 0
+        let has_label = item.label.len() > 0
+        let icon_cy = if has_icon && has_label { stack_top + 6.0 } else { tb.y + eff_h * 0.5 }
+        let lbl_y = if has_icon && has_label {
+            stack_top + 12.0 + stack_gap + lbl_opt_y
+        } else {
+            tb.y + (eff_h - lbl_cap) * 0.5 + lbl_opt_y
+        }
 
-        let lbl_w = vitro_spike.font_metrics.measure_text_width_for(tb.font_family, 1.02, item.label)
-        vitro_spike.host.draw_text(tab_cx - lbl_w * 0.5, tb.y + 33.5, 1.02, item.label, ir, ig, ib, ia)
+        if has_icon {
+            push_tab_icon(item.icon_kind, tab_cx, icon_cy, ir, ig, ib, ia)
+        }
+
+        if has_label {
+            let draw_lbl = vitro_spike.font_metrics.truncate_text_for(tb.font_family, lbl_scale, item.label, max_lbl_w)
+            let lbl_w = vitro_spike.font_metrics.measure_text_width_for(tb.font_family, lbl_scale, draw_lbl)
+            vitro_spike.host.draw_text(tab_cx - lbl_w * 0.5, lbl_y, lbl_scale, draw_lbl, ir, ig, ib, ia)
+        }
 
         if item.badge_count > 0 {
             let b_str = if item.badge_count > 99 { "99+" } else { "${item.badge_count}" }
             let btw = vitro_spike.font_metrics.measure_text_width_for(tb.font_family, 0.92, b_str)
             let bw: f32 = if btw + 8.0 > 14.0 { btw + 8.0 } else { 14.0 }
             let bh: f32 = 13.0
-            let bx = tab_cx + 8.0
-            let by = tb.y + 7.5
+            let bx = clamp_f32(tab_cx + 8.0, tx + 2.0, tx + tab_w - bw - 2.0)
+            let by = clamp_f32(icon_cy - 12.0, tb.y + 4.0, tb.y + eff_h - bh - 4.0)
+            let badge_a: f32 = if tb.disabled { 0.52 } else { 0.96 }
+            let b_border: f32 = if env.increase_contrast { 1.2 } else { 0.0 }
+            let b_br: f32 = if light_bg { 0.04 } else { 1.0 }
+            let b_bg: f32 = if light_bg { 0.05 } else { 1.0 }
+            let b_bb: f32 = if light_bg { 0.08 } else { 1.0 }
             vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
                 x: bx, y: by, w: bw, h: bh, radius: 6.5,
-                r: 0.96, g: 0.26, b: 0.28, a: 0.96,
-                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                r: 0.94, g: 0.22, b: 0.24, a: badge_a,
+                border_px: b_border, br: b_br, bg: b_bg, bb: b_bb, ba: if env.increase_contrast { 0.92 } else { 0.0 },
                 _pad0: 0.0, _pad1: 0.0,
             })
-            vitro_spike.host.draw_text(bx + (bw - btw) * 0.5, by + (bh - badge_cap) * 0.5, 0.92, b_str, 1.0, 1.0, 1.0, 1.0)
+            vitro_spike.host.draw_text(bx + (bw - btw) * 0.5, by + (bh - badge_cap) * 0.5, 0.92, b_str, 1.0, 1.0, 1.0, badge_a)
         }
     }
 
-    // 3. Active Tab LiquidLens Droplet via shared GlassMaterial
-    let anchor_dx = neck_anchor_dx(clamp_f32(tb.droplet_spring.value, 0.0, max_slot), tab_w, max_slot)
-    let neck_k = clamp_f32(tb.neck_spring.value, 0.0, 36.0)
+    // 6. Adaptive Active Tab LiquidLens Droplet via shared GlassMaterial
+    let anchor_dx = if env.reduce_motion {
+        0.0
+    } else {
+        neck_anchor_dx(clamp_f32(tb.droplet_spring.value, 0.0, max_slot), tab_w, max_slot)
+    }
+    let neck_k = if env.reduce_motion { 0.0 } else { clamp_f32(tb.neck_spring.value, 0.0, 36.0) }
+    let vel_stretch = if env.reduce_motion {
+        0.0
+    } else {
+        clamp_f32(tb.stretch_spring.value + abs_f32(tb.droplet_spring.velocity) * 0.018 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
+    }
 
-    let lp_boost: f32 = if tb.long_press_triggered { 0.15 } else { 0.0 }
-    let lens_amt = clamp_f32(tb.lens_spring.value + lp_boost, 0.0, 1.15)
-    let vel_stretch = clamp_f32(tb.stretch_spring.value + abs_f32(tb.droplet_spring.velocity) * 0.018 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
-
-    let drop_mat = vitro_spike.material.resolve_liquid_lens(
+    let drop_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
         vitro_spike.material.LENS_ROLE_DROPLET,
+        lens_blend,
         glass_cfg,
         mcfg.lens_refraction_gain,
         lens_amt,
         tb.hover_spring.value,
         0.0,
+        env,
     )
-    drop_mat = vitro_spike.material.with_tint(drop_mat, 0.72 + 0.28 * tr, 0.76 + 0.24 * tg, 0.82 + 0.18 * tb_c)
+    if !light_bg {
+        drop_mat = vitro_spike.material.with_tint(drop_mat, 0.72 + 0.28 * tr, 0.76 + 0.24 * tg, 0.82 + 0.18 * tb_c)
+    }
+    if tb.disabled {
+        drop_mat.tint_alpha = drop_mat.tint_alpha * 0.50
+        drop_mat.rim_intensity = drop_mat.rim_intensity * 0.50
+    }
     let drop_pill = vitro_spike.material.build_pill(
         drop_mat,
         drop_cx,
@@ -484,9 +865,30 @@ pub fn draw_tabbar(
         0.0,
         vel_stretch,
         0,
-        0,
+        dis_i,
     )
     drop_pill.clarity = neck_k
     drop_pill.loading_phase = anchor_dx
     vitro_spike.host.VitroHost.push_pill(drop_pill)
+
+    // Subtle directional specular catch-light on the active droplet
+    vitro_spike.material.push_specular_rim(
+        drop_cx - drop_w * 0.5, drop_cy - drop_h * 0.5, drop_w, drop_h, drop_h * 0.5,
+        drop_mat.rim_intensity * 0.82, tb.hover_spring.value, lens_blend, tb.disabled, env,
+    )
+
+    // 7. Contrast-safe concentric Apple HIG outer keyboard focus ring
+    vitro_spike.material.push_focus_ring(
+        tb.x, tb.y, eff_w, eff_h, eff_h * 0.5,
+        tb.focus_spring.value, false, env,
+    )
+}
+
+pub fn draw_tabbar(
+    tb: GlassTabBarState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_tabbar_with_env(tb, glass_cfg, mcfg, tb.env, mut reg)
 }

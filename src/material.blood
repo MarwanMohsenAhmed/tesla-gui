@@ -990,21 +990,37 @@ pub fn resolve_adaptive_liquid_lens(
             out.border_a = clamp_f32(0.36 + 0.12 * hov + 0.14 * lb, 0.28, 0.66)
         }
     } else {
-        if env.tinted_mode {
-            out.tint_alpha = clamp_f32(out.tint_alpha + 0.14, 0.24, 0.62)
-            out.blur_mix = max_m_f32(out.blur_mix, 0.24)
-        }
+        // Ship Round 4 Stage 1: LENS_ROLE_CAPSULE & LENS_ROLE_DROPLET smooth rest-to-active
+        // LiquidLens transition (lb=0: crisp frosted Tahoe rest capsule; lb=1: magnifying lens).
         if env.reduce_transparency {
-            out.tint_alpha = max_m_f32(out.tint_alpha, 0.78)
+            out.tint_alpha = 0.82 - 0.08 * lb
+            out.clarity = 0.14 + 0.10 * lb
+            out.blur_mix = 0.84
             out.refraction_strength = out.refraction_strength * 0.25
             out.dispersion = out.dispersion * 0.25
-            out.blur_mix = max_m_f32(out.blur_mix, 0.84)
+        } else if env.tinted_mode {
+            out.tint_alpha = clamp_f32(0.42 - 0.14 * lb, 0.24, 0.62)
+            out.clarity = 0.16 + 0.42 * lb
+            out.blur_mix = 0.28 - 0.12 * lb
+            out.refraction_strength = out.refraction_strength * (0.44 + 0.56 * lb)
+            out.rim_intensity = out.rim_intensity * (0.94 + 0.16 * lb)
+        } else {
+            out.tint_alpha = clamp_f32(0.32 - 0.14 * lb, 0.14, 0.44)
+            out.clarity = 0.20 + 0.58 * lb
+            out.blur_mix = 0.18 - 0.14 * lb
+            out.refraction_strength = out.refraction_strength * (0.42 + 0.58 * lb)
+            out.rim_intensity = out.rim_intensity * (0.92 + 0.18 * lb)
         }
         if light_bg {
             out.border_r = 0.08
             out.border_g = 0.10
             out.border_b = 0.14
-            out.border_a = clamp_f32(out.border_a * 0.70, 0.18, 0.44)
+            out.border_a = clamp_f32(0.20 + 0.08 * hov + 0.10 * lb, 0.16, 0.46)
+        } else {
+            out.border_r = 1.0
+            out.border_g = 1.0
+            out.border_b = 1.0
+            out.border_a = clamp_f32(0.32 + 0.10 * hov + 0.14 * lb, 0.26, 0.62)
         }
     }
 
@@ -1151,4 +1167,106 @@ pub fn resolve_glass_segment_material(
     }
 
     out
+}
+
+// --- Ship Round 4 Stage 1: Shared Adaptive Selection Backing, Hover Wash & Divider Tokens ---
+// Single source of truth for SegmentedControl & GlassTabBar rest/active selection capsules,
+// per-item hover highlights, and smoothstep dividers across dark/light backdrops & a11y modes.
+
+// Returns (fill_r, fill_g, fill_b, fill_a, border_r, border_g, border_b, border_a).
+pub fn adaptive_selection_backing_rgba(
+    tint_r: f32,
+    tint_g: f32,
+    tint_b: f32,
+    lens_blend: f32,
+    disabled: bool,
+    env: GlassAppearanceEnv,
+) -> (f32, f32, f32, f32, f32, f32, f32, f32) {
+    let lb = clamp_f32(lens_blend, 0.0, 1.0)
+    let light_bg = is_light_backdrop(env)
+    let dis_scale: f32 = if disabled { 0.48 } else { 1.0 }
+
+    let fr: f32 = 0.78 + 0.22 * tint_r
+    let fg: f32 = 0.82 + 0.18 * tint_g
+    let fb: f32 = 0.88 + 0.12 * tint_b
+    let fa: f32 = 0.24 - 0.09 * lb
+    let br: f32 = 1.0
+    let bg: f32 = 1.0
+    let bb: f32 = 1.0
+    let ba: f32 = 0.36 + 0.10 * lb
+
+    if light_bg {
+        fr = 0.98
+        fg = 0.99
+        fb = 1.00
+        fa = 0.74 - 0.22 * lb
+        br = 0.08
+        bg = 0.10
+        bb = 0.14
+        ba = 0.16 + 0.06 * lb
+    }
+
+    if env.tinted_mode {
+        fa = clamp_f32(fa + 0.10, 0.18, 0.88)
+    }
+
+    if env.reduce_transparency {
+        if light_bg {
+            fr = 0.99
+            fg = 0.99
+            fb = 1.00
+            fa = max_m_f32(fa, 0.88)
+            ba = max_m_f32(ba, 0.32)
+        } else {
+            fr = 0.24 + 0.14 * tint_r
+            fg = 0.28 + 0.14 * tint_g
+            fb = 0.34 + 0.14 * tint_b
+            fa = max_m_f32(fa, 0.84)
+            ba = max_m_f32(ba, 0.48)
+        }
+    }
+
+    if env.increase_contrast {
+        if light_bg {
+            fr = 1.00
+            fg = 1.00
+            fb = 1.00
+            fa = max_m_f32(fa, 0.94)
+            br = 0.04
+            bg = 0.05
+            bb = 0.08
+            ba = 0.88
+        } else {
+            fr = 0.20 + 0.16 * tint_r
+            fg = 0.24 + 0.16 * tint_g
+            fb = 0.30 + 0.16 * tint_b
+            fa = max_m_f32(fa, 0.90)
+            br = 1.00
+            bg = 1.00
+            bb = 1.00
+            ba = 0.90
+        }
+    }
+
+    (fr, fg, fb, clamp_f32(fa * dis_scale, 0.0, 1.0), br, bg, bb, clamp_f32(ba * dis_scale, 0.0, 1.0))
+}
+
+pub fn adaptive_hover_wash_rgba(env: GlassAppearanceEnv) -> (f32, f32, f32, f32) {
+    if is_light_backdrop(env) {
+        let a: f32 = if env.increase_contrast { 0.13 } else { 0.07 }
+        (0.06, 0.08, 0.12, a)
+    } else {
+        let a: f32 = if env.increase_contrast { 0.16 } else { 0.09 }
+        (1.00, 1.00, 1.00, a)
+    }
+}
+
+pub fn adaptive_divider_rgba(env: GlassAppearanceEnv) -> (f32, f32, f32, f32) {
+    if is_light_backdrop(env) {
+        let a: f32 = if env.increase_contrast { 0.50 } else { 0.22 }
+        (0.08, 0.10, 0.14, a)
+    } else {
+        let a: f32 = if env.increase_contrast { 0.55 } else { 0.22 }
+        (1.00, 1.00, 1.00, a)
+    }
 }
