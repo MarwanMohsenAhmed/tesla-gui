@@ -1,0 +1,1034 @@
+namespace vitro_spike.solid_slider
+
+// Component #16: SolidSlider (Ship Round 2, Stage 4 -- Solid Twins)
+// Separate macOS Sequoia (macOS 15) / iOS 18 solid slider component mirroring GlassSlider:
+// - Identical SwiftUI Spring(duration:bounce:) physics across all 7 springs (thumb_spring,
+//   lens_spring, stretch_spring, bubble_spring, hover_spring, focus_spring, overdrag_spring)
+// - Inset-aligned thumb travel so knob stays cleanly within [sl.x, sl.x + sl.width] at 0% & 100%
+// - 100% opaque Sequoia/iOS 18 track rail (#E5E5EA light / #3A3A3C dark), opaque semantic/custom
+//   active fill bar (cleanly hidden at 0%), and below-thumb tick marks aligned to travel centers
+// - Crisp opaque white circular Sequoia/iOS 18 thumb knob (#FFFFFF, default 20x20px) with 1px
+//   hairline border and 2-layer grounded shadow
+// - Opaque Sequoia popover floating value bubble (#FFFFFF light / #2C2C2E dark)
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO backdrop blur/refraction
+// - Full SolidAppearanceEnv accessibility: Dark/Light backdrop_luma adaptation, Reduce Transparency,
+//   Increase Contrast, Reduce Motion, click-on-thumb grab offset, keyboard accessibility, 44pt hit
+//   target, <1% idle GPU gate
+// - Complete Unity-style SolidSliderEditorProps bridge (60 properties across 10 groups).
+
+pub const SOLID_SLIDER_TRACK_H: f32 = 6.0
+pub const SOLID_SLIDER_THUMB_HALF_W: f32 = 10.0
+pub const SOLID_SLIDER_THUMB_HALF_H: f32 = 10.0
+pub const SOLID_SLIDER_MIN_HIT_H: f32 = 44.0
+
+pub struct SolidSliderState {
+    pub id: str,
+    pub label: str,
+    pub unit: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub cfg: vitro_spike.meta.SolidSliderConfig,
+    pub tick_count: i32,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub dragging: bool,
+    pub focused: bool,
+    pub font_family: i32,
+    pub dark_ink: bool,
+    pub thumb_spring: vitro_spike.spring.Spring1D,
+    pub lens_spring: vitro_spike.spring.Spring1D,
+    pub stretch_spring: vitro_spike.spring.Spring1D,
+    pub bubble_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub overdrag_spring: vitro_spike.spring.Spring1D,
+    pub drag_grab_offset_x: f32,
+    pub drag_start_val: f32,
+    pub drag_moved: bool,
+    pub reduce_motion: bool,
+    pub increase_contrast: bool,
+    pub reduce_transparency: bool,
+    pub solid_enabled: bool,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub backdrop_luma: f32,
+    pub use_env_luma: bool,
+    pub use_custom_springs: bool,
+    pub thumb_duration: f32,
+    pub thumb_bounce: f32,
+    pub lens_duration: f32,
+    pub lens_bounce: f32,
+    pub bubble_duration: f32,
+    pub bubble_bounce: f32,
+    pub hover_duration: f32,
+    pub hover_bounce: f32,
+    pub focus_duration: f32,
+    pub focus_bounce: f32,
+    pub track_height_px: f32,
+    pub thumb_half_w: f32,
+    pub thumb_half_h: f32,
+    pub min_hit_target_px: f32,
+    pub label_scale: f32,
+    pub value_scale: f32,
+    pub bubble_scale: f32,
+    pub overdrag_duration: f32,
+    pub stretch_decay_duration: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+}
+
+fn clamp_ssl_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn abs_ssl_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn min_ssl_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_ssl_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn round_nearest_ssl_i64(v: f32) -> i64 {
+    if v >= 0.0 { (v + 0.5).to_i64() } else { (v - 0.5).to_i64() }
+}
+
+// Asymptotic rubber-band offset (in normalized units) when dragging past min or max.
+fn solid_rubber_band_excess(excess: f32, max_over: f32) -> f32 {
+    if excess == 0.0 { return 0.0 }
+    let mag = abs_ssl_f32(excess)
+    let bend = (max_over * mag) / (mag + max_over * 2.5)
+    if excess < 0.0 { 0.0 - bend } else { bend }
+}
+
+pub fn snap_solid_value(val: f32, min_v: f32, max_v: f32, step: f32) -> f32 {
+    let clamped = clamp_ssl_f32(val, min_v, max_v)
+    if step <= 0.0001 {
+        return clamped
+    }
+    let steps = round_nearest_ssl_i64((clamped - min_v) / step)
+    clamp_ssl_f32(min_v + steps.to_f32() * step, min_v, max_v)
+}
+
+pub fn format_solid_slider_value(val: f32, step: f32, unit: str) -> str {
+    if step > 0.0001 && step < 0.1 {
+        let scaled = round_nearest_ssl_i64(val * 100.0)
+        let neg = scaled < 0
+        let a = if neg { 0 - scaled } else { scaled }
+        let whole = a / 100
+        let frac = a % 100
+        let sign = if neg { "-" } else { "" }
+        if frac < 10 {
+            return "${sign}${whole}.0${frac}${unit}"
+        }
+        return "${sign}${whole}.${frac}${unit}"
+    }
+    if step > 0.0001 && step < 1.0 {
+        let scaled = round_nearest_ssl_i64(val * 10.0)
+        let neg = scaled < 0
+        let a = if neg { 0 - scaled } else { scaled }
+        let whole = a / 10
+        let frac = a % 10
+        let sign = if neg { "-" } else { "" }
+        return "${sign}${whole}.${frac}${unit}"
+    }
+    let iv = round_nearest_ssl_i64(val)
+    "${iv}${unit}"
+}
+
+pub fn format_solid_slider_value_range(val: f32, min_v: f32, max_v: f32, step: f32, unit: str) -> str {
+    if step > 0.0001 {
+        return format_solid_slider_value(val, step, unit)
+    }
+    let span = abs_ssl_f32(max_v - min_v)
+    if span <= 2.0 {
+        return format_solid_slider_value(val, 0.01, unit)
+    }
+    if span <= 20.0 {
+        return format_solid_slider_value(val, 0.1, unit)
+    }
+    format_solid_slider_value(val, 1.0, unit)
+}
+
+pub fn solid_value_to_norm(val: f32, min_v: f32, max_v: f32) -> f32 {
+    let span = max_v - min_v
+    if span <= 0.0001 { return 0.0 }
+    clamp_ssl_f32((val - min_v) / span, 0.0, 1.0)
+}
+
+// Exact thumb center-X travel bounds so the resting knob stays inside [sl.x, sl.x + sl.width].
+pub fn solid_slider_travel_bounds(sl: SolidSliderState) -> (f32, f32) {
+    let safe_w = max_ssl_f32(sl.width, 1.0)
+    let thw = clamp_ssl_f32(sl.thumb_half_w, 6.0, 24.0)
+    let inset = min_ssl_f32(thw, safe_w * 0.45)
+    let min_cx = sl.x + inset
+    let max_cx = sl.x + safe_w - inset
+    if max_cx < min_cx {
+        let mid = sl.x + safe_w * 0.5
+        (mid, mid)
+    } else {
+        (min_cx, max_cx)
+    }
+}
+
+// Apple HIG >= 44pt vertical hit target centered on track.
+pub fn solid_slider_hit_rect(sl: SolidSliderState) -> (f32, f32, f32, f32) {
+    let min_hit = clamp_ssl_f32(sl.min_hit_target_px, 28.0, 88.0)
+    let half_h = min_hit * 0.5
+    let w = max_ssl_f32(sl.width, min_hit)
+    (sl.x, sl.y - half_h, w, min_hit)
+}
+
+// Tight GPU scissor damage rect covering track, header, value bubble, ticks, and focus ring.
+pub fn solid_slider_damage_rect(sl: SolidSliderState) -> (f32, f32, f32, f32) {
+    let pad_x: f32 = clamp_ssl_f32(sl.damage_pad_px, 4.0, 32.0)
+    let top_pad: f32 = if sl.cfg.show_bubble { 56.0 } else { 28.0 }
+    let bot_pad: f32 = 24.0
+    (sl.x - pad_x, sl.y - top_pad, sl.width + pad_x * 2.0, top_pad + bot_pad)
+}
+
+pub fn solid_slider_new(
+    id: str,
+    label: str,
+    unit: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    min_val: f32,
+    max_val: f32,
+    step: f32,
+    initial_val: f32,
+    tint_variant: i32,
+    show_bubble: bool,
+    tick_count: i32,
+    disabled: bool,
+) -> SolidSliderState {
+    let cfg = vitro_spike.meta.default_solid_slider_config()
+    cfg.min_val = min_val
+    cfg.max_val = max_val
+    cfg.step = step
+    cfg.value = snap_solid_value(initial_val, min_val, max_val, step)
+    cfg.tint_variant = tint_variant
+    cfg.show_bubble = show_bubble
+    cfg.disabled = disabled
+    let init_norm = solid_value_to_norm(cfg.value, min_val, max_val)
+    SolidSliderState {
+        id: id.clone(),
+        label: label.clone(),
+        unit: unit.clone(),
+        x: x,
+        y: y,
+        width: width,
+        cfg: cfg,
+        tick_count: tick_count,
+        hovered: false,
+        pressed: false,
+        dragging: false,
+        focused: false,
+        font_family: 0,
+        dark_ink: false,
+        thumb_spring: vitro_spike.spring.preset_slider_thumb(init_norm),
+        lens_spring: vitro_spike.spring.preset_lens_expand(0.0),
+        stretch_spring: vitro_spike.spring.preset_stretch_decay(0.0),
+        bubble_spring: vitro_spike.spring.preset_slider_bubble(0.0),
+        hover_spring: vitro_spike.spring.preset_hover_lift(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        overdrag_spring: vitro_spike.spring.preset_slider_overdrag(0.0),
+        drag_grab_offset_x: 0.0,
+        drag_start_val: cfg.value,
+        drag_moved: false,
+        reduce_motion: false,
+        increase_contrast: false,
+        reduce_transparency: false,
+        solid_enabled: true,
+        use_custom_tint: false,
+        custom_tint_r: vitro_spike.solid_material.ACCENT_DARK_R,
+        custom_tint_g: vitro_spike.solid_material.ACCENT_DARK_G,
+        custom_tint_b: vitro_spike.solid_material.ACCENT_DARK_B,
+        backdrop_luma: 0.18,
+        use_env_luma: false,
+        use_custom_springs: false,
+        thumb_duration: 0.14,
+        thumb_bounce: 0.14,
+        lens_duration: 0.22,
+        lens_bounce: 0.28,
+        bubble_duration: 0.20,
+        bubble_bounce: 0.20,
+        hover_duration: 0.24,
+        hover_bounce: 0.15,
+        focus_duration: 0.26,
+        focus_bounce: 0.0,
+        track_height_px: SOLID_SLIDER_TRACK_H,
+        thumb_half_w: SOLID_SLIDER_THUMB_HALF_W,
+        thumb_half_h: SOLID_SLIDER_THUMB_HALF_H,
+        min_hit_target_px: SOLID_SLIDER_MIN_HIT_H,
+        label_scale: 1.28,
+        value_scale: 1.22,
+        bubble_scale: 1.15,
+        overdrag_duration: 0.18,
+        stretch_decay_duration: 0.20,
+        shadow_enabled: true,
+        shadow_ambient_opacity: vitro_spike.solid_material.SOLID_SHADOW_AMB_OPACITY,
+        shadow_ambient_spread_px: vitro_spike.solid_material.SOLID_SHADOW_AMB_SPREAD_PX,
+        shadow_ambient_offset_y_px: vitro_spike.solid_material.SOLID_SHADOW_AMB_OFFSET_Y_PX,
+        shadow_contact_opacity: vitro_spike.solid_material.SOLID_SHADOW_CON_OPACITY,
+        shadow_contact_offset_y_px: vitro_spike.solid_material.SOLID_SHADOW_CON_OFFSET_Y_PX,
+        damage_pad_px: 16.0,
+    }
+}
+
+pub fn solid_slider_set_accessibility(
+    mut sl: SolidSliderState,
+    reduce_motion: bool,
+    increase_contrast: bool,
+    reduce_transparency: bool,
+) {
+    sl.reduce_motion = reduce_motion
+    sl.increase_contrast = increase_contrast
+    sl.reduce_transparency = reduce_transparency
+}
+
+// Resolve effective SolidAppearanceEnv (supports both continuous backdrop_luma and legacy dark_ink).
+pub fn solid_slider_appearance_env(sl: SolidSliderState) -> vitro_spike.solid_material.SolidAppearanceEnv {
+    let eff_luma = if sl.use_env_luma {
+        clamp_ssl_f32(sl.backdrop_luma, 0.0, 1.0)
+    } else if sl.dark_ink {
+        0.88
+    } else {
+        clamp_ssl_f32(sl.backdrop_luma, 0.0, 1.0)
+    }
+    vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: eff_luma,
+        reduce_transparency: sl.reduce_transparency,
+        increase_contrast: sl.increase_contrast,
+        reduce_motion: sl.reduce_motion,
+    }
+}
+
+pub fn solid_slider_set_appearance_env(mut sl: SolidSliderState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    sl.backdrop_luma = clamp_ssl_f32(env.backdrop_luma, 0.0, 1.0)
+    sl.use_env_luma = true
+    sl.dark_ink = vitro_spike.solid_material.is_light_appearance(env)
+    sl.reduce_transparency = env.reduce_transparency
+    sl.increase_contrast = env.increase_contrast
+    sl.reduce_motion = env.reduce_motion
+}
+
+pub fn solid_slider_set_backdrop_luma(mut sl: SolidSliderState, luma: f32) {
+    let cl = clamp_ssl_f32(luma, 0.0, 1.0)
+    sl.backdrop_luma = cl
+    sl.use_env_luma = true
+    sl.dark_ink = cl > vitro_spike.solid_material.SOLID_LIGHT_APPEARANCE_THRESHOLD
+}
+
+pub fn solid_slider_set_custom_tint(mut sl: SolidSliderState, enabled: bool, r: f32, g: f32, b: f32) {
+    sl.use_custom_tint = enabled
+    sl.custom_tint_r = clamp_ssl_f32(r, 0.0, 1.0)
+    sl.custom_tint_g = clamp_ssl_f32(g, 0.0, 1.0)
+    sl.custom_tint_b = clamp_ssl_f32(b, 0.0, 1.0)
+}
+
+pub fn solid_slider_set_spring_params(
+    mut sl: SolidSliderState,
+    thumb_dur: f32,
+    thumb_bounce: f32,
+    lens_dur: f32,
+    lens_bounce: f32,
+) {
+    sl.use_custom_springs = true
+    sl.thumb_duration = clamp_ssl_f32(thumb_dur, 0.06, 0.50)
+    sl.thumb_bounce = clamp_ssl_f32(thumb_bounce, 0.0 - 0.50, 0.60)
+    sl.lens_duration = clamp_ssl_f32(lens_dur, 0.08, 0.60)
+    sl.lens_bounce = clamp_ssl_f32(lens_bounce, 0.0 - 0.50, 0.60)
+}
+
+pub fn set_solid_slider_value(mut sl: SolidSliderState, new_val: f32) {
+    sl.cfg.value = snap_solid_value(new_val, sl.cfg.min_val, sl.cfg.max_val, sl.cfg.step)
+    let n = solid_value_to_norm(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val)
+    vitro_spike.spring.retarget(mut sl.thumb_spring, n)
+}
+
+// GPU Idle <1% gate: stationary hold or idle returns false once all springs settle.
+pub fn is_solid_slider_animating(sl: SolidSliderState) -> bool {
+    if sl.drag_moved { return true }
+    vitro_spike.spring.is_moving(sl.thumb_spring) ||
+    vitro_spike.spring.is_moving(sl.lens_spring) ||
+    vitro_spike.spring.is_moving(sl.stretch_spring) ||
+    vitro_spike.spring.is_moving(sl.bubble_spring) ||
+    vitro_spike.spring.is_moving(sl.hover_spring) ||
+    vitro_spike.spring.is_moving(sl.focus_spring) ||
+    vitro_spike.spring.is_moving(sl.overdrag_spring)
+}
+
+pub fn update_solid_slider(
+    mut sl: SolidSliderState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    vel_x: f32,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+) -> (bool, bool) {
+    sl.drag_moved = false
+
+    // Exact same SwiftUI Spring(duration:bounce:) parameterization as GlassSlider
+    let base_thumb_dur = if sl.use_custom_springs { sl.thumb_duration } else { mcfg.slider_thumb_response }
+    let eff_thumb_dur = if sl.dragging && sl.cfg.step <= 0.0001 {
+        min_ssl_f32(base_thumb_dur, 0.085)
+    } else {
+        base_thumb_dur
+    }
+    let eff_thumb_bounce = if sl.dragging { 0.06 } else { sl.thumb_bounce }
+    let eff_lens_dur = if sl.use_custom_springs { sl.lens_duration } else { mcfg.lens_expand_response }
+    let eff_lens_bounce = if sl.use_custom_springs {
+        sl.lens_bounce
+    } else {
+        vitro_spike.spring.damping_ratio_to_bounce(mcfg.lens_expand_damping)
+    }
+
+    vitro_spike.spring.retune_accessible(mut sl.thumb_spring, eff_thumb_dur, eff_thumb_bounce, sl.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.lens_spring, eff_lens_dur, eff_lens_bounce, sl.reduce_motion)
+    let eff_stretch_dur = if sl.use_custom_springs { sl.stretch_decay_duration } else { mcfg.stretch_decay_response }
+    vitro_spike.spring.retune_accessible(mut sl.stretch_spring, eff_stretch_dur, 0.30, sl.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.bubble_spring, sl.bubble_duration, sl.bubble_bounce, sl.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.overdrag_spring, sl.overdrag_duration, 0.22, sl.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.hover_spring, sl.hover_duration, sl.hover_bounce, sl.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.focus_spring, sl.focus_duration, sl.focus_bounce, sl.reduce_motion)
+
+    let (hx, hy, hw, hh) = solid_slider_hit_rect(sl)
+    let inside = !ui_consumed &&
+        inp.mouse_x >= hx - 8.0 && inp.mouse_x <= hx + hw + 8.0 &&
+        inp.mouse_y >= hy && inp.mouse_y <= hy + hh
+
+    let (min_cx, max_cx) = solid_slider_travel_bounds(sl)
+    let travel = max_ssl_f32(max_cx - min_cx, 1.0)
+    let cur_norm = clamp_ssl_f32(sl.thumb_spring.value, 0.0, 1.0)
+    let cur_thumb_cx = min_cx + cur_norm * travel
+
+    let changed = false
+    let consumed = false
+
+    if sl.cfg.disabled {
+        sl.hovered = false
+        sl.pressed = false
+        sl.dragging = false
+        sl.focused = false
+        vitro_spike.spring.retarget(mut sl.overdrag_spring, 0.0)
+        vitro_spike.spring.retarget(mut sl.stretch_spring, 0.0)
+    } else {
+        sl.hovered = inside || sl.dragging
+
+        if inside && inp.mouse_just_pressed != 0 {
+            sl.pressed = true
+            sl.dragging = true
+            sl.drag_start_val = sl.cfg.value
+            consumed = true
+            let dist_to_thumb = abs_ssl_f32(inp.mouse_x - cur_thumb_cx)
+            if dist_to_thumb <= clamp_ssl_f32(sl.thumb_half_w, 6.0, 24.0) + 4.0 {
+                sl.drag_grab_offset_x = inp.mouse_x - cur_thumb_cx
+            } else {
+                sl.drag_grab_offset_x = 0.0
+                let raw_t = clamp_ssl_f32((inp.mouse_x - min_cx) / travel, 0.0, 1.0)
+                let raw_v = sl.cfg.min_val + raw_t * (sl.cfg.max_val - sl.cfg.min_val)
+                let snapped = snap_solid_value(raw_v, sl.cfg.min_val, sl.cfg.max_val, sl.cfg.step)
+                if abs_ssl_f32(snapped - sl.cfg.value) > 0.0001 {
+                    sl.cfg.value = snapped
+                    changed = true
+                }
+                let target_n = solid_value_to_norm(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val)
+                vitro_spike.spring.retarget(mut sl.thumb_spring, target_n)
+            }
+        }
+
+        if sl.dragging && inp.key_escape != 0 {
+            consumed = true
+            sl.pressed = false
+            sl.dragging = false
+            sl.drag_grab_offset_x = 0.0
+            if abs_ssl_f32(sl.drag_start_val - sl.cfg.value) > 0.0001 {
+                sl.cfg.value = sl.drag_start_val
+                changed = true
+            }
+            let target_n = solid_value_to_norm(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val)
+            vitro_spike.spring.retarget(mut sl.thumb_spring, target_n)
+            vitro_spike.spring.retarget(mut sl.overdrag_spring, 0.0)
+            vitro_spike.spring.retarget(mut sl.stretch_spring, 0.0)
+        }
+
+        if sl.dragging && inp.mouse_down != 0 {
+            consumed = true
+            let adj_x = inp.mouse_x - sl.drag_grab_offset_x
+            let unclamped_t = (adj_x - min_cx) / travel
+            let clamped_t = clamp_ssl_f32(unclamped_t, 0.0, 1.0)
+
+            let excess = if unclamped_t < 0.0 {
+                unclamped_t
+            } else if unclamped_t > 1.0 {
+                unclamped_t - 1.0
+            } else {
+                0.0
+            }
+            let over_t = if sl.reduce_motion { 0.0 } else { solid_rubber_band_excess(excess, 0.05) }
+            vitro_spike.spring.retarget(mut sl.overdrag_spring, over_t)
+
+            let raw_v = sl.cfg.min_val + clamped_t * (sl.cfg.max_val - sl.cfg.min_val)
+            let snapped = snap_solid_value(raw_v, sl.cfg.min_val, sl.cfg.max_val, sl.cfg.step)
+            if abs_ssl_f32(snapped - sl.cfg.value) > 0.0001 {
+                sl.cfg.value = snapped
+                changed = true
+                sl.drag_moved = true
+                if sl.cfg.step > 0.0001 && !sl.reduce_motion {
+                    let detent_pulse = min_ssl_f32(mcfg.stretch_amount * 0.45, 0.10)
+                    vitro_spike.spring.retarget(mut sl.stretch_spring, detent_pulse)
+                }
+            }
+            if abs_ssl_f32(vel_x) > 4.0 {
+                sl.drag_moved = true
+            }
+            let target_n = solid_value_to_norm(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val)
+            vitro_spike.spring.retarget(mut sl.thumb_spring, target_n)
+            if sl.reduce_motion {
+                vitro_spike.spring.retarget(mut sl.stretch_spring, 0.0)
+            } else if sl.cfg.step <= 0.0001 {
+                let stretch_t = clamp_ssl_f32(abs_ssl_f32(vel_x) * 0.00034 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
+                vitro_spike.spring.retarget(mut sl.stretch_spring, stretch_t)
+            }
+        }
+
+        if sl.dragging && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+            consumed = true
+            sl.pressed = false
+            sl.dragging = false
+            sl.drag_grab_offset_x = 0.0
+            let target_n = solid_value_to_norm(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val)
+            vitro_spike.spring.retarget(mut sl.thumb_spring, target_n)
+            vitro_spike.spring.retarget(mut sl.overdrag_spring, 0.0)
+            vitro_spike.spring.retarget(mut sl.stretch_spring, 0.0)
+        }
+
+        // Full Apple HIG keyboard accessibility: Left/Right/Up/Down, Shift 5x coarse, Home/End
+        if sl.focused {
+            let dec = inp.key_left != 0 || inp.key_down != 0
+            let inc = inp.key_right != 0 || inp.key_up != 0
+            let jump_min = inp.key_home != 0
+            let jump_max = inp.key_end != 0
+
+            if dec || inc || jump_min || jump_max {
+                let span = sl.cfg.max_val - sl.cfg.min_val
+                let base_delta = if sl.cfg.step > 0.0001 { sl.cfg.step } else { span * 0.05 }
+                let mult: f32 = if inp.key_shift != 0 { 5.0 } else { 1.0 }
+                let next_v = if jump_min {
+                    sl.cfg.min_val
+                } else if jump_max {
+                    sl.cfg.max_val
+                } else {
+                    let dir: f32 = if inc { 1.0 } else { -1.0 }
+                    snap_solid_value(sl.cfg.value + dir * base_delta * mult, sl.cfg.min_val, sl.cfg.max_val, sl.cfg.step)
+                }
+                if abs_ssl_f32(next_v - sl.cfg.value) > 0.0001 {
+                    sl.cfg.value = next_v
+                    changed = true
+                    let target_n = solid_value_to_norm(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val)
+                    vitro_spike.spring.retarget(mut sl.thumb_spring, target_n)
+                    if !sl.reduce_motion {
+                        vitro_spike.spring.retarget_with_velocity(mut sl.lens_spring, 0.0, 4.8)
+                    }
+                }
+            }
+        }
+    }
+
+    let target_lens: f32 = if (sl.pressed || sl.dragging) && !sl.cfg.disabled { 1.0 } else { 0.0 }
+    let target_bubble: f32 = if sl.cfg.show_bubble && (sl.dragging || sl.focused) && !sl.cfg.disabled { 1.0 } else { 0.0 }
+    let target_hover: f32 = if sl.hovered && !sl.cfg.disabled { 1.0 } else { 0.0 }
+    let target_focus: f32 = if sl.focused && !sl.cfg.disabled { 1.0 } else { 0.0 }
+    if !sl.dragging {
+        vitro_spike.spring.retarget(mut sl.stretch_spring, 0.0)
+        vitro_spike.spring.retarget(mut sl.overdrag_spring, 0.0)
+    }
+
+    vitro_spike.spring.retarget(mut sl.lens_spring, target_lens)
+    vitro_spike.spring.retarget(mut sl.bubble_spring, target_bubble)
+    vitro_spike.spring.retarget(mut sl.hover_spring, target_hover)
+    vitro_spike.spring.retarget(mut sl.focus_spring, target_focus)
+
+    vitro_spike.spring.step(mut sl.thumb_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sl.lens_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sl.stretch_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sl.bubble_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sl.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sl.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sl.overdrag_spring, inp.dt_sec)
+
+    (changed, consumed)
+}
+
+pub fn draw_solid_slider_with_env(
+    sl: SolidSliderState,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let t = clamp_ssl_f32(sl.thumb_spring.value, 0.0, 1.0)
+    let hov = clamp_ssl_f32(sl.hover_spring.value, 0.0, 1.0)
+    let foc = clamp_ssl_f32(sl.focus_spring.value, 0.0, 1.0)
+    let bub = clamp_ssl_f32(sl.bubble_spring.value, 0.0, 1.0)
+    let track_h: f32 = clamp_ssl_f32(sl.track_height_px, 3.0, 16.0)
+    let base_thw: f32 = clamp_ssl_f32(sl.thumb_half_w, 6.0, 24.0)
+    let base_thh: f32 = clamp_ssl_f32(sl.thumb_half_h, 5.0, 18.0)
+    let track_rad = track_h * 0.5
+    let ty = sl.y - track_h * 0.5
+    let alpha_mul: f32 = if sl.cfg.disabled { 0.44 } else { 1.0 }
+
+    let tokens = vitro_spike.solid_material.resolve_solid_slider_tokens(
+        sl.cfg.tint_variant,
+        sl.use_custom_tint,
+        sl.custom_tint_r,
+        sl.custom_tint_g,
+        sl.custom_tint_b,
+        sl.cfg.border_width_px,
+        sl.cfg.border_opacity,
+        sl.cfg.top_highlight_alpha,
+        sl.cfg.hover_overlay_strength,
+        sl.cfg.press_overlay_strength,
+        sl.cfg.disabled,
+        env,
+    )
+
+    // 1. Header: truncated label + live numeric value using Sequoia adaptive ink
+    let lbl_sc = clamp_ssl_f32(sl.label_scale, 0.7, 2.2)
+    let val_sc = clamp_ssl_f32(sl.value_scale, 0.7, 2.0)
+    let val_str = format_solid_slider_value_range(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val, sl.cfg.step, sl.unit)
+    let val_w = vitro_spike.font_metrics.measure_text_width_for(sl.font_family, val_sc, val_str)
+    let max_lbl_w = max_ssl_f32(sl.width - val_w - 10.0, 24.0)
+    let disp_lbl = vitro_spike.font_metrics.truncate_text_for(sl.font_family, lbl_sc, sl.label, max_lbl_w)
+    let lbl_opt = vitro_spike.font_metrics.text_optical_y_offset_for(sl.font_family, lbl_sc)
+    let val_opt = vitro_spike.font_metrics.text_optical_y_offset_for(sl.font_family, val_sc)
+    let lbl_y = sl.y - 24.0 + lbl_opt
+    let val_y = sl.y - 23.5 + val_opt
+    let lbl_a = (if env.increase_contrast { 1.00 } else { 0.96 }) * alpha_mul
+
+    vitro_spike.host.draw_text(sl.x, lbl_y, lbl_sc, disp_lbl, tokens.fg_r, tokens.fg_g, tokens.fg_b, lbl_a)
+
+    let static_val_a = ((if env.increase_contrast { 0.98 } else { 0.88 }) * (1.0 - 0.72 * bub)) * alpha_mul
+    if static_val_a > 0.02 {
+        vitro_spike.host.draw_text(sl.x + sl.width - val_w, val_y, val_sc, val_str, tokens.sub_r, tokens.sub_g, tokens.sub_b, static_val_a)
+    }
+
+    // 2. Opaque Sequoia / iOS 18 Solid Track Rail (ZERO VitroHost.push_pill)
+    if sl.solid_enabled {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: sl.x,
+            y: ty,
+            w: sl.width,
+            h: track_h,
+            radius: track_rad,
+            r: tokens.track_r,
+            g: tokens.track_g,
+            b: tokens.track_b,
+            a: tokens.track_a,
+            border_px: tokens.track_border_px,
+            br: tokens.track_border_r,
+            bg: tokens.track_border_g,
+            bb: tokens.track_border_b,
+            ba: tokens.track_border_a,
+            _pad0: 0.0,
+            _pad1: 0.0,
+        })
+    }
+
+    // Aligned thumb travel center (zero overflow at 0% and 100%)
+    let (min_cx, max_cx) = solid_slider_travel_bounds(sl)
+    let travel = max_ssl_f32(max_cx - min_cx, 1.0)
+    let over_px = if sl.reduce_motion { 0.0 } else { clamp_ssl_f32(sl.overdrag_spring.value, -0.05, 0.05) * 60.0 }
+    let thumb_cx = min_cx + travel * t + over_px
+
+    // 3. Opaque Active Fill Bar (cleanly hidden at 0%, reaches exact thumb_cx otherwise)
+    if sl.solid_enabled && t > 0.001 {
+        let fill_w = clamp_ssl_f32(thumb_cx - sl.x, track_h, sl.width)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: sl.x,
+            y: ty,
+            w: fill_w,
+            h: track_h,
+            radius: track_rad,
+            r: tokens.fill_r,
+            g: tokens.fill_g,
+            b: tokens.fill_b,
+            a: tokens.fill_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 4. Below-thumb tick pips aligned strictly to thumb travel centers
+    if sl.tick_count >= 2 {
+        let tc = sl.tick_count
+        let tick_y = sl.y + base_thh + 2.5
+        for k in 0..tc {
+            let frac = k.to_f32() / (tc - 1).to_f32()
+            let tk_x = min_cx + frac * travel - 0.85
+            let passed = frac <= t + 0.005
+            let tk_r: f32 = if passed { tokens.fill_r } else { tokens.tick_r }
+            let tk_g: f32 = if passed { tokens.fill_g } else { tokens.tick_g }
+            let tk_b: f32 = if passed { tokens.fill_b } else { tokens.tick_b }
+            let tk_a: f32 = if env.increase_contrast {
+                (if passed { 0.96 } else { 0.72 }) * alpha_mul
+            } else {
+                (if passed { 0.86 } else { 0.45 }) * alpha_mul
+            }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: tk_x,
+                y: tick_y,
+                w: 1.7,
+                h: 4.5,
+                radius: 0.85,
+                r: tk_r, g: tk_g, b: tk_b, a: tk_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // 5. Opaque Sequoia Popover Floating Value Bubble (ZERO VitroHost.push_pill)
+    if sl.cfg.show_bubble && bub > 0.06 {
+        let b_scale: f32 = clamp_ssl_f32(sl.bubble_scale, 0.7, 2.0)
+        let btxt_w = vitro_spike.font_metrics.measure_text_width_for(sl.font_family, b_scale, val_str)
+        let bw: f32 = max_ssl_f32(btxt_w + 16.0, 44.0)
+        let bh: f32 = 20.0
+        let b_rad: f32 = 6.0
+        let bx = clamp_ssl_f32(thumb_cx - bw * 0.5, sl.x, sl.x + max_ssl_f32(sl.width - bw, 0.0))
+        let by = sl.y - 46.0 - bub * 4.0
+
+        if sl.solid_enabled {
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                bx, by, bw, bh, b_rad, bub * 0.5, 0.0, sl.cfg.disabled, env,
+                sl.shadow_enabled,
+                sl.shadow_ambient_opacity,
+                sl.shadow_ambient_spread_px,
+                sl.shadow_ambient_offset_y_px,
+                sl.shadow_contact_opacity,
+                sl.shadow_contact_offset_y_px,
+            )
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: bx, y: by, w: bw, h: bh, radius: b_rad,
+                r: tokens.bubble_r, g: tokens.bubble_g, b: tokens.bubble_b, a: tokens.bubble_a * bub,
+                border_px: if env.increase_contrast { 1.5 } else { max_ssl_f32(tokens.track_border_px, 1.0) },
+                br: tokens.bubble_border_r, bg: tokens.bubble_border_g, bb: tokens.bubble_border_b,
+                ba: tokens.bubble_border_a * bub,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let bcap = vitro_spike.font_metrics.text_cap_height_for(sl.font_family, b_scale)
+        let bopt = vitro_spike.font_metrics.text_optical_y_offset_for(sl.font_family, b_scale)
+        vitro_spike.host.draw_text(
+            bx + (bw - btxt_w) * 0.5,
+            by + (bh - bcap) * 0.5 + bopt,
+            b_scale,
+            val_str,
+            tokens.fg_r, tokens.fg_g, tokens.fg_b, bub,
+        )
+    }
+
+    // 6. Opaque Sequoia / iOS 18 Solid White Knob (crisp tactile press scale + velocity stretch)
+    let lens_amt = clamp_ssl_f32(sl.lens_spring.value, 0.0, 1.2)
+    let lens_eff = if sl.reduce_motion { lens_amt * 0.25 } else { lens_amt }
+    let vel_stretch = if sl.reduce_motion {
+        0.0
+    } else {
+        clamp_ssl_f32(
+            sl.stretch_spring.value + abs_ssl_f32(sl.thumb_spring.velocity) * 0.022 * (mcfg.stretch_amount / 0.22),
+            0.0,
+            mcfg.stretch_amount,
+        )
+    }
+
+    let over_stretch = abs_ssl_f32(over_px) * 0.22
+    let thumb_hw = base_thw * (1.0 + 0.08 * lens_eff + vel_stretch * 0.36) + over_stretch
+    let thumb_hh = base_thh * (1.0 + 0.08 * lens_eff - vel_stretch * 0.12)
+    let thumb_rad = min_ssl_f32(thumb_hw, thumb_hh)
+    let thumb_x = thumb_cx - thumb_hw
+    let thumb_y = sl.y - thumb_hh
+    let thumb_w = thumb_hw * 2.0
+    let thumb_h = thumb_hh * 2.0
+
+    if sl.solid_enabled {
+        vitro_spike.solid_material.push_solid_shadow_tuned(
+            thumb_x,
+            thumb_y,
+            thumb_w,
+            thumb_h,
+            thumb_rad,
+            max_ssl_f32(hov * 0.45, lens_eff * 0.75),
+            0.0,
+            sl.cfg.disabled,
+            env,
+            sl.shadow_enabled,
+            sl.shadow_ambient_opacity,
+            sl.shadow_ambient_spread_px,
+            sl.shadow_ambient_offset_y_px,
+            sl.shadow_contact_opacity,
+            sl.shadow_contact_offset_y_px,
+        )
+    }
+
+    vitro_spike.solid_material.push_solid_knob(
+        thumb_x,
+        thumb_y,
+        thumb_w,
+        thumb_h,
+        thumb_rad,
+        tokens.knob_r,
+        tokens.knob_g,
+        tokens.knob_b,
+        tokens.knob_a,
+        tokens.knob_border_px,
+        tokens.knob_border_r,
+        tokens.knob_border_g,
+        tokens.knob_border_b,
+        tokens.knob_border_a,
+        lens_eff,
+        tokens.press_wash_a,
+        sl.cfg.disabled,
+    )
+
+    // 7. Contrast-safe concentric Apple HIG focus ring around thumb (0 rects at idle)
+    vitro_spike.solid_material.push_solid_focus_ring(
+        thumb_x,
+        thumb_y,
+        thumb_w,
+        thumb_h,
+        thumb_rad,
+        foc,
+        false,
+        env,
+    )
+
+    // Register >= 44pt Apple HIG hit target in SceneRegistry
+    let (rx, ry, rw, rh) = solid_slider_hit_rect(sl)
+    vitro_spike.meta.register_node(mut reg, sl.id, "SolidSlider", rx, ry, rw, rh)
+}
+
+pub fn draw_solid_slider(
+    sl: SolidSliderState,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_slider_with_env(sl, mcfg, mut reg, solid_slider_appearance_env(sl))
+}
+
+
+// --- Stage 4: Live Unity-Style Inspector Property Bridges (60 props, 10 groups) ---
+
+pub fn solid_slider_to_editor_props(sl: SolidSliderState) -> vitro_spike.meta.SolidSliderEditorProps {
+    vitro_spike.meta.SolidSliderEditorProps {
+        width: sl.width,
+        track_height_px: sl.track_height_px,
+        thumb_half_w: sl.thumb_half_w,
+        thumb_half_h: sl.thumb_half_h,
+        min_hit_target_px: sl.min_hit_target_px,
+        value: sl.cfg.value,
+        min_val: sl.cfg.min_val,
+        max_val: sl.cfg.max_val,
+        step: sl.cfg.step,
+        tick_count: sl.tick_count,
+        show_bubble: sl.cfg.show_bubble,
+        solid_enabled: sl.solid_enabled,
+        border_width_px: sl.cfg.border_width_px,
+        border_opacity: sl.cfg.border_opacity,
+        top_highlight_alpha: sl.cfg.top_highlight_alpha,
+        hover_overlay_strength: sl.cfg.hover_overlay_strength,
+        press_overlay_strength: sl.cfg.press_overlay_strength,
+        tint_variant: sl.cfg.tint_variant,
+        use_custom_tint: sl.use_custom_tint,
+        custom_tint_r: sl.custom_tint_r,
+        custom_tint_g: sl.custom_tint_g,
+        custom_tint_b: sl.custom_tint_b,
+        label: sl.label.clone(),
+        unit: sl.unit.clone(),
+        font_family: sl.font_family,
+        label_scale: sl.label_scale,
+        value_scale: sl.value_scale,
+        bubble_scale: sl.bubble_scale,
+        disabled: sl.cfg.disabled,
+        hovered: sl.hovered,
+        pressed: sl.pressed,
+        dragging: sl.dragging,
+        focused: sl.focused,
+        use_custom_springs: sl.use_custom_springs,
+        thumb_duration: sl.thumb_duration,
+        thumb_bounce: sl.thumb_bounce,
+        lens_duration: sl.lens_duration,
+        lens_bounce: sl.lens_bounce,
+        bubble_duration: sl.bubble_duration,
+        bubble_bounce: sl.bubble_bounce,
+        hover_duration: sl.hover_duration,
+        hover_bounce: sl.hover_bounce,
+        focus_duration: sl.focus_duration,
+        focus_bounce: sl.focus_bounce,
+        overdrag_duration: sl.overdrag_duration,
+        stretch_decay_duration: sl.stretch_decay_duration,
+        shadow_enabled: sl.shadow_enabled,
+        shadow_ambient_opacity: sl.shadow_ambient_opacity,
+        shadow_ambient_spread_px: sl.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: sl.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: sl.shadow_contact_opacity,
+        shadow_contact_offset_y_px: sl.shadow_contact_offset_y_px,
+        backdrop_luma: sl.backdrop_luma,
+        dark_ink: sl.dark_ink,
+        reduce_transparency: sl.reduce_transparency,
+        increase_contrast: sl.increase_contrast,
+        reduce_motion: sl.reduce_motion,
+        x: sl.x,
+        y: sl.y,
+        damage_pad_px: sl.damage_pad_px,
+    }
+}
+
+pub fn solid_slider_apply_editor_props(mut sl: SolidSliderState, p: vitro_spike.meta.SolidSliderEditorProps) {
+    sl.width = clamp_ssl_f32(p.width, 80.0, 960.0)
+    sl.track_height_px = clamp_ssl_f32(p.track_height_px, 3.0, 16.0)
+    sl.thumb_half_w = clamp_ssl_f32(p.thumb_half_w, 6.0, 24.0)
+    sl.thumb_half_h = clamp_ssl_f32(p.thumb_half_h, 5.0, 18.0)
+    sl.min_hit_target_px = clamp_ssl_f32(p.min_hit_target_px, 28.0, 88.0)
+
+    let mn = clamp_ssl_f32(p.min_val, -10000.0, 10000.0)
+    let mx = clamp_ssl_f32(p.max_val, -10000.0, 10000.0)
+    sl.cfg.min_val = if mn <= mx { mn } else { mx }
+    sl.cfg.max_val = if mx >= mn { mx } else { mn }
+    sl.cfg.step = clamp_ssl_f32(p.step, 0.0, 1000.0)
+    set_solid_slider_value(mut sl, p.value)
+    sl.tick_count = if p.tick_count < 0 { 0 } else if p.tick_count > 25 { 25 } else { p.tick_count }
+    sl.cfg.show_bubble = p.show_bubble
+
+    sl.solid_enabled = p.solid_enabled
+    sl.cfg.border_width_px = clamp_ssl_f32(p.border_width_px, 0.0, 4.0)
+    sl.cfg.border_opacity = clamp_ssl_f32(p.border_opacity, 0.0, 1.0)
+    sl.cfg.top_highlight_alpha = clamp_ssl_f32(p.top_highlight_alpha, 0.0, 0.35)
+    sl.cfg.hover_overlay_strength = clamp_ssl_f32(p.hover_overlay_strength, 0.0, 0.30)
+    sl.cfg.press_overlay_strength = clamp_ssl_f32(p.press_overlay_strength, 0.0, 0.35)
+
+    sl.cfg.tint_variant = if p.tint_variant < 0 { 0 } else if p.tint_variant > 3 { 3 } else { p.tint_variant }
+    sl.use_custom_tint = p.use_custom_tint
+    sl.custom_tint_r = clamp_ssl_f32(p.custom_tint_r, 0.0, 1.0)
+    sl.custom_tint_g = clamp_ssl_f32(p.custom_tint_g, 0.0, 1.0)
+    sl.custom_tint_b = clamp_ssl_f32(p.custom_tint_b, 0.0, 1.0)
+
+    sl.label = p.label.clone()
+    sl.unit = p.unit.clone()
+    sl.font_family = if p.font_family < 0 { 0 } else if p.font_family > 1 { 1 } else { p.font_family }
+    sl.label_scale = clamp_ssl_f32(p.label_scale, 0.7, 2.2)
+    sl.value_scale = clamp_ssl_f32(p.value_scale, 0.7, 2.0)
+    sl.bubble_scale = clamp_ssl_f32(p.bubble_scale, 0.7, 2.0)
+
+    sl.cfg.disabled = p.disabled
+    sl.hovered = p.hovered
+    sl.pressed = p.pressed
+    sl.dragging = p.dragging
+    sl.focused = p.focused
+
+    sl.use_custom_springs = p.use_custom_springs
+    sl.thumb_duration = clamp_ssl_f32(p.thumb_duration, 0.06, 0.50)
+    sl.thumb_bounce = clamp_ssl_f32(p.thumb_bounce, -0.50, 0.60)
+    sl.lens_duration = clamp_ssl_f32(p.lens_duration, 0.08, 0.60)
+    sl.lens_bounce = clamp_ssl_f32(p.lens_bounce, -0.50, 0.60)
+    sl.bubble_duration = clamp_ssl_f32(p.bubble_duration, 0.08, 0.50)
+    sl.bubble_bounce = clamp_ssl_f32(p.bubble_bounce, -0.50, 0.60)
+    sl.hover_duration = clamp_ssl_f32(p.hover_duration, 0.08, 0.60)
+    sl.hover_bounce = clamp_ssl_f32(p.hover_bounce, -0.50, 0.60)
+    sl.focus_duration = clamp_ssl_f32(p.focus_duration, 0.08, 0.50)
+    sl.focus_bounce = clamp_ssl_f32(p.focus_bounce, -0.50, 0.40)
+    sl.overdrag_duration = clamp_ssl_f32(p.overdrag_duration, 0.08, 0.50)
+    sl.stretch_decay_duration = clamp_ssl_f32(p.stretch_decay_duration, 0.08, 0.50)
+
+    sl.shadow_enabled = p.shadow_enabled
+    sl.shadow_ambient_opacity = clamp_ssl_f32(p.shadow_ambient_opacity, 0.0, 0.40)
+    sl.shadow_ambient_spread_px = clamp_ssl_f32(p.shadow_ambient_spread_px, 0.0, 12.0)
+    sl.shadow_ambient_offset_y_px = clamp_ssl_f32(p.shadow_ambient_offset_y_px, 0.0, 16.0)
+    sl.shadow_contact_opacity = clamp_ssl_f32(p.shadow_contact_opacity, 0.0, 0.45)
+    sl.shadow_contact_offset_y_px = clamp_ssl_f32(p.shadow_contact_offset_y_px, 0.0, 6.0)
+
+    sl.backdrop_luma = clamp_ssl_f32(p.backdrop_luma, 0.0, 1.0)
+    sl.dark_ink = p.dark_ink
+    sl.use_env_luma = !(p.dark_ink && sl.backdrop_luma <= vitro_spike.solid_material.SOLID_LIGHT_APPEARANCE_THRESHOLD)
+    sl.reduce_transparency = p.reduce_transparency
+    sl.increase_contrast = p.increase_contrast
+    sl.reduce_motion = p.reduce_motion
+
+    sl.x = clamp_ssl_f32(p.x, -4096.0, 4096.0)
+    sl.y = clamp_ssl_f32(p.y, -4096.0, 4096.0)
+    sl.damage_pad_px = clamp_ssl_f32(p.damage_pad_px, 4.0, 32.0)
+}
+
+pub fn solid_slider_from_editor_props(id: str, p: vitro_spike.meta.SolidSliderEditorProps) -> SolidSliderState {
+    let sl = solid_slider_new(
+        id,
+        p.label.clone(),
+        p.unit.clone(),
+        p.x,
+        p.y,
+        p.width,
+        p.min_val,
+        p.max_val,
+        p.step,
+        p.value,
+        p.tint_variant,
+        p.show_bubble,
+        p.tick_count,
+        p.disabled,
+    )
+    solid_slider_apply_editor_props(mut sl, p)
+    sl
+}
+
+pub fn solid_slider_get_editor_prop(sl: SolidSliderState, key: str) -> f32 {
+    let p = solid_slider_to_editor_props(sl)
+    vitro_spike.meta.get_solid_slider_editor_prop(p, key)
+}
+
+pub fn solid_slider_set_editor_prop(mut sl: SolidSliderState, key: str, val: f32) -> bool {
+    let p = solid_slider_to_editor_props(sl)
+    let ok = vitro_spike.meta.set_solid_slider_editor_prop(mut p, key, val)
+    if !ok {
+        return false
+    }
+    if key == "backdrop_luma" {
+        p.dark_ink = p.backdrop_luma > vitro_spike.solid_material.SOLID_LIGHT_APPEARANCE_THRESHOLD
+    } else if key == "thumb_duration" || key == "thumb_bounce" || key == "lens_duration" || key == "lens_bounce" || key == "stretch_decay_duration" {
+        p.use_custom_springs = true
+    }
+    solid_slider_apply_editor_props(mut sl, p)
+    if key == "backdrop_luma" {
+        sl.use_env_luma = true
+    }
+    true
+}
+
+pub fn solid_slider_get_editor_str(sl: SolidSliderState, key: str) -> str {
+    let p = solid_slider_to_editor_props(sl)
+    vitro_spike.meta.get_solid_slider_editor_str(p, key)
+}
+
+pub fn solid_slider_set_editor_str(mut sl: SolidSliderState, key: str, val: str) -> bool {
+    let p = solid_slider_to_editor_props(sl)
+    let ok = vitro_spike.meta.set_solid_slider_editor_str(mut p, key, val)
+    if !ok {
+        return false
+    }
+    solid_slider_apply_editor_props(mut sl, p)
+    true
+}
+
+pub fn solid_slider_editor_props_json(sl: SolidSliderState) -> str {
+    vitro_spike.meta.dump_solid_slider_editor_props_json(solid_slider_to_editor_props(sl))
+}
