@@ -1,15 +1,18 @@
 namespace vitro_spike.inspector
 
-// Dogfood Live Tuning Panel & FPS/p50/p95 HUD rendered by our own vitro GPU UI overlay.
-// Driven directly from ComponentMeta (Report 04 Phase 0).
+// Dogfood Live Tuning Panel, Save Verified PNG button, Status Toast & FPS/p50/p95 HUD
 
 @derive(Copy)
 pub struct InspectorState {
-    pub active_slider: i64, // -1 if none, else 0..6
+    pub active_slider: i64,
+    pub save_png_requested: bool,
 }
 
 pub fn inspector_new() -> InspectorState {
-    InspectorState { active_slider: -1 }
+    InspectorState {
+        active_slider: -1,
+        save_png_requested: false,
+    }
 }
 
 fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
@@ -48,25 +51,22 @@ pub fn update_and_draw_inspector(
 ) -> bool needs { vitro_spike.host.VitroHost } {
     let win_w = inp.window_width.to_f32()
     let panel_w: f32 = 292.0
-    let panel_h: f32 = 524.0
+    let panel_h: f32 = 568.0
     let px = win_w - panel_w - 18.0
     let py: f32 = 18.0
     let mut_consumed = false
+    ist.save_png_requested = false
 
     vitro_spike.meta.register_node(mut reg, "inspector_panel", "Inspector", px, py, panel_w, panel_h)
 
-    // Dark translucent floating panel shell
-    push_box(px, py, panel_w, panel_h, 18.0, 0.08, 0.09, 0.13, 0.86, 1.2, 1.0, 1.0, 1.0, 0.22)
+    push_box(px, py, panel_w, panel_h, 18.0, 0.08, 0.09, 0.13, 0.88, 1.2, 1.0, 1.0, 1.0, 0.22)
 
-    // Header
     vitro_spike.host.draw_text(px + 16.0, py + 16.0, 2.0, "INSPECTOR", 0.96, 0.97, 1.0, 0.98)
-    vitro_spike.host.draw_text(px + 16.0, py + 38.0, 1.4, "Node: ${reg.selected_id}", 0.48, 0.78, 1.0, 0.95)
-    vitro_spike.host.draw_text(px + 16.0, py + 54.0, 1.3, "${meta.display_name} (${meta.tier})", 0.70, 0.74, 0.82, 0.90)
+    vitro_spike.host.draw_text(px + 16.0, py + 38.0, 1.35, "Node: ${reg.selected_id}", 0.48, 0.78, 1.0, 0.95)
+    vitro_spike.host.draw_text(px + 16.0, py + 54.0, 1.25, "Vitro v0.2 | GlassButton", 0.70, 0.74, 0.82, 0.90)
 
-    // Divider line
     push_box(px + 14.0, py + 74.0, panel_w - 28.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.14, 0.0, 0.0, 0.0, 0.0, 0.0)
 
-    // Metadata-driven sliders (7 properties from ComponentMeta)
     let track_x = px + 16.0
     let track_w = panel_w - 32.0
     let row_y = py + 86.0
@@ -79,14 +79,11 @@ pub fn update_and_draw_inspector(
     for i in 0..n_props {
         let prop = meta.props[i]
         let cur_y = row_y + i.to_f32() * 50.0
-
         let sl_y = cur_y + 20.0
         let sl_h: f32 = 16.0
 
-        // Register each slider as a stable NodeId
         vitro_spike.meta.register_node(mut reg, "slider_${prop.key}", "Slider", track_x, cur_y, track_w, 42.0)
 
-        // Hit-test slider press
         if inp.mouse_just_pressed != 0 {
             if inp.mouse_x >= track_x - 6.0 && inp.mouse_x <= track_x + track_w + 6.0 &&
                inp.mouse_y >= sl_y - 6.0 && inp.mouse_y <= sl_y + sl_h + 6.0 {
@@ -105,27 +102,21 @@ pub fn update_and_draw_inspector(
         let draw_val = vitro_spike.meta.get_prop_value(cfg, i)
         let draw_norm = clamp_f32((draw_val - prop.min_val) / (prop.max_val - prop.min_val), 0.0, 1.0)
 
-        // Label + live numeric readout
         vitro_spike.host.draw_text(track_x, cur_y, 1.4, prop.label, 0.90, 0.92, 0.96, 0.95)
         let v_str = fmt_f32_2(draw_val)
         vitro_spike.host.draw_text(track_x + track_w - 68.0, cur_y, 1.4, "${v_str}${prop.unit}", 0.55, 0.85, 1.0, 0.95)
 
-        // Track background
         push_box(track_x, sl_y + 5.0, track_w, 6.0, 3.0, 1.0, 1.0, 1.0, 0.16, 0.0, 0.0, 0.0, 0.0, 0.0)
-        // Active fill
         let fill_w = if draw_norm * track_w < 6.0 { 6.0 } else { draw_norm * track_w }
         push_box(track_x, sl_y + 5.0, fill_w, 6.0, 3.0, 0.24, 0.64, 1.0, 0.95, 0.0, 0.0, 0.0, 0.0, 0.0)
-        // Thumb knob
         let kx = track_x + draw_norm * (track_w - 14.0)
         push_box(kx, sl_y + 1.0, 14.0, 14.0, 7.0, 0.98, 0.99, 1.0, 1.0, 1.0, 0.15, 0.35, 0.70, 0.85)
     }
 
-    // Bottom buttons: Regular/Clear Variant Toggle + Reset Defaults
-    let btn_y = py + panel_h - 74.0
+    let btn_y = py + panel_h - 118.0
     let btn_w = (track_w - 10.0) * 0.5
     let btn_h: f32 = 30.0
 
-    // Variant button
     let var_label = if cfg.variant == 0 { "Mode: Regular" } else { "Mode: Clear" }
     let vr = if cfg.variant == 0 { 0.18 } else { 0.22 }
     let vg = if cfg.variant == 0 { 0.48 } else { 0.62 }
@@ -141,7 +132,6 @@ pub fn update_and_draw_inspector(
         }
     }
 
-    // Reset button
     let rx = track_x + btn_w + 10.0
     push_box(rx, btn_y, btn_w, btn_h, 8.0, 0.22, 0.24, 0.30, 0.90, 1.0, 1.0, 1.0, 1.0, 0.24)
     vitro_spike.host.draw_text(rx + 28.0, btn_y + 10.0, 1.3, "Reset [0]", 0.95, 0.96, 0.98, 0.95)
@@ -154,10 +144,19 @@ pub fn update_and_draw_inspector(
         }
     }
 
-    // Shortcut hint footer
-    vitro_spike.host.draw_text(track_x, py + panel_h - 32.0, 1.2, "Drag pill | [R] Mode | [S] PNG", 0.65, 0.70, 0.78, 0.88)
+    let png_y = py + panel_h - 78.0
+    push_box(track_x, png_y, track_w, 32.0, 8.0, 0.14, 0.56, 0.38, 0.92, 1.0, 0.55, 1.0, 0.78, 0.55)
+    vitro_spike.host.draw_text(track_x + 56.0, png_y + 11.0, 1.35, "Save Verified PNG [S]", 0.98, 1.0, 0.99, 1.0)
+    if inp.mouse_just_pressed != 0 {
+        if inp.mouse_x >= track_x && inp.mouse_x <= track_x + track_w &&
+           inp.mouse_y >= png_y && inp.mouse_y <= png_y + 32.0 {
+            ist.save_png_requested = true
+            mut_consumed = true
+        }
+    }
 
-    // Consume click if anywhere inside panel bounds
+    vitro_spike.host.draw_text(track_x, py + panel_h - 34.0, 1.15, "[Tab] Focus | [Space] Press | [L] Spin", 0.65, 0.70, 0.78, 0.90)
+
     if inp.mouse_just_pressed != 0 {
         if inp.mouse_x >= px && inp.mouse_x <= px + panel_w &&
            inp.mouse_y >= py && inp.mouse_y <= py + panel_h {
@@ -177,9 +176,9 @@ pub fn draw_fps_hud(
 ) needs { vitro_spike.host.VitroHost } {
     let bx: f32 = 16.0
     let by: f32 = 16.0
-    let bw: f32 = 276.0
-    let bh: f32 = 82.0
-    push_box(bx, by, bw, bh, 14.0, 0.06, 0.08, 0.12, 0.84, 1.1, 1.0, 1.0, 1.0, 0.20)
+    let bw: f32 = 286.0
+    let bh: f32 = 84.0
+    push_box(bx, by, bw, bh, 14.0, 0.06, 0.08, 0.12, 0.86, 1.1, 1.0, 1.0, 1.0, 0.22)
 
     let backend_name = match backend_id {
         1 => "D3D12",
@@ -194,5 +193,24 @@ pub fn draw_fps_hud(
 
     vitro_spike.host.draw_text(bx + 14.0, by + 12.0, 1.8, "FPS: ${fps_i} (${backend_name})", 0.35, 0.96, 0.62, 1.0)
     vitro_spike.host.draw_text(bx + 14.0, by + 36.0, 1.4, "p50: ${p50_s}ms  p95: ${p95_s}ms", 0.92, 0.94, 0.98, 0.95)
-    vitro_spike.host.draw_text(bx + 14.0, by + 56.0, 1.3, "T_scene+Blur: ${cache_str}", 0.55, 0.82, 1.0, 0.95)
+    vitro_spike.host.draw_text(bx + 14.0, by + 58.0, 1.25, "T_scene+Blur: ${cache_str} | 240Hz Spring", 0.55, 0.82, 1.0, 0.95)
+}
+
+pub fn draw_status_toast(
+    win_h: f32,
+    message: str,
+    is_error: bool,
+) needs { vitro_spike.host.VitroHost } {
+    if message.len() == 0 {
+        return
+    }
+    let bx: f32 = 16.0
+    let bw: f32 = 468.0
+    let bh: f32 = 34.0
+    let by = win_h - bh - 16.0
+    let br = if is_error { 0.98 } else { 0.32 }
+    let bg = if is_error { 0.30 } else { 0.92 }
+    let bb = if is_error { 0.32 } else { 0.62 }
+    push_box(bx, by, bw, bh, 10.0, 0.06, 0.08, 0.12, 0.88, 1.2, br, bg, bb, 0.72)
+    vitro_spike.host.draw_text(bx + 14.0, by + 12.0, 1.35, message, br, bg, bb, 1.0)
 }

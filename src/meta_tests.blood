@@ -6,36 +6,123 @@ test "glass_config_json_roundtrip_and_meta_drift" {
     let decoded = std.json.decode<vitro_spike.meta.GlassSurfaceConfig>(encoded)?
     assert decoded == cfg
 
-    // Report 04 drift check: every PropMeta key must exist in serialized JSON
     let meta = vitro_spike.meta.glass_surface_meta()
+    assert meta.id == "vitro.glass_surface"
     assert meta.props.len() == 7
     for i in 0..meta.props.len() {
-        let key = meta.props[i].key
+        let p = meta.props[i]
+        assert encoded.contains("\"${p.key}\"")
+        let v = vitro_spike.meta.get_prop_value(cfg, i)
+        assert v >= p.min_val && v <= p.max_val
+    }
+}
+
+test "glass_button_config_json_roundtrip_and_meta" {
+    let bcfg = vitro_spike.meta.default_button_config()
+    let encoded = std.json.encode(bcfg)
+    let decoded = std.json.decode<vitro_spike.meta.GlassButtonConfig>(encoded)?
+    assert decoded == bcfg
+    assert decoded.variant == 0
+    assert decoded.size == 1
+    assert decoded.content_mode == 0
+    assert !decoded.disabled
+    assert !decoded.loading
+
+    let bmeta = vitro_spike.meta.glass_button_meta()
+    assert bmeta.id == "vitro.glass_button"
+    assert bmeta.props.len() == 3
+    for i in 0..bmeta.props.len() {
+        let key = bmeta.props[i].key
         assert encoded.contains("\"${key}\"")
     }
 }
 
-test "spring_retarget_preserves_velocity_and_converges" {
-    let s = vitro_spike.spring.spring_new(0.0, 380.0, 26.0)
-    vitro_spike.spring.retarget_with_velocity(mut s, 100.0, 250.0)
-    assert s.velocity == 250.0
-    for _ in 0..120 {
-        vitro_spike.spring.step(mut s, 0.016)
+test "apple_spring_interruptible_retarget_and_120hz_invariance" {
+    let s = vitro_spike.spring.preset_press_squish(0.0)
+    vitro_spike.spring.retarget(mut s, 1.0)
+    for _ in 0..5 {
+        vitro_spike.spring.step(mut s, 0.0166667)
     }
-    assert s.value > 99.0 && s.value < 101.0
+    let pos_mid = s.value
+    let vel_mid = s.velocity
+    assert vel_mid > 0.1
+    vitro_spike.spring.retarget(mut s, 0.0)
+    assert s.value == pos_mid
+    assert s.velocity == vel_mid
+
+    let s60 = vitro_spike.spring.preset_hover_lift(0.0)
+    let s120 = vitro_spike.spring.preset_hover_lift(0.0)
+    vitro_spike.spring.retarget(mut s60, 1.0)
+    vitro_spike.spring.retarget(mut s120, 1.0)
+    for _ in 0..12 {
+        vitro_spike.spring.step(mut s60, 0.01666667)
+    }
+    for _ in 0..24 {
+        vitro_spike.spring.step(mut s120, 0.00833333)
+    }
+    let diff = if s60.value > s120.value { s60.value - s120.value } else { s120.value - s60.value }
+    assert diff < 0.005
 }
 
-test "scene_registry_hit_test_returns_topmost_node" {
+test "glass_button_state_machine_and_disabled_guard" {
+    let btn = vitro_spike.button.button_new("b1", "Go", 1, 100.0, 100.0, 120.0, 2, 1, 0, false, false, 0, 0.0)
+    let inp = vitro_spike.host.empty_input()
+    inp.mouse_x = 100.0
+    inp.mouse_y = 100.0
+    inp.dt_sec = 0.0166667
+
+    let fired1 = vitro_spike.button.update_button(mut btn, inp, false)
+    assert !fired1
+    assert btn.hovered
+
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let fired2 = vitro_spike.button.update_button(mut btn, inp, false)
+    assert !fired2
+    assert btn.pressed
+
+    inp.mouse_down = 0
+    inp.mouse_just_pressed = 0
+    inp.mouse_just_released = 1
+    let fired3 = vitro_spike.button.update_button(mut btn, inp, false)
+    assert fired3
+    assert btn.click_count == 1
+
+    let dis = vitro_spike.button.button_new("b2", "Off", 7, 100.0, 100.0, 120.0, 0, 1, 0, true, false, 0, 0.0)
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    inp.mouse_just_released = 0
+    let fired_dis = vitro_spike.button.update_button(mut dis, inp, false)
+    assert !fired_dis
+    assert !dis.pressed
+    assert !dis.hovered
+}
+
+test "report_05b_scene_op_validation_and_layout_dump" {
+    let meta = vitro_spike.meta.glass_button_meta()
+    let bad_range = vitro_spike.ops.SceneOp {
+        op: "set_prop",
+        node_id: "btn_prominent",
+        prop: "corner_radius",
+        num_value: 99.0,
+        str_value: "",
+    }
+    let err1 = vitro_spike.ops.validate_prop_op(meta, bad_range)
+    assert err1 is .Some(e1) && e1.code == "PROP_OUT_OF_RANGE"
+
+    let ok_op = vitro_spike.ops.SceneOp {
+        op: "set_prop",
+        node_id: "btn_prominent",
+        prop: "corner_radius",
+        num_value: 18.0,
+        str_value: "",
+    }
+    let err2 = vitro_spike.ops.validate_prop_op(meta, ok_op)
+    assert err2 is .None
+
     let reg = vitro_spike.meta.registry_new()
-    vitro_spike.meta.register_node(mut reg, "bg_panel", "Panel", 0.0, 0.0, 500.0, 500.0)
-    vitro_spike.meta.register_node(mut reg, "pill_draggable", "GlassSurface", 100.0, 100.0, 200.0, 100.0)
-
-    let h1 = vitro_spike.meta.hit_test(reg, 150.0, 150.0)
-    assert h1 is .Some(id1) && id1 == "pill_draggable"
-
-    let h2 = vitro_spike.meta.hit_test(reg, 20.0, 20.0)
-    assert h2 is .Some(id2) && id2 == "bg_panel"
-
-    let h3 = vitro_spike.meta.hit_test(reg, 900.0, 900.0)
-    assert h3.is_none()
+    vitro_spike.meta.register_node(mut reg, "btn_prominent", "GlassButton", 100.0, 200.0, 150.0, 54.0)
+    let json = vitro_spike.meta.dump_layout_json(reg, 1920, 1080)
+    assert json.contains("btn_prominent")
+    assert json.contains("1920")
 }

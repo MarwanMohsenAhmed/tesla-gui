@@ -1,7 +1,11 @@
 namespace vitro_spike.spring
 
-// Damped harmonic oscillator matching Apple snappy spring feel
-// (velocity-preserving retarget on drag release + press deformation spring).
+// Apple-calibrated response / damping_ratio damped harmonic oscillator.
+// Zero linear easing anywhere. 120Hz/144Hz-ready via fixed 1/240s sub-stepping:
+//   omega = 2*pi / response
+//   stiffness (k) = omega * omega
+//   damping   (c) = 2 * damping_ratio * omega
+
 @derive(Copy, Eq)
 pub struct Spring1D {
     pub value: f32,
@@ -9,6 +13,18 @@ pub struct Spring1D {
     pub target: f32,
     pub stiffness: f32,
     pub damping: f32,
+}
+
+pub fn from_response(initial: f32, response_sec: f32, damping_ratio: f32) -> Spring1D {
+    let resp = if response_sec < 0.05 { 0.05 } else { response_sec }
+    let omega: f32 = 6.2831853 / resp
+    Spring1D {
+        value: initial,
+        velocity: 0.0,
+        target: initial,
+        stiffness: omega * omega,
+        damping: 2.0 * damping_ratio * omega,
+    }
 }
 
 pub fn spring_new(initial: f32, stiffness: f32, damping: f32) -> Spring1D {
@@ -21,8 +37,24 @@ pub fn spring_new(initial: f32, stiffness: f32, damping: f32) -> Spring1D {
     }
 }
 
+// Named Apple-tuned presets:
+pub fn preset_hover_lift(initial: f32) -> Spring1D {
+    from_response(initial, 0.24, 0.82)
+}
+
+pub fn preset_press_squish(initial: f32) -> Spring1D {
+    from_response(initial, 0.19, 0.68)
+}
+
+pub fn preset_drag_follow(initial: f32) -> Spring1D {
+    from_response(initial, 0.28, 0.78)
+}
+
+pub fn preset_focus_ring(initial: f32) -> Spring1D {
+    from_response(initial, 0.30, 0.86)
+}
+
 pub fn retarget(mut s: Spring1D, new_target: f32) {
-    // Preserves current position and velocity seamlessly (interruptible motion)
     s.target = new_target
 }
 
@@ -31,14 +63,17 @@ pub fn retarget_with_velocity(mut s: Spring1D, new_target: f32, impulse_vel: f32
     s.velocity = impulse_vel
 }
 
-pub fn step(mut s: Spring1D, dt: f32) {
-    // Semi-implicit Euler with sub-stepping for stability on variable frame rates
-    let sub_dt = dt * 0.5
-    for _ in 0..2 {
+pub fn step(mut s: Spring1D, dt_in: f32) {
+    let dt = if dt_in > 0.05 { 0.05 } else if dt_in < 0.0001 { 0.0001 } else { dt_in }
+    let max_sub: f32 = 0.004166667 // 1/240s fixed sub-step
+    let rem = dt
+    while rem > 0.00001 {
+        let h = if rem > max_sub { max_sub } else { rem }
         let disp = s.value - s.target
         let acc = (0.0 - s.stiffness) * disp - s.damping * s.velocity
-        s.velocity = s.velocity + acc * sub_dt
-        s.value = s.value + s.velocity * sub_dt
+        s.velocity = s.velocity + acc * h
+        s.value = s.value + s.velocity * h
+        rem = rem - h
     }
 }
 
@@ -48,10 +83,10 @@ pub struct Spring2D {
     pub y: Spring1D,
 }
 
-pub fn spring2d_new(ix: f32, iy: f32, stiffness: f32, damping: f32) -> Spring2D {
+pub fn spring2d_from_response(ix: f32, iy: f32, response_sec: f32, damping_ratio: f32) -> Spring2D {
     Spring2D {
-        x: spring_new(ix, stiffness, damping),
-        y: spring_new(iy, stiffness, damping),
+        x: from_response(ix, response_sec, damping_ratio),
+        y: from_response(iy, response_sec, damping_ratio),
     }
 }
 
