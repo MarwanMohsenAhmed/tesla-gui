@@ -55,9 +55,10 @@ pub fn update_group_freedom(
                 let dy = btns[i].pos_spring.y.target - dock_y
                 btns[i].pos_spring.y.target = dock_y + dy * (1.0 - resist * 0.75)
             } else if gcfg.mode == 2 {
-                // StackV: resist horizontal drift off work_cx
-                let dx = btns[i].pos_spring.x.target - work_cx
-                btns[i].pos_spring.x.target = work_cx + dx * (1.0 - resist * 0.75)
+                // StackV: resist horizontal drift off side_col_x
+                let side_col_x = win_w - 310.0 - 88.0
+                let dx = btns[i].pos_spring.x.target - side_col_x
+                btns[i].pos_spring.x.target = side_col_x + dx * (1.0 - resist * 0.75)
             } else if gcfg.mode == 0 || gcfg.mode == 3 {
                 // Dock / Grid: damp drag follow speed slightly by resistance
                 let slow_r = snap_r * (1.0 + resist * 0.85)
@@ -67,37 +68,29 @@ pub fn update_group_freedom(
         }
     }
 
-    // 2. Adaptive liquid bridge strength (smooth_min_k):
-    //    - Docked/settled at rest (min_d <= 10px, neither button dragging): sleek smaller k (<= 26px)
-    //      for crisp toolbar silhouette and tight fs_group bbox.
-    //    - Actively stretching (dragging or pulling apart 10px..sticky): boost k up to 96px
-    //      for full water-droplet liquid neck bridge.
+    // 2. Continuous distance-driven smooth_min_k ramp (v0.4.2):
+    //    - Smoothstep rise over min_d in 4..28px from sleek rest_k (<= 26px) to peak neck max_k (<= 96px),
+    //      then smooth taper to 0 as min_d approaches sticky. Zero step jump or balloon pop on drag start.
     for i in 0..drop_count {
         if sticky < 2.0 {
             vitro_spike.spring.retarget(mut btns[i].merge_spring, 0.0)
             continue
         }
         let min_d: f32 = 1e6
-        let nearest_dragging = false
         for j in 0..drop_count {
             if i == j { continue }
             let d = vitro_spike.button.edge_distance(btns[i], btns[j])
-            if d < min_d {
-                min_d = d
-                nearest_dragging = btns[j].dragging
-            }
+            if d < min_d { min_d = d }
         }
         if min_d < sticky {
             let rest_k = clamp_f32(sticky * 0.32, 16.0, 26.0)
-            let is_stretching = btns[i].dragging || nearest_dragging || min_d > 10.0
-            if !is_stretching {
-                vitro_spike.spring.retarget(mut btns[i].merge_spring, rest_k)
-            } else {
-                let t = 1.0 - (min_d / sticky)
-                let max_k = clamp_f32(sticky * 1.18, 32.0, 96.0)
-                let target_k = rest_k + t * (max_k - rest_k)
-                vitro_spike.spring.retarget(mut btns[i].merge_spring, target_k)
-            }
+            let max_k = clamp_f32(sticky * 1.18, 32.0, 96.0)
+            let u = clamp_f32((min_d - 4.0) / 24.0, 0.0, 1.0)
+            let ramp = u * u * (3.0 - 2.0 * u)
+            let taper_span = if sticky - 28.0 > 12.0 { sticky - 28.0 } else { 12.0 }
+            let taper = clamp_f32((sticky - min_d) / taper_span, 0.0, 1.0)
+            let target_k = (rest_k + ramp * (max_k - rest_k)) * taper
+            vitro_spike.spring.retarget(mut btns[i].merge_spring, target_k)
         } else {
             vitro_spike.spring.retarget(mut btns[i].merge_spring, 0.0)
         }
@@ -135,46 +128,41 @@ pub fn update_group_freedom(
         }
         reflow_horizontal_row(mut btns, drop_count, work_cx, dock_y, 3.0, true)
     } else if gcfg.mode == 2 {
-        // --- MODE 2: STACK V (always ordered vertical stack; drag reorders & snaps back) ---
+        // --- MODE 2: STACK V (placed in clear right workspace lane; zero overlap at 1280x720) ---
         for i in 0..drop_count { btns[i].in_group = true }
         if released_idx >= 0 && released_idx < 4 {
             status = "Stack V: snapped ${btns[released_idx.to_u64()].id} into vertical stack"
         }
-        reflow_vertical_stack(mut btns, drop_count, work_cx - 190.0, 96.0, 5.0)
+        let side_col_x = win_w - 310.0 - 88.0
+        reflow_vertical_stack(mut btns, drop_count, side_col_x, 86.0, 6.0)
     } else if gcfg.mode == 3 {
-        // --- MODE 3: GRID (rows x grid_cols cells; drag between cells to reorder) ---
+        // --- MODE 3: GRID (1-col uses clear right workspace lane; 2..4 cols sit cleanly above showcase row) ---
         for i in 0..drop_count { btns[i].in_group = true }
         let cols = if gcfg.grid_cols < 1 { 1 } else if gcfg.grid_cols > 4 { 4 } else { gcfg.grid_cols }
         if released_idx >= 0 && released_idx < 4 {
             status = "Grid (${cols} cols): snapped ${btns[released_idx.to_u64()].id} into cell"
         }
-        reflow_grid(mut btns, drop_count, work_cx, 102.0, cols)
+        let grid_cx = if cols == 1 { win_w - 310.0 - 88.0 } else { work_cx }
+        let grid_top = if cols == 1 { 108.0 } else { 98.0 }
+        reflow_grid(mut btns, drop_count, grid_cx, grid_top, cols)
     } else {
-        // --- MODE 4: FREE / WATER (full droplet freedom; split in any direction past split_d) ---
+        // --- MODE 4: FREE / WATER (full droplet freedom; detached pairs cluster freely where dropped) ---
         if released_idx >= 0 && released_idx < 4 {
             let idx = released_idx.to_u64()
-            let min_group_d: f32 = 1e6
-            let group_members: i64 = 0
+            let min_any_d: f32 = 1e6
             for j in 0..drop_count {
                 if j == idx { continue }
-                if btns[j].in_group {
-                    group_members += 1
-                    let d = vitro_spike.button.edge_distance(btns[idx], btns[j])
-                    if d < min_group_d { min_group_d = d }
-                }
+                let d = vitro_spike.button.edge_distance(btns[idx], btns[j])
+                if d < min_any_d { min_any_d = d }
             }
-            let dx_home = abs_f32(btns[idx].cx - work_cx)
-            let dy_home = abs_f32(btns[idx].cy - dock_y)
-            let near_empty_dock = group_members == 0 && dx_home < 160.0 && dy_home < 48.0
-            if min_group_d <= split_d || near_empty_dock {
+            if min_any_d <= split_d {
                 btns[idx].in_group = true
-                status = "Free: merged ${btns[idx].id} back into water cluster"
+                status = "Free: clustered ${btns[idx].id} with nearby droplet"
             } else {
                 btns[idx].in_group = false
                 status = "Free: split ${btns[idx].id} as standalone droplet"
             }
         }
-        reflow_horizontal_row(mut btns, drop_count, work_cx, dock_y, 4.0, false)
     }
 
     status

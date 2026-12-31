@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command build & headless Vulkan verification script for Linux x86_64 (Vitro v0.4.1)
+# One-command build & headless Vulkan verification script for Linux x86_64 (Vitro v0.4.2)
 # Vulkan-first default; override with VITRO_BACKEND=vulkan|d3d12|auto or --backend <mode>.
 set -euo pipefail
 

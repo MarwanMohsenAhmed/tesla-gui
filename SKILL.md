@@ -7,11 +7,10 @@ description: Use, build, verify, and extend vitro (tesla-gui), the Liquid Glass 
 
 Native Liquid Glass UI engine for the Blood programming language, inspired by
 Apple's Liquid Glass design language. Targets are **Windows** (Vulkan-first,
-Vulkan fallback) and **Linux** (Vulkan). macOS/iOS is the design reference,
+D3D12 fallback) and **Linux** (Vulkan). macOS/iOS is the design reference,
 not a target platform.
 
-Current state (v0.4.1): `GlassSurface`, `GlassButton`, `GlassToggle`, `GlassSlider`, freedom modes (Dock/Stack/Grid/Free) and
-`GlassButton` (with `GlassContainer` smooth-min merging). Components are
+Current state (v0.4.2): `GlassSurface`, `GlassButton`, `GlassToggle`, `GlassSlider`, freedom modes (Dock/Stack/Grid/Free) with `GlassContainer` smooth-min merging. Components are
 added one at a time and each one is judged visually on real hardware before
 the next begins. Do not claim a component exists unless it is in `src/`.
 
@@ -27,17 +26,17 @@ Windows (PowerShell, from the repo root):
 
 ```powershell
 .\build-windows.ps1
-.\target\vitro_spike.exe                     # auto: Vulkan first, D3D12 fallback
-.\target\vitro_spike.exe --backend d3d12     # force D3D12
-.\target\vitro_spike.exe --backend vulkan    # force Vulkan
-.\target\vitro_spike.exe --headless --out snapshots
+.\vitro-glasssurface-spike.exe                     # auto: Vulkan first, D3D12 fallback
+.\vitro-glasssurface-spike.exe --backend d3d12     # force D3D12
+.\vitro-glasssurface-spike.exe --backend vulkan    # force Vulkan
+.\vitro-glasssurface-spike.exe --headless --out snapshots
 ```
 
 Linux (headless Vulkan verification):
 
 ```bash
 ./build-linux.sh
-LD_LIBRARY_PATH="$PWD/vendor/wgpu/lib" ./target/vitro_spike --headless --out snapshots --dump-layout snapshots/layout.json
+LD_LIBRARY_PATH="$PWD/vendor/wgpu/lib" ./vitro-glasssurface-spike --headless --out snapshots --dump-layout snapshots/layout.json
 ```
 
 Unit tests:

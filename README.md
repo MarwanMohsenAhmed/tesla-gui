@@ -1,8 +1,8 @@
-# Vitro (`tesla-gui`) — v0.4.1 Liquid Glass UI in Blood
+# Vitro (`tesla-gui`) — v0.4.2 Liquid Glass UI in Blood
 
 Native Liquid Glass UI components built in **Blood (`0.0.28`)** + thin C/WebGPU (`wgpu-native v29.0.1.1`) host, using an Instanced Bounding-Box renderer and FNV-1a damage tracking for true `<1%` idle GPU load.
 
-## Components & Features (v0.4.1)
+## Components & Features (v0.4.2)
 1. **`GlassSurface` (`src/meta.blood`, `native/shaders.h`)**:
    - Four-quadrant stress backdrop with Dual-Kawase blur, 5-tap luminance probe, chromatic dispersion, and `Regular` / `Clear` variants.
 2. **`GlassButton` (`src/button.blood`)**:

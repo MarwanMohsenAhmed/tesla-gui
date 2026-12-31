@@ -350,7 +350,7 @@ static int init_win32_window(int32_t w, int32_t h) {
     RECT rc = {0, 0, w, h};
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
     G.hwnd = CreateWindowExA(0, wc.lpszClassName,
-        "vitro v0.4.1 - Liquid Glass UI (Freedom Modes + Real-Refraction LiquidLens)",
+        "vitro v0.4.2 - Liquid Glass UI (Freedom Modes + Real-Refraction LiquidLens)",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
         NULL, NULL, G.hinst, NULL);
@@ -477,14 +477,12 @@ static void create_render_targets(void) {
     G.qtr_tex   = make_rt_tex(qw, qh, WGPUTextureFormat_RGBA8Unorm, 0);
     G.blur_tex  = make_rt_tex(hw, hh, WGPUTextureFormat_RGBA8Unorm, 0);
     G.offscreen_tex = make_rt_tex(w, h, G.surface_format, WGPUTextureUsage_CopySrc);
-    G.ui_snap_tex   = make_rt_tex(w, h, G.surface_format, 0);
 
     G.scene_view = wgpuTextureCreateView(G.scene_tex, NULL);
     G.half_view  = wgpuTextureCreateView(G.half_tex, NULL);
     G.qtr_view   = wgpuTextureCreateView(G.qtr_tex, NULL);
     G.blur_view  = wgpuTextureCreateView(G.blur_tex, NULL);
     G.offscreen_view = wgpuTextureCreateView(G.offscreen_tex, NULL);
-    G.ui_snap_view   = wgpuTextureCreateView(G.ui_snap_tex, NULL);
 
     SceneUniformsGPU su = { (float)w, (float)h, 0.0f, 0.0f };
     wgpuQueueWriteBuffer(G.queue, G.scene_ubo, 0, &su, sizeof(su));
@@ -510,8 +508,6 @@ static void create_render_targets(void) {
         WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
         bd.layout = G.blit_bgl; bd.entryCount = 2; bd.entries = be;
         G.blit_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
-        be[0].textureView = G.ui_snap_view;
-        G.ui_snap_blit_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
     }
 
     WGPUBindGroupEntry ge[4] = {
@@ -525,8 +521,6 @@ static void create_render_targets(void) {
     WGPUBindGroupDescriptor gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     gd.layout = G.glass_bgl; gd.entryCount = 4; gd.entries = ge;
     G.glass_bg = wgpuDeviceCreateBindGroup(G.device, &gd);
-    ge[1].textureView = G.ui_snap_view;
-    G.lens_bg = wgpuDeviceCreateBindGroup(G.device, &gd);
 
     configure_surface();
 }
@@ -984,6 +978,36 @@ static void run_fs_pass(WGPUCommandEncoder enc, WGPUTextureView target, WGPURend
     wgpuRenderPassEncoderRelease(rp);
 }
 
+static void ensure_ui_snap_target(void) {
+    if (G.ui_snap_tex && G.ui_snap_view && G.ui_snap_blit_bg && G.lens_bg) return;
+    uint32_t w = (uint32_t)G.width, h = (uint32_t)G.height;
+    G.ui_snap_tex = make_rt_tex(w, h, G.surface_format, 0);
+    if (!G.ui_snap_tex) return;
+    G.ui_snap_view = wgpuTextureCreateView(G.ui_snap_tex, NULL);
+    if (!G.ui_snap_view) return;
+    {
+        WGPUBindGroupEntry be[2] = { WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT };
+        be[0].binding = 0; be[0].textureView = G.ui_snap_view;
+        be[1].binding = 1; be[1].sampler = G.lin_sampler;
+        WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        bd.layout = G.blit_bgl; bd.entryCount = 2; bd.entries = be;
+        G.ui_snap_blit_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
+    }
+    {
+        WGPUBindGroupEntry ge[4] = {
+            WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
+            WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT
+        };
+        ge[0].binding = 0; ge[0].buffer = G.glass_ubo; ge[0].size = sizeof(GlassUniformsGPU);
+        ge[1].binding = 1; ge[1].textureView = G.ui_snap_view;
+        ge[2].binding = 2; ge[2].textureView = G.blur_view;
+        ge[3].binding = 3; ge[3].sampler = G.lin_sampler;
+        WGPUBindGroupDescriptor gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        gd.layout = G.glass_bgl; gd.entryCount = 4; gd.entries = ge;
+        G.lens_bg = wgpuDeviceCreateBindGroup(G.device, &gd);
+    }
+}
+
 /* Composite pass:
  * - When no LiquidLens is actively expanded (press_amount <= 0.01), runs in 1 single pass directly to target (zero extra copy/pass).
  * - When any LiquidLens is active, renders base scene + glass + UI rects + glyphs into GPU-internal ui_snap_tex,
@@ -998,6 +1022,7 @@ static void run_composite_pass(WGPUCommandEncoder enc, WGPUTextureView target) {
         }
     }
 
+    if (any_lens_active) { ensure_ui_snap_target(); }
     WGPUTextureView base_target = (any_lens_active && G.ui_snap_view) ? G.ui_snap_view : target;
 
     WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -1122,11 +1147,11 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
 #ifdef _WIN32
         MsgWaitForMultipleObjects(0, NULL, FALSE, 50, QS_ALLINPUT);
 #endif
+        G.last_frame_skipped = 1;
         if (out_stats) {
             out_stats->cpu_ms = 0.0f;
             out_stats->gpu_submit_ms = 0.0f;
             out_stats->scene_rebuilt = -1; /* -1 = idle frame skipped (0 GPU passes) */
-            G.last_frame_skipped = 1;
             out_stats->backend_id = G.backend_id;
         }
         return;
