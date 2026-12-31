@@ -1,0 +1,41 @@
+namespace vitro_spike.meta_tests
+
+test "glass_config_json_roundtrip_and_meta_drift" {
+    let cfg = vitro_spike.meta.default_glass_config()
+    let encoded = std.json.encode(cfg)
+    let decoded = std.json.decode<vitro_spike.meta.GlassSurfaceConfig>(encoded)?
+    assert decoded == cfg
+
+    // Report 04 drift check: every PropMeta key must exist in serialized JSON
+    let meta = vitro_spike.meta.glass_surface_meta()
+    assert meta.props.len() == 7
+    for i in 0..meta.props.len() {
+        let key = meta.props[i].key
+        assert encoded.contains("\"${key}\"")
+    }
+}
+
+test "spring_retarget_preserves_velocity_and_converges" {
+    let s = vitro_spike.spring.spring_new(0.0, 380.0, 26.0)
+    vitro_spike.spring.retarget_with_velocity(mut s, 100.0, 250.0)
+    assert s.velocity == 250.0
+    for _ in 0..120 {
+        vitro_spike.spring.step(mut s, 0.016)
+    }
+    assert s.value > 99.0 && s.value < 101.0
+}
+
+test "scene_registry_hit_test_returns_topmost_node" {
+    let reg = vitro_spike.meta.registry_new()
+    vitro_spike.meta.register_node(mut reg, "bg_panel", "Panel", 0.0, 0.0, 500.0, 500.0)
+    vitro_spike.meta.register_node(mut reg, "pill_draggable", "GlassSurface", 100.0, 100.0, 200.0, 100.0)
+
+    let h1 = vitro_spike.meta.hit_test(reg, 150.0, 150.0)
+    assert h1 is .Some(id1) && id1 == "pill_draggable"
+
+    let h2 = vitro_spike.meta.hit_test(reg, 20.0, 20.0)
+    assert h2 is .Some(id2) && id2 == "bg_panel"
+
+    let h3 = vitro_spike.meta.hit_test(reg, 900.0, 900.0)
+    assert h3.is_none()
+}

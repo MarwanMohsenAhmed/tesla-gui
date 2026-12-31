@@ -1,0 +1,119 @@
+namespace vitro_spike.host
+
+@repr(C) @derive(Copy)
+pub struct VitroInput {
+    pub mouse_x: f32,
+    pub mouse_y: f32,
+    pub mouse_down: i32,
+    pub mouse_just_pressed: i32,
+    pub mouse_just_released: i32,
+    pub key_toggle_variant: i32,
+    pub key_reset: i32,
+    pub key_screenshot: i32,
+    pub window_width: i32,
+    pub window_height: i32,
+    pub resized: i32,
+    pub should_close: i32,
+    pub dt_sec: f32,
+}
+
+@repr(C) @derive(Copy)
+pub struct VitroGlassPill {
+    pub cx: f32,
+    pub cy: f32,
+    pub half_w: f32,
+    pub half_h: f32,
+    pub radius: f32,
+    pub refraction_strength: f32,
+    pub bevel_width_px: f32,
+    pub blur_mix: f32,
+    pub rim_intensity: f32,
+    pub dispersion: f32,
+    pub tint_alpha: f32,
+    pub clarity: f32,
+    pub press_amount: f32,
+    pub variant: i32,
+    pub selected: i32,
+    pub _pad: f32,
+}
+
+@repr(C) @derive(Copy)
+pub struct VitroUiRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub radius: f32,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+    pub border_px: f32,
+    pub br: f32,
+    pub bg: f32,
+    pub bb: f32,
+    pub ba: f32,
+    pub _pad0: f32,
+    pub _pad1: f32,
+}
+
+@repr(C) @derive(Copy)
+pub struct VitroFrameStats {
+    pub cpu_ms: f32,
+    pub gpu_submit_ms: f32,
+    pub scene_rebuilt: i32,
+    pub backend_id: i32,
+}
+
+pub fn empty_input() -> VitroInput {
+    VitroInput {
+        mouse_x: 0.0,
+        mouse_y: 0.0,
+        mouse_down: 0,
+        mouse_just_pressed: 0,
+        mouse_just_released: 0,
+        key_toggle_variant: 0,
+        key_reset: 0,
+        key_screenshot: 0,
+        window_width: 1280,
+        window_height: 720,
+        resized: 0,
+        should_close: 0,
+        dt_sec: 0.016,
+    }
+}
+
+pub fn empty_stats() -> VitroFrameStats {
+    VitroFrameStats {
+        cpu_ms: 0.0,
+        gpu_submit_ms: 0.0,
+        scene_rebuilt: 0,
+        backend_id: 0,
+    }
+}
+
+pub extern service VitroHost {
+    fn init(width: i32, height: i32, headless: i32) -> i32 = "vitro_host_init"
+    fn shutdown() = "vitro_host_shutdown"
+    fn poll_input(mut out_input: VitroInput) = "vitro_host_poll_input"
+    fn clear_ui() = "vitro_host_clear_ui"
+    fn push_pill(pill: VitroGlassPill) = "vitro_host_push_pill"
+    fn push_rect(rect: VitroUiRect) = "vitro_host_push_rect"
+    fn push_text(x: f32, y: f32, scale: f32, text: std.ffi.CStr, r: f32, g: f32, b: f32, a: f32) = "vitro_host_push_text"
+    fn render_frame(scene_dirty: i32, mut out_stats: VitroFrameStats) = "vitro_host_render_frame"
+    fn save_png(path: std.ffi.CStr) -> i32 = "vitro_host_save_png"
+}
+
+pub fn draw_text(x: f32, y: f32, scale: f32, text: str, r: f32, g: f32, b: f32, a: f32) needs { VitroHost } {
+    provide { std.mem.Arena } {
+        let cs = std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => c"" }
+        VitroHost.push_text(x, y, scale, cs, r, g, b, a)
+    }
+}
+
+pub fn save_screenshot(path: str) -> i32 needs { VitroHost } {
+    provide { std.mem.Arena } {
+        let cs = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => c"frame.png" }
+        VitroHost.save_png(cs)
+    }
+}
