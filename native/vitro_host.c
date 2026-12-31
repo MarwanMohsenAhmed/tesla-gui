@@ -186,7 +186,8 @@ typedef struct BlurUniformsGPU {
 typedef struct GlassUniformsGPU {
     float res_x, res_y;
     uint32_t pill_count;
-    uint32_t _pad;
+    uint32_t group_count;
+    float group_min_x, group_min_y, group_max_x, group_max_y;
     VitroGlassPill pills[VITRO_MAX_PILLS];
 } GlassUniformsGPU;
 
@@ -221,12 +222,20 @@ typedef struct VitroState {
     WGPUBuffer scene_ubo, blur_down1_ubo, blur_down2_ubo, blur_up1_ubo, blur_up2_ubo;
     WGPUBuffer glass_ubo, ui_sbo;
 
-    WGPURenderPipeline scene_pipe, kawase_pipe, glass_pipe, ui_pipe;
-    WGPUBindGroupLayout scene_bgl, kawase_bgl, glass_bgl, ui_bgl;
-    WGPUBindGroup scene_bg, down1_bg, down2_bg, up1_bg, up2_bg, glass_bg, ui_bg;
+    WGPURenderPipeline scene_pipe, kawase_pipe, blit_pipe;
+    WGPURenderPipeline glass_inst_pipe, glass_grp_pipe;
+    WGPURenderPipeline ui_rect_pipe, ui_glyph_pipe;
+
+    WGPUBindGroupLayout scene_bgl, kawase_bgl, blit_bgl, glass_bgl, ui_bgl;
+    WGPUBindGroup scene_bg, down1_bg, down2_bg, up1_bg, up2_bg, blit_bg, glass_bg, ui_bg;
 
     GlassUniformsGPU glass_cpu;
     UiStorageGPU ui_cpu;
+
+    /* Damage tracking: skip redundant GPU passes & present when static */
+    uint64_t last_frame_hash;
+    uint32_t settled_presents;
+    int32_t force_redraw;
 
 #ifdef _WIN32
     HWND hwnd;
@@ -262,9 +271,17 @@ static LRESULT CALLBACK vitro_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 G.pending_input.window_width = nw;
                 G.pending_input.window_height = nh;
                 G.pending_input.resized = 1;
+                G.force_redraw = 1;
             }
             return 0;
         }
+        case WM_PAINT:
+            ValidateRect(hwnd, NULL);
+            G.force_redraw = 1;
+            return 0;
+        case WM_SETFOCUS:
+            G.force_redraw = 1;
+            return 0;
         case WM_MOUSEMOVE:
             G.pending_input.mouse_x = (float)GET_X_LPARAM(lp);
             G.pending_input.mouse_y = (float)GET_Y_LPARAM(lp);
@@ -285,7 +302,6 @@ static LRESULT CALLBACK vitro_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
         case WM_KILLFOCUS:
         case WM_CAPTURECHANGED:
-            /* Review fix: prevent stuck mouse_down on Alt-Tab during drag */
             if (G.pending_input.mouse_down) {
                 G.pending_input.mouse_down = 0;
                 G.pending_input.mouse_just_released = 1;
@@ -330,7 +346,7 @@ static int init_win32_window(int32_t w, int32_t h) {
     RECT rc = {0, 0, w, h};
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
     G.hwnd = CreateWindowExA(0, wc.lpszClassName,
-        "vitro v0.2 - Liquid GlassButton & GlassSurface",
+        "vitro v0.2.1 - Instanced Liquid Glass + Water-Droplet Merge/Split",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
         NULL, NULL, G.hinst, NULL);
@@ -412,6 +428,7 @@ static void release_render_targets(void) {
     if (G.down2_bg) { wgpuBindGroupRelease(G.down2_bg); G.down2_bg = NULL; }
     if (G.up1_bg) { wgpuBindGroupRelease(G.up1_bg); G.up1_bg = NULL; }
     if (G.up2_bg) { wgpuBindGroupRelease(G.up2_bg); G.up2_bg = NULL; }
+    if (G.blit_bg) { wgpuBindGroupRelease(G.blit_bg); G.blit_bg = NULL; }
     if (G.glass_bg) { wgpuBindGroupRelease(G.glass_bg); G.glass_bg = NULL; }
 }
 
@@ -476,6 +493,15 @@ static void create_render_targets(void) {
     G.up1_bg   = make_kawase_bg(G.blur_up1_ubo,   G.qtr_view);
     G.up2_bg   = make_kawase_bg(G.blur_up2_ubo,   G.half_view);
 
+    {
+        WGPUBindGroupEntry be[2] = { WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT };
+        be[0].binding = 0; be[0].textureView = G.scene_view;
+        be[1].binding = 1; be[1].sampler = G.lin_sampler;
+        WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        bd.layout = G.blit_bgl; bd.entryCount = 2; bd.entries = be;
+        G.blit_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
+    }
+
     WGPUBindGroupEntry ge[4] = {
         WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
         WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT
@@ -491,8 +517,9 @@ static void create_render_targets(void) {
     configure_surface();
 }
 
-static WGPURenderPipeline make_fs_pipeline(
-    WGPUShaderModule mod, WGPUBindGroupLayout bgl, WGPUTextureFormat fmt, int alpha_blend
+static WGPURenderPipeline make_pipeline(
+    WGPUShaderModule mod, const char* vs_ep, const char* fs_ep,
+    WGPUBindGroupLayout bgl, WGPUTextureFormat fmt, int alpha_blend
 ) {
     WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
     pld.bindGroupLayoutCount = 1; pld.bindGroupLayouts = &bgl;
@@ -512,12 +539,12 @@ static WGPURenderPipeline make_fs_pipeline(
     if (alpha_blend) ct.blend = &bs;
 
     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
-    fs.module = mod; fs.entryPoint = sv("fs_main");
+    fs.module = mod; fs.entryPoint = sv(fs_ep);
     fs.targetCount = 1; fs.targets = &ct;
 
     WGPURenderPipelineDescriptor rpd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     rpd.layout = pl;
-    rpd.vertex.module = mod; rpd.vertex.entryPoint = sv("vs_main");
+    rpd.vertex.module = mod; rpd.vertex.entryPoint = sv(vs_ep);
     rpd.primitive.topology = WGPUPrimitiveTopology_TriangleList;
     rpd.multisample.count = 1; rpd.multisample.mask = 0xFFFFFFFFu;
     rpd.fragment = &fs;
@@ -560,8 +587,8 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
         iextras.backends = WGPUInstanceBackend_Vulkan;
     } else {
 #ifdef _WIN32
-        /* Windows auto default: prefer D3D12 (future DWM/Acrylic interop) with Vulkan fallback */
-        iextras.backends = WGPUInstanceBackend_DX12 | WGPUInstanceBackend_Vulkan;
+        /* Fix 1: Default auto back to Vulkan-first on Windows (with D3D12 fallback) until D3D12 perf is verified */
+        iextras.backends = WGPUInstanceBackend_Vulkan | WGPUInstanceBackend_DX12;
 #else
         iextras.backends = WGPUInstanceBackend_Vulkan;
 #endif
@@ -591,9 +618,10 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     acb.callback = on_adapter;
     acb.userdata1 = &areq;
 #ifdef _WIN32
-    if (req_mode == 0 || req_mode == 1) {
+    if (req_mode == 1) {
         aopt.backendType = WGPUBackendType_D3D12;
-    } else if (req_mode == 2) {
+    } else {
+        /* Default auto (0) & explicit vulkan (2): request Vulkan first on Windows */
         aopt.backendType = WGPUBackendType_Vulkan;
     }
 #else
@@ -604,7 +632,7 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     wgpuInstanceRequestAdapter(G.instance, &aopt, acb);
 #ifdef _WIN32
     if (!areq.adapter && req_mode == 0) {
-        aopt.backendType = WGPUBackendType_Vulkan;
+        aopt.backendType = WGPUBackendType_D3D12;
         memset(&areq, 0, sizeof(areq));
         wgpuInstanceRequestAdapter(G.instance, &aopt, acb);
     }
@@ -685,11 +713,21 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
         G.kawase_bgl = wgpuDeviceCreateBindGroupLayout(G.device, &d);
     }
     {
+        WGPUBindGroupLayoutEntry e[2] = {
+            WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT
+        };
+        e[0].binding = 0; e[0].visibility = WGPUShaderStage_Fragment; e[0].texture.sampleType = WGPUTextureSampleType_Float; e[0].texture.viewDimension = WGPUTextureViewDimension_2D;
+        e[1].binding = 1; e[1].visibility = WGPUShaderStage_Fragment; e[1].sampler.type = WGPUSamplerBindingType_Filtering;
+        WGPUBindGroupLayoutDescriptor d = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        d.entryCount = 2; d.entries = e;
+        G.blit_bgl = wgpuDeviceCreateBindGroupLayout(G.device, &d);
+    }
+    {
         WGPUBindGroupLayoutEntry e[4] = {
             WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
             WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT
         };
-        e[0].binding = 0; e[0].visibility = WGPUShaderStage_Fragment; e[0].buffer.type = WGPUBufferBindingType_Uniform;
+        e[0].binding = 0; e[0].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment; e[0].buffer.type = WGPUBufferBindingType_Uniform;
         e[1].binding = 1; e[1].visibility = WGPUShaderStage_Fragment; e[1].texture.sampleType = WGPUTextureSampleType_Float; e[1].texture.viewDimension = WGPUTextureViewDimension_2D;
         e[2].binding = 2; e[2].visibility = WGPUShaderStage_Fragment; e[2].texture.sampleType = WGPUTextureSampleType_Float; e[2].texture.viewDimension = WGPUTextureViewDimension_2D;
         e[3].binding = 3; e[3].visibility = WGPUShaderStage_Fragment; e[3].sampler.type = WGPUSamplerBindingType_Filtering;
@@ -699,7 +737,7 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     }
     {
         WGPUBindGroupLayoutEntry e = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-        e.binding = 0; e.visibility = WGPUShaderStage_Fragment; e.buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+        e.binding = 0; e.visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment; e.buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
         WGPUBindGroupLayoutDescriptor d = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
         d.entryCount = 1; d.entries = &e;
         G.ui_bgl = wgpuDeviceCreateBindGroupLayout(G.device, &d);
@@ -713,16 +751,21 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
 
     WGPUShaderModule m_scene  = make_shader(WGSL_SCENE_GEN);
     WGPUShaderModule m_kawase = make_shader(WGSL_KAWASE);
-    WGPUShaderModule m_glass  = make_shader(WGSL_GLASS_SURFACE);
-    WGPUShaderModule m_ui     = make_shader(WGSL_UI_OVERLAY);
+    WGPUShaderModule m_blit   = make_shader(WGSL_SCENE_BLIT);
+    WGPUShaderModule m_glass  = make_shader(WGSL_GLASS_INSTANCED);
+    WGPUShaderModule m_ui     = make_shader(WGSL_UI_RECT_INSTANCED);
 
-    G.scene_pipe  = make_fs_pipeline(m_scene,  G.scene_bgl,  WGPUTextureFormat_RGBA8Unorm, 0);
-    G.kawase_pipe = make_fs_pipeline(m_kawase, G.kawase_bgl, WGPUTextureFormat_RGBA8Unorm, 0);
-    G.glass_pipe  = make_fs_pipeline(m_glass,  G.glass_bgl,  G.surface_format, 0);
-    G.ui_pipe     = make_fs_pipeline(m_ui,     G.ui_bgl,     G.surface_format, 1);
+    G.scene_pipe      = make_pipeline(m_scene,  "vs_main",      "fs_main",      G.scene_bgl,  WGPUTextureFormat_RGBA8Unorm, 0);
+    G.kawase_pipe     = make_pipeline(m_kawase, "vs_main",      "fs_main",      G.kawase_bgl, WGPUTextureFormat_RGBA8Unorm, 0);
+    G.blit_pipe       = make_pipeline(m_blit,   "vs_main",      "fs_main",      G.blit_bgl,   G.surface_format, 0);
+    G.glass_inst_pipe = make_pipeline(m_glass,  "vs_instanced", "fs_instanced", G.glass_bgl,  G.surface_format, 1);
+    G.glass_grp_pipe  = make_pipeline(m_glass,  "vs_group",     "fs_group",     G.glass_bgl,  G.surface_format, 1);
+    G.ui_rect_pipe    = make_pipeline(m_ui,     "vs_rect",      "fs_rect",      G.ui_bgl,     G.surface_format, 1);
+    G.ui_glyph_pipe   = make_pipeline(m_ui,     "vs_glyph",     "fs_glyph",     G.ui_bgl,     G.surface_format, 1);
 
     wgpuShaderModuleRelease(m_scene);
     wgpuShaderModuleRelease(m_kawase);
+    wgpuShaderModuleRelease(m_blit);
     wgpuShaderModuleRelease(m_glass);
     wgpuShaderModuleRelease(m_ui);
 
@@ -735,12 +778,16 @@ void vitro_host_shutdown(void) {
     release_render_targets();
     if (G.scene_pipe) wgpuRenderPipelineRelease(G.scene_pipe);
     if (G.kawase_pipe) wgpuRenderPipelineRelease(G.kawase_pipe);
-    if (G.glass_pipe) wgpuRenderPipelineRelease(G.glass_pipe);
-    if (G.ui_pipe) wgpuRenderPipelineRelease(G.ui_pipe);
+    if (G.blit_pipe) wgpuRenderPipelineRelease(G.blit_pipe);
+    if (G.glass_inst_pipe) wgpuRenderPipelineRelease(G.glass_inst_pipe);
+    if (G.glass_grp_pipe) wgpuRenderPipelineRelease(G.glass_grp_pipe);
+    if (G.ui_rect_pipe) wgpuRenderPipelineRelease(G.ui_rect_pipe);
+    if (G.ui_glyph_pipe) wgpuRenderPipelineRelease(G.ui_glyph_pipe);
     if (G.scene_bg) wgpuBindGroupRelease(G.scene_bg);
     if (G.ui_bg) wgpuBindGroupRelease(G.ui_bg);
     if (G.scene_bgl) wgpuBindGroupLayoutRelease(G.scene_bgl);
     if (G.kawase_bgl) wgpuBindGroupLayoutRelease(G.kawase_bgl);
+    if (G.blit_bgl) wgpuBindGroupLayoutRelease(G.blit_bgl);
     if (G.glass_bgl) wgpuBindGroupLayoutRelease(G.glass_bgl);
     if (G.ui_bgl) wgpuBindGroupLayoutRelease(G.ui_bgl);
     if (G.scene_ubo) wgpuBufferRelease(G.scene_ubo);
@@ -794,6 +841,7 @@ void vitro_host_poll_input(VitroInput* out_input) {
 
 void vitro_host_clear_ui(void) {
     G.glass_cpu.pill_count = 0;
+    G.glass_cpu.group_count = 0;
     G.ui_cpu.rect_count = 0;
     G.ui_cpu.glyph_count = 0;
 }
@@ -828,6 +876,42 @@ void vitro_host_push_text(float x, float y, float scale, const char* text, float
     }
 }
 
+static void prepare_uniforms_and_group_bbox(void) {
+    G.glass_cpu.res_x = (float)G.width; G.glass_cpu.res_y = (float)G.height;
+    G.ui_cpu.res_x = (float)G.width;    G.ui_cpu.res_y = (float)G.height;
+
+    float min_x = 1e9f, min_y = 1e9f, max_x = -1e9f, max_y = -1e9f;
+    uint32_t gcnt = 0;
+    for (uint32_t i = 0; i < G.glass_cpu.pill_count; i++) {
+        const VitroGlassPill* p = &G.glass_cpu.pills[i];
+        if (p->group_id == 1) {
+            float pad = p->smooth_min_k + 32.0f;
+            float x0 = p->cx - p->half_w * 1.12f - pad;
+            float y0 = p->cy - p->half_h * 1.12f - pad;
+            float x1 = p->cx + p->half_w * 1.12f + pad;
+            float y1 = p->cy + p->half_h * 1.12f + pad;
+            if (x0 < min_x) min_x = x0;
+            if (y0 < min_y) min_y = y0;
+            if (x1 > max_x) max_x = x1;
+            if (y1 > max_y) max_y = y1;
+            gcnt++;
+        }
+    }
+    G.glass_cpu.group_count = gcnt;
+    if (gcnt > 0) {
+        G.glass_cpu.group_min_x = min_x < 0.0f ? 0.0f : min_x;
+        G.glass_cpu.group_min_y = min_y < 0.0f ? 0.0f : min_y;
+        G.glass_cpu.group_max_x = max_x > (float)G.width  ? (float)G.width  : max_x;
+        G.glass_cpu.group_max_y = max_y > (float)G.height ? (float)G.height : max_y;
+    } else {
+        G.glass_cpu.group_min_x = 0.0f; G.glass_cpu.group_min_y = 0.0f;
+        G.glass_cpu.group_max_x = 0.0f; G.glass_cpu.group_max_y = 0.0f;
+    }
+
+    wgpuQueueWriteBuffer(G.queue, G.glass_ubo, 0, &G.glass_cpu, sizeof(GlassUniformsGPU));
+    wgpuQueueWriteBuffer(G.queue, G.ui_sbo,    0, &G.ui_cpu,    sizeof(UiStorageGPU));
+}
+
 static void run_fs_pass(WGPUCommandEncoder enc, WGPUTextureView target, WGPURenderPipeline pipe, WGPUBindGroup bg, WGPULoadOp load_op) {
     WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     ca.view = target;
@@ -845,13 +929,110 @@ static void run_fs_pass(WGPUCommandEncoder enc, WGPUTextureView target, WGPURend
     wgpuRenderPassEncoderRelease(rp);
 }
 
+/* Single consolidated composite pass: Blit T_scene -> Instanced Glass -> Tight Group Smooth-Min -> Instanced Rects -> Instanced Glyphs */
+static void run_composite_pass(WGPUCommandEncoder enc, WGPUTextureView target) {
+    WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    ca.view = target;
+    ca.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+    ca.loadOp = WGPULoadOp_Clear;
+    ca.storeOp = WGPUStoreOp_Store;
+    ca.clearValue = (WGPUColor){0.05, 0.05, 0.08, 1.0};
+    WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
+    WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
+
+    /* 1. Blit cached T_scene */
+    wgpuRenderPassEncoderSetPipeline(rp, G.blit_pipe);
+    wgpuRenderPassEncoderSetBindGroup(rp, 0, G.blit_bg, 0, NULL);
+    wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+
+    /* 2. Instanced standalone glass pills (group_id == 0), 1 tight quad each */
+    if (G.glass_cpu.pill_count > 0) {
+        wgpuRenderPassEncoderSetPipeline(rp, G.glass_inst_pipe);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
+        wgpuRenderPassEncoderDraw(rp, 6, G.glass_cpu.pill_count, 0, 0);
+    }
+
+    /* 3. Tight union bounding-box quad for joinable water-droplet group (group_id == 1) */
+    if (G.glass_cpu.group_count > 0) {
+        wgpuRenderPassEncoderSetPipeline(rp, G.glass_grp_pipe);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
+        wgpuRenderPassEncoderDraw(rp, 6, 1, 0, 0);
+    }
+
+    /* 4. Instanced UI rects (1 tight quad per rect, zero loop in fragment) */
+    if (G.ui_cpu.rect_count > 0) {
+        wgpuRenderPassEncoderSetPipeline(rp, G.ui_rect_pipe);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, G.ui_bg, 0, NULL);
+        wgpuRenderPassEncoderDraw(rp, 6, G.ui_cpu.rect_count, 0, 0);
+    }
+
+    /* 5. Instanced UI glyphs (1 tight quad per glyph, zero loop in fragment) */
+    if (G.ui_cpu.glyph_count > 0) {
+        wgpuRenderPassEncoderSetPipeline(rp, G.ui_glyph_pipe);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, G.ui_bg, 0, NULL);
+        wgpuRenderPassEncoderDraw(rp, 6, G.ui_cpu.glyph_count, 0, 0);
+    }
+
+    wgpuRenderPassEncoderEnd(rp);
+    wgpuRenderPassEncoderRelease(rp);
+}
+
+static uint64_t fnv1a_bytes(uint64_t h, const void* data, size_t len) {
+    const uint8_t* p = (const uint8_t*)data;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static uint64_t compute_frame_damage_hash(void) {
+    uint64_t h = 14695981039346656037ULL;
+    h = fnv1a_bytes(h, &G.width, sizeof(G.width));
+    h = fnv1a_bytes(h, &G.height, sizeof(G.height));
+    h = fnv1a_bytes(h, &G.glass_cpu.pill_count, sizeof(G.glass_cpu.pill_count));
+    if (G.glass_cpu.pill_count > 0) {
+        h = fnv1a_bytes(h, G.glass_cpu.pills, (size_t)G.glass_cpu.pill_count * sizeof(VitroGlassPill));
+    }
+    h = fnv1a_bytes(h, &G.ui_cpu.rect_count, sizeof(G.ui_cpu.rect_count));
+    if (G.ui_cpu.rect_count > 0) {
+        h = fnv1a_bytes(h, G.ui_cpu.rects, (size_t)G.ui_cpu.rect_count * sizeof(VitroUiRect));
+    }
+    h = fnv1a_bytes(h, &G.ui_cpu.glyph_count, sizeof(G.ui_cpu.glyph_count));
+    if (G.ui_cpu.glyph_count > 0) {
+        h = fnv1a_bytes(h, G.ui_cpu.glyphs, (size_t)G.ui_cpu.glyph_count * sizeof(UiGlyphGPU));
+    }
+    return h;
+}
+
 void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
     double t0 = now_sec();
-    G.glass_cpu.res_x = (float)G.width; G.glass_cpu.res_y = (float)G.height;
-    G.ui_cpu.res_x = (float)G.width;    G.ui_cpu.res_y = (float)G.height;
 
-    wgpuQueueWriteBuffer(G.queue, G.glass_ubo, 0, &G.glass_cpu, sizeof(GlassUniformsGPU));
-    wgpuQueueWriteBuffer(G.queue, G.ui_sbo,    0, &G.ui_cpu,    sizeof(UiStorageGPU));
+    /* Damage tracking: when interactive scene is static and both backbuffers are settled,
+     * submit ZERO GPU commands / ZERO buffer uploads / ZERO swapchain presents and wait for OS input. */
+    uint64_t fhash = compute_frame_damage_hash();
+    if (!G.headless && !scene_dirty && !G.force_redraw &&
+        fhash == G.last_frame_hash && G.settled_presents >= 2) {
+#ifdef _WIN32
+        MsgWaitForMultipleObjects(0, NULL, FALSE, 50, QS_ALLINPUT);
+#endif
+        if (out_stats) {
+            out_stats->cpu_ms = 0.0f;
+            out_stats->gpu_submit_ms = 0.0f;
+            out_stats->scene_rebuilt = -1; /* -1 = idle frame skipped (0 GPU passes) */
+            out_stats->backend_id = G.backend_id;
+        }
+        return;
+    }
+
+    if (fhash != G.last_frame_hash || scene_dirty || G.force_redraw) {
+        G.last_frame_hash = fhash;
+        G.settled_presents = 0;
+        G.force_redraw = 0;
+    }
+
+    prepare_uniforms_and_group_bbox();
 
     WGPUTextureView target_view = G.offscreen_view;
     WGPUTexture surf_tex = NULL;
@@ -864,7 +1045,6 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
         wgpuSurfaceGetCurrentTexture(G.surface, &st);
         if (st.status == WGPUSurfaceGetCurrentTextureStatus_Outdated ||
             st.status == WGPUSurfaceGetCurrentTextureStatus_Lost) {
-            /* Review fix: auto-reconfigure outdated/lost swapchain */
             configure_surface();
             wgpuSurfaceGetCurrentTexture(G.surface, &st);
         }
@@ -888,8 +1068,7 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
         run_fs_pass(enc, G.blur_view,  G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
     }
 
-    run_fs_pass(enc, target_view, G.glass_pipe, G.glass_bg, WGPULoadOp_Clear);
-    run_fs_pass(enc, target_view, G.ui_pipe,    G.ui_bg,    WGPULoadOp_Load);
+    run_composite_pass(enc, target_view);
 
     WGPUCommandBufferDescriptor cbd = WGPU_COMMAND_BUFFER_DESCRIPTOR_INIT;
     WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, &cbd);
@@ -910,6 +1089,10 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
     wgpuCommandBufferRelease(cb);
     wgpuCommandEncoderRelease(enc);
 
+    if (G.settled_presents < 2) {
+        G.settled_presents++;
+    }
+
     double t1 = now_sec();
     if (out_stats) {
         out_stats->cpu_ms = (float)((t1 - t0) * 1000.0);
@@ -922,16 +1105,12 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
 int32_t vitro_host_save_png(const char* path) {
     if (!path || !path[0] || !G.device || !G.offscreen_tex) return -1;
 
-    G.glass_cpu.res_x = (float)G.width; G.glass_cpu.res_y = (float)G.height;
-    G.ui_cpu.res_x = (float)G.width;    G.ui_cpu.res_y = (float)G.height;
-    wgpuQueueWriteBuffer(G.queue, G.glass_ubo, 0, &G.glass_cpu, sizeof(GlassUniformsGPU));
-    wgpuQueueWriteBuffer(G.queue, G.ui_sbo,    0, &G.ui_cpu,    sizeof(UiStorageGPU));
+    prepare_uniforms_and_group_bbox();
 
     if (!G.headless) {
         WGPUCommandEncoderDescriptor ced = WGPU_COMMAND_ENCODER_DESCRIPTOR_INIT;
         WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(G.device, &ced);
-        run_fs_pass(enc, G.offscreen_view, G.glass_pipe, G.glass_bg, WGPULoadOp_Clear);
-        run_fs_pass(enc, G.offscreen_view, G.ui_pipe,    G.ui_bg,    WGPULoadOp_Load);
+        run_composite_pass(enc, G.offscreen_view);
         WGPUCommandBufferDescriptor cbd = WGPU_COMMAND_BUFFER_DESCRIPTOR_INIT;
         WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, &cbd);
         wgpuQueueSubmit(G.queue, 1, &cb);
@@ -970,7 +1149,6 @@ int32_t vitro_host_save_png(const char* path) {
     mcb.userdata1 = &mreq;
     wgpuBufferMapAsync(readback, WGPUMapMode_Read, 0, buf_size, mcb);
 
-    /* Windows D3D12 fix: poll until map completes rather than single-shot poll */
     int iter = 0;
     while (!mreq.done && iter < 4000) {
         wgpuDevicePoll(G.device, 1, NULL);

@@ -1,9 +1,9 @@
 namespace vitro_spike.button
 
-// Component #2: GlassButton (Vitro Liquid Glass Interactive Button)
+// Component #2: GlassButton (v0.2.1 — Draggable Water-Droplet Merge/Split + Apple Springs)
 // 4 variants (Regular, Clear, Prominent, Destructive), 3 sizes (S=32px, M=42px, L=54px),
 // 3 layouts (IconAndLabel, LabelOnly, IconOnly), full state machine, adaptive ink contrast,
-// and GlassContainer smooth-min grouping (group_id + smooth_min_k).
+// and live draggable water-droplet smooth-min union/split with spring velocity continuity.
 
 pub struct GlassButtonState {
     pub id: str,
@@ -15,6 +15,16 @@ pub struct GlassButtonState {
     pub cfg: vitro_spike.meta.GlassButtonConfig,
     pub group_id: i32,
     pub smooth_min_k: f32,
+    pub draggable: bool,
+    pub in_group: bool,
+    pub pointer_down: bool,
+    pub dragging: bool,
+    pub press_start_x: f32,
+    pub press_start_y: f32,
+    pub drag_off_x: f32,
+    pub drag_off_y: f32,
+    pub pos_spring: vitro_spike.spring.Spring2D,
+    pub merge_spring: vitro_spike.spring.Spring1D,
     pub hovered: bool,
     pub pressed: bool,
     pub focused: bool,
@@ -56,6 +66,8 @@ pub fn button_new(
     cfg.corner_radius = h * 0.5
     cfg.disabled = disabled
     cfg.loading = loading
+    let is_joinable = group_id == 1
+    let init_k: f32 = if is_joinable { smooth_min_k } else { 0.0 }
     GlassButtonState {
         id: id.clone(),
         label: label.clone(),
@@ -65,7 +77,17 @@ pub fn button_new(
         width: width,
         cfg: cfg,
         group_id: group_id,
-        smooth_min_k: smooth_min_k,
+        smooth_min_k: init_k,
+        draggable: is_joinable,
+        in_group: is_joinable,
+        pointer_down: false,
+        dragging: false,
+        press_start_x: 0.0,
+        press_start_y: 0.0,
+        drag_off_x: 0.0,
+        drag_off_y: 0.0,
+        pos_spring: vitro_spike.spring.spring2d_from_response(cx, cy, 0.28, 0.78),
+        merge_spring: vitro_spike.spring.from_response(init_k, 0.22, 0.80),
         hovered: false,
         pressed: false,
         focused: false,
@@ -85,11 +107,36 @@ fn variant_tint(variant: i32) -> (f32, f32, f32) {
     }
 }
 
+fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+pub fn edge_distance(a: GlassButtonState, b: GlassButtonState) -> f32 {
+    let ah = size_height(a.cfg.size) * 0.5
+    let bh = size_height(b.cfg.size) * 0.5
+    let dx = abs_f32(a.cx - b.cx) - (a.width * 0.5 + b.width * 0.5)
+    let dy = abs_f32(a.cy - b.cy) - (ah + bh)
+    let ex = if dx > 0.0 { dx } else { 0.0 }
+    let ey = if dy > 0.0 { dy } else { 0.0 }
+    // Fast L2 approximation / exact hypot via Newton sqrt
+    let sq = ex * ex + ey * ey
+    if sq <= 0.0001 {
+        return 0.0
+    }
+    let g = ex + ey
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
+}
+
 pub fn update_button(
     mut btn: GlassButtonState,
     inp: vitro_spike.host.VitroInput,
     ui_consumed: bool,
-) -> bool {
+    vel_x: f32,
+    vel_y: f32,
+) -> (bool, bool) {
+    // Returns (activated_click, just_released_drag)
     let h = size_height(btn.cfg.size)
     let hw = btn.width * 0.5
     let hh = h * 0.5
@@ -99,26 +146,66 @@ pub fn update_button(
         inp.mouse_y >= btn.cy - hh && inp.mouse_y <= btn.cy + hh
 
     let activated = false
+    let released_drag = false
 
     if btn.cfg.disabled {
         btn.hovered = false
         btn.pressed = false
         btn.focused = false
+        btn.pointer_down = false
+        btn.dragging = false
     } else {
-        btn.hovered = inside
+        btn.hovered = inside || btn.dragging
 
         if inside && inp.mouse_just_pressed != 0 {
+            btn.pointer_down = true
             btn.pressed = true
+            btn.press_start_x = inp.mouse_x
+            btn.press_start_y = inp.mouse_y
+            btn.drag_off_x = inp.mouse_x - btn.cx
+            btn.drag_off_y = inp.mouse_y - btn.cy
         }
-        if btn.pressed && inp.mouse_just_released != 0 {
+
+        // Upgrade pointer_down to live drag once pointer moves > 6 px
+        if btn.draggable && btn.pointer_down && inp.mouse_down != 0 && !btn.dragging {
+            let mdx = abs_f32(inp.mouse_x - btn.press_start_x)
+            let mdy = abs_f32(inp.mouse_y - btn.press_start_y)
+            if mdx + mdy > 6.0 {
+                btn.dragging = true
+            }
+        }
+
+        if btn.dragging && inp.mouse_down != 0 {
+            let tx = inp.mouse_x - btn.drag_off_x
+            let ty = inp.mouse_y - btn.drag_off_y
+            let max_x = inp.window_width.to_f32() - 310.0 - hw - 14.0
+            let safe_mx = if max_x < hw + 14.0 { hw + 14.0 } else { max_x }
+            let clamped_x = if tx < hw + 14.0 { hw + 14.0 } else if tx > safe_mx { safe_mx } else { tx }
+            let clamped_y = if ty < hh + 14.0 { hh + 14.0 } else if ty > inp.window_height.to_f32() - hh - 14.0 { inp.window_height.to_f32() - hh - 14.0 } else { ty }
+            vitro_spike.spring.retarget(mut btn.pos_spring.x, clamped_x)
+            vitro_spike.spring.retarget(mut btn.pos_spring.y, clamped_y)
+        }
+
+        if btn.pointer_down && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+            let was_dragging = btn.dragging
+            btn.pointer_down = false
+            btn.dragging = false
             btn.pressed = false
-            if inside && !btn.cfg.loading {
+            if was_dragging {
+                released_drag = true
+                // Apply smooth momentum throw; caller may override with magnetic group snap
+                let tx = btn.cx + vel_x * 0.06
+                let ty = btn.cy + vel_y * 0.06
+                let max_x = inp.window_width.to_f32() - 310.0 - hw - 14.0
+                let safe_mx = if max_x < hw + 14.0 { hw + 14.0 } else { max_x }
+                let clamped_x = if tx < hw + 14.0 { hw + 14.0 } else if tx > safe_mx { safe_mx } else { tx }
+                let clamped_y = if ty < hh + 14.0 { hh + 14.0 } else if ty > inp.window_height.to_f32() - hh - 14.0 { inp.window_height.to_f32() - hh - 14.0 } else { ty }
+                vitro_spike.spring.retarget_with_velocity(mut btn.pos_spring.x, clamped_x, vel_x * 0.38)
+                vitro_spike.spring.retarget_with_velocity(mut btn.pos_spring.y, clamped_y, vel_y * 0.38)
+            } else if inside && !btn.cfg.loading {
                 btn.click_count += 1
                 activated = true
             }
-        }
-        if btn.pressed && inp.mouse_down == 0 && inp.key_activate_held == 0 {
-            btn.pressed = false
         }
 
         if btn.focused && inp.key_activate != 0 && !btn.cfg.loading {
@@ -126,6 +213,15 @@ pub fn update_button(
             activated = true
             vitro_spike.spring.retarget_with_velocity(mut btn.press_spring, 0.0, 9.5)
         }
+    }
+
+    // Step 2D position spring + merge neck spring
+    if btn.draggable {
+        vitro_spike.spring.step2d(mut btn.pos_spring, inp.dt_sec)
+        btn.cx = btn.pos_spring.x.value
+        btn.cy = btn.pos_spring.y.value
+        vitro_spike.spring.step(mut btn.merge_spring, inp.dt_sec)
+        btn.smooth_min_k = if btn.merge_spring.value < 0.0 { 0.0 } else { btn.merge_spring.value }
     }
 
     let kb_held = btn.focused && inp.key_activate_held != 0 && !btn.cfg.disabled
@@ -150,7 +246,7 @@ pub fn update_button(
         btn.loading_phase = 0.0
     }
 
-    activated
+    (activated, released_drag)
 }
 
 fn push_icon_rect(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
@@ -215,6 +311,9 @@ pub fn draw_button(
     let focus_v = btn.focus_spring.value
     let draw_cy = btn.cy - hover_v * 2.5
 
+    // Render in smooth-min droplet group only when smooth_min_k > 0.5
+    let eff_group: i32 = if btn.group_id == 1 && btn.smooth_min_k > 0.5 { 1 } else { 0 }
+
     vitro_spike.host.VitroHost.push_pill(vitro_spike.host.VitroGlassPill {
         cx: btn.cx,
         cy: btn.cy,
@@ -239,10 +338,9 @@ pub fn draw_button(
         variant: btn.cfg.variant,
         selected: is_sel,
         disabled: dis_i,
-        group_id: btn.group_id,
+        group_id: eff_group,
     })
 
-    // Adaptive foreground ink: dark ink over light quadrants for Regular/Clear, white on tinted/dark
     let is_tinted = btn.cfg.variant == 2 || btn.cfg.variant == 3
     let on_light_bg = btn.cx < win_w * 0.5 && !is_tinted
     let alpha: f32 = if btn.cfg.disabled { 0.46 } else { 0.96 }
