@@ -645,3 +645,484 @@ pub fn draw_surface(
 ) needs { vitro_spike.host.VitroHost } {
     draw_surface_with_env(s, mcfg, mut reg, s.appearance)
 }
+
+// --- Stage 3: Full Unity-Style Editor Property Bridge & Tuned Update/Draw ---
+// Preserves all 37 GlassSurfaceState fields and all 19 Stage 2 public functions.
+
+pub fn surface_damage_rect_with_pad(s: GlassSurfaceState, damage_pad_px: f32) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_surface_size(s.width, s.height)
+    let pad = clamp_s_f32(damage_pad_px, 4.0, 32.0)
+    (s.x - pad, s.y - pad, ew + pad * 2.0, eh + pad * 2.0)
+}
+
+pub fn surface_from_editor_props(id: str, p: vitro_spike.meta.GlassSurfaceEditorProps) -> GlassSurfaceState {
+    let s = surface_new(
+        id,
+        p.title,
+        p.subtitle,
+        p.x,
+        p.y,
+        p.width,
+        p.height,
+        p.corner_radius,
+        p.variant,
+        p.interactive,
+    )
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    surface_apply_editor_props(mut s, mut mcfg, p)
+    s
+}
+
+pub fn surface_to_editor_props(
+    s: GlassSurfaceState,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+) -> vitro_spike.meta.GlassSurfaceEditorProps {
+    let out = vitro_spike.meta.default_surface_editor_props()
+    out.width = s.width
+    out.height = s.height
+    out.shape_kind = s.shape_kind
+    out.corner_radius = s.corner_radius
+    out.variant = s.cfg.variant
+    out.glass_enabled = s.glass_enabled
+    out.refraction_strength = s.cfg.refraction_strength
+    out.bevel_width_px = s.cfg.bevel_width_px
+    out.blur_mix = s.cfg.blur_mix
+    out.dispersion = s.cfg.dispersion
+    out.clarity = s.cfg.clarity
+    out.use_custom_tint = s.use_custom_tint
+    out.tint_alpha = s.cfg.tint_alpha
+    out.tint_r = s.tint_r
+    out.tint_g = s.tint_g
+    out.tint_b = s.tint_b
+    out.title = s.title.clone()
+    out.subtitle = s.subtitle.clone()
+    out.font_family = s.font_family
+    out.title_scale = vitro_spike.font_metrics.surface_title_scale(s.padding_preset)
+    out.subtitle_scale = vitro_spike.font_metrics.surface_subtitle_scale(s.padding_preset)
+    out.interactive = s.interactive
+    out.disabled = s.disabled
+    out.loading = s.loading
+    out.hovered = s.hovered
+    out.pressed = s.pressed
+    out.focused = s.focused
+    out.hover_lift_px = mcfg.hover_lift_px
+    out.press_squish_amount = mcfg.press_squish_amount
+    out.rim_intensity = s.cfg.rim_intensity
+    out.backdrop_luma = s.appearance.backdrop_luma
+    out.reduce_transparency = s.appearance.reduce_transparency
+    out.increase_contrast = s.appearance.increase_contrast
+    out.reduce_motion = s.appearance.reduce_motion
+    out.tinted_mode = s.appearance.tinted_mode
+    out.x = s.x
+    out.y = s.y
+    out.padding_preset = s.padding_preset
+    out.group_id = s.group_id
+    out.union_id = s.union_id
+    out.smooth_min_k = s.smooth_min_k
+    out
+}
+
+pub fn surface_apply_editor_props(
+    mut s: GlassSurfaceState,
+    mut mcfg: vitro_spike.meta.MotionLensConfig,
+    p: vitro_spike.meta.GlassSurfaceEditorProps,
+) {
+    let (ew, eh) = effective_surface_size(p.width, p.height)
+    s.x = p.x
+    s.y = p.y
+    s.width = ew
+    s.height = eh
+    s.shape_kind = p.shape_kind
+    s.corner_radius = effective_surface_radius(ew, eh, p.corner_radius)
+    s.padding_preset = p.padding_preset
+
+    s.cfg.variant = p.variant
+    s.cfg.refraction_strength = clamp_s_f32(p.refraction_strength, 0.0, 60.0)
+    s.cfg.bevel_width_px = clamp_s_f32(p.bevel_width_px, 4.0, 64.0)
+    s.cfg.blur_mix = clamp_s_f32(p.blur_mix, 0.0, 1.0)
+    s.cfg.rim_intensity = clamp_s_f32(p.rim_intensity, 0.0, 2.0)
+    s.cfg.dispersion = clamp_s_f32(p.dispersion, 0.0, 12.0)
+    s.cfg.tint_alpha = clamp_s_f32(p.tint_alpha, 0.0, 0.6)
+    s.cfg.clarity = clamp_s_f32(p.clarity, 0.0, 1.0)
+    s.glass_enabled = p.glass_enabled && p.variant != SURFACE_IDENTITY
+
+    s.use_custom_tint = p.use_custom_tint
+    s.tint_r = clamp_s_f32(p.tint_r, 0.0, 1.0)
+    s.tint_g = clamp_s_f32(p.tint_g, 0.0, 1.0)
+    s.tint_b = clamp_s_f32(p.tint_b, 0.0, 1.0)
+
+    s.title = p.title.clone()
+    s.subtitle = p.subtitle.clone()
+    s.font_family = p.font_family
+
+    s.interactive = p.interactive
+    s.disabled = p.disabled
+    s.loading = p.loading
+    s.hovered = p.hovered
+    s.pressed = p.pressed
+    s.focused = p.focused
+
+    s.group_id = p.group_id
+    s.union_id = p.union_id
+    s.smooth_min_k = clamp_s_f32(p.smooth_min_k, 0.0, 48.0)
+
+    s.appearance = vitro_spike.material.GlassAppearanceEnv {
+        backdrop_luma: clamp_s_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+        tinted_mode: p.tinted_mode,
+    }
+
+    mcfg.hover_lift_px = clamp_s_f32(p.hover_lift_px, 0.0, 6.0)
+    mcfg.press_squish_amount = clamp_s_f32(p.press_squish_amount, 0.0, 0.12)
+
+    vitro_spike.spring.retune_accessible(mut s.hover_spring, p.hover_spring_duration, p.hover_spring_bounce, p.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.press_spring, p.press_spring_duration, p.press_spring_bounce, p.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.focus_spring, p.focus_spring_duration, p.focus_spring_bounce, p.reduce_motion)
+}
+
+pub fn surface_update_with_editor_props(
+    mut s: GlassSurfaceState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    p: vitro_spike.meta.GlassSurfaceEditorProps,
+) -> bool {
+    let env = vitro_spike.material.GlassAppearanceEnv {
+        backdrop_luma: clamp_s_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+        tinted_mode: p.tinted_mode,
+    }
+    s.appearance = env
+    vitro_spike.spring.retune_accessible(mut s.hover_spring, p.hover_spring_duration, p.hover_spring_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.press_spring, p.press_spring_duration, p.press_spring_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.focus_spring, p.focus_spring_duration, p.focus_spring_bounce, env.reduce_motion)
+
+    let activated = false
+    let can_interact = s.interactive && !s.disabled && !s.loading
+
+    if !can_interact {
+        s.hovered = false
+        s.pressed = false
+        s.pointer_down = false
+        if s.disabled || !s.interactive {
+            s.focused = false
+        }
+    } else {
+        let (ew, eh) = effective_surface_size(s.width, s.height)
+        let cx = s.x + ew * 0.5
+        let cy = s.y + eh * 0.5
+        let min_hit = clamp_s_f32(p.min_hit_target_px, 24.0, 88.0)
+        let hw = max_s_f32(ew, min_hit) * 0.5
+        let hh = max_s_f32(eh, min_hit) * 0.5
+        let inside = !ui_consumed && inp.mouse_x >= cx - hw && inp.mouse_x <= cx + hw && inp.mouse_y >= cy - hh && inp.mouse_y <= cy + hh
+        s.hovered = inside || p.hovered
+        if inside || s.pointer_down {
+            s.pointer_local_x = clamp_s_f32((inp.mouse_x - s.x) / ew, 0.0, 1.0)
+            s.pointer_local_y = clamp_s_f32((inp.mouse_y - s.y) / eh, 0.0, 1.0)
+        }
+        if inp.key_escape != 0 && s.pointer_down {
+            s.pointer_down = false
+            s.pressed = false
+        } else {
+            if inside && inp.mouse_just_pressed != 0 {
+                s.pointer_down = true
+                s.pressed = true
+            }
+            if s.pointer_down && inp.mouse_down != 0 {
+                s.pressed = inside
+            }
+            if s.pointer_down && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+                s.pointer_down = false
+                s.pressed = false
+                if inside {
+                    s.click_count += 1
+                    activated = true
+                }
+            }
+        }
+        if s.focused && (inp.key_activate != 0 || inp.key_enter != 0) {
+            s.click_count += 1
+            activated = true
+            s.pointer_local_x = 0.5
+            s.pointer_local_y = 0.5
+            let impulse: f32 = if env.reduce_motion { 4.0 } else { 16.0 }
+            vitro_spike.spring.retarget_with_velocity(mut s.press_spring, 0.0, impulse)
+        }
+    }
+
+    let kb_held = can_interact && s.focused && inp.key_activate_held != 0
+    let target_hover: f32 = if (s.hovered || p.hovered) && can_interact { 1.0 } else { 0.0 }
+    let target_press: f32 = if (s.pressed || p.pressed || kb_held) && can_interact { 1.0 } else { 0.0 }
+    let target_focus: f32 = if (s.focused || p.focused) && s.interactive && !s.disabled { 1.0 } else { 0.0 }
+
+    vitro_spike.spring.retarget(mut s.hover_spring, target_hover)
+    vitro_spike.spring.retarget(mut s.press_spring, target_press)
+    vitro_spike.spring.retarget(mut s.focus_spring, target_focus)
+
+    vitro_spike.spring.step(mut s.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut s.press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut s.focus_spring, inp.dt_sec)
+
+    s.prev_loading_phase = s.loading_phase
+    if s.loading {
+        s.loading_phase = s.loading_phase + inp.dt_sec * 5.2
+        if s.loading_phase > 62.83185 {
+            s.loading_phase = s.loading_phase - 62.83185
+        }
+    } else {
+        s.loading_phase = 0.0
+    }
+    activated
+}
+
+pub fn surface_draw_with_editor_props(
+    s: GlassSurfaceState,
+    p: vitro_spike.meta.GlassSurfaceEditorProps,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let env = vitro_spike.material.GlassAppearanceEnv {
+        backdrop_luma: clamp_s_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+        tinted_mode: p.tinted_mode,
+    }
+    let (ew, eh) = effective_surface_size(s.width, s.height)
+    let base_hw = ew * 0.5
+    let base_hh = eh * 0.5
+    let base_r = surface_resolve_radius(s)
+
+    vitro_spike.meta.register_node(mut reg, s.id, "GlassSurface", s.x, s.y, ew, eh)
+
+    let hover_v = if s.interactive { s.hover_spring.value * (p.hover_lift_px / 2.5) } else { 0.0 }
+    let press_v = if s.interactive { s.press_spring.value * (p.press_squish_amount / 0.05) } else { 0.0 }
+    let focus_v = if s.interactive { s.focus_spring.value } else { 0.0 }
+
+    let motion_mult: f32 = if env.reduce_motion { 0.0 } else { 1.0 }
+    let lift_y = (0.0 - hover_v * 1.2 + press_v * 0.8) * motion_mult
+    let scale_x: f32 = 1.0 + press_v * 0.012 * motion_mult
+    let scale_y: f32 = 1.0 - press_v * 0.022 * motion_mult
+    let anim_w = ew * scale_x
+    let anim_h = eh * scale_y
+    let anim_hw = anim_w * 0.5
+    let anim_hh = anim_h * 0.5
+    let draw_cx = s.x + base_hw
+    let draw_cy = s.y + base_hh + lift_y
+    let draw_x = draw_cx - anim_hw
+    let draw_y = draw_cy - anim_hh
+    let eff_r = effective_surface_radius(anim_w, anim_h, base_r)
+
+    let is_sel: i32 = if reg.selected_id == s.id { 1 } else { 0 }
+    let dis_i: i32 = if s.disabled { 1 } else { 0 }
+    let load_p: f32 = if s.loading { s.loading_phase + 0.05 } else { 0.0 }
+    let is_identity = !p.glass_enabled || !s.glass_enabled || s.cfg.variant == SURFACE_IDENTITY
+    let is_prominent = s.cfg.variant == SURFACE_PROMINENT
+    let is_clear = s.cfg.variant == SURFACE_CLEAR
+
+    if !is_identity {
+        let preset = match s.cfg.variant {
+            1 => vitro_spike.material.MATERIAL_CLEAR,
+            2 => vitro_spike.material.MATERIAL_PROMINENT,
+            3 => vitro_spike.material.MATERIAL_CHROME,
+            _ => vitro_spike.material.MATERIAL_REGULAR,
+        }
+        let mat = vitro_spike.material.resolve_adaptive_material(
+            preset,
+            s.cfg,
+            1.20,
+            press_v,
+            hover_v,
+            focus_v,
+            env,
+        )
+        mat.bevel_width_px = effective_surface_bevel(anim_w, anim_h, mat.bevel_width_px)
+
+        if s.use_custom_tint {
+            mat = vitro_spike.material.with_tint(mat, s.tint_r, s.tint_g, s.tint_b)
+        }
+        if s.disabled {
+            mat.tint_alpha = mat.tint_alpha * 0.45
+            mat.rim_intensity = mat.rim_intensity * 0.55
+            mat.refraction_strength = mat.refraction_strength * 0.65
+        }
+
+        vitro_spike.material.push_glass_shadow_tuned(
+            draw_x,
+            draw_y,
+            anim_w,
+            anim_h,
+            eff_r,
+            hover_v * motion_mult,
+            press_v * motion_mult,
+            s.disabled,
+            is_clear,
+            env,
+            p.shadow_enabled,
+            p.shadow_ambient_opacity,
+            p.shadow_ambient_spread_px,
+            p.shadow_ambient_offset_y_px,
+            p.shadow_contact_opacity,
+            p.shadow_contact_offset_y_px,
+        )
+
+        let eff_group: i32 = if s.group_id > 0 && s.smooth_min_k > 0.5 { s.group_id } else { 0 }
+        let pill = vitro_spike.material.build_pill(
+            mat,
+            draw_cx,
+            draw_cy,
+            anim_hw,
+            anim_hh,
+            eff_r,
+            press_v * motion_mult,
+            hover_v * motion_mult,
+            focus_v,
+            s.smooth_min_k,
+            is_sel,
+            dis_i,
+        )
+        pill.loading_phase = load_p
+        pill.group_id = eff_group
+        vitro_spike.host.VitroHost.push_pill(pill)
+
+        let dis_veil_scale: f32 = if s.disabled { 0.55 } else { 1.0 }
+        let press_veil_boost: f32 = 1.0 + press_v * 0.14
+        if !is_prominent {
+            let border_w: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+            vitro_spike.material.push_material_veil(
+                mat,
+                draw_x,
+                draw_y,
+                anim_w,
+                anim_h,
+                eff_r,
+                dis_veil_scale * press_veil_boost,
+                border_w,
+            )
+        } else {
+            vitro_spike.material.push_prominent_interaction_overlay(
+                draw_x,
+                draw_y,
+                anim_w,
+                anim_h,
+                eff_r,
+                hover_v,
+                press_v,
+                s.disabled,
+            )
+        }
+
+        vitro_spike.material.push_specular_rim_tuned(
+            draw_x,
+            draw_y,
+            anim_w,
+            anim_h,
+            eff_r,
+            mat.rim_intensity,
+            hover_v,
+            press_v,
+            s.disabled,
+            env,
+            p.rim_top_lobe_alpha,
+            p.rim_bottom_lobe_ratio,
+        )
+
+        if s.interactive && !s.disabled {
+            vitro_spike.material.push_pointer_shimmer_tuned(
+                draw_x,
+                draw_y,
+                anim_w,
+                anim_h,
+                s.pointer_local_x,
+                s.pointer_local_y,
+                hover_v,
+                press_v,
+                env,
+                p.pointer_shimmer_enabled,
+                p.pointer_shimmer_strength,
+            )
+        }
+    }
+
+    vitro_spike.material.push_focus_ring(
+        draw_x,
+        draw_y,
+        anim_w,
+        anim_h,
+        eff_r,
+        focus_v,
+        is_prominent,
+        env,
+    )
+
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prominent, env)
+    let alpha: f32 = if s.disabled { 0.44 } else { 0.96 }
+    let light_ink = fg_r > 0.5
+    let clear_shadow = p.clear_text_shadow && !is_identity && is_clear && light_ink && !s.disabled
+
+    if s.loading {
+        let spin_r = clamp_s_f32(min_s_f32(anim_w, anim_h) * 0.16, 6.0, 11.0)
+        draw_surface_spinner(draw_cx, draw_cy, spin_r, s.loading_phase, fg_r, fg_g, fg_b, alpha)
+        return
+    }
+
+    let has_title = s.title.len() > 0
+    let has_sub = s.subtitle.len() > 0
+    if !has_title && !has_sub {
+        return
+    }
+
+    let (ix, iy, iw, ih) = surface_content_rect(s)
+    vitro_spike.host.VitroHost.set_ui_clip(ix, iy + lift_y, iw, ih)
+
+    let title_scale = clamp_s_f32(p.title_scale, 0.70, 2.50)
+    let sub_scale = clamp_s_f32(p.subtitle_scale, 0.60, 2.00)
+    let title_cap = vitro_spike.font_metrics.text_cap_height_for(s.font_family, title_scale)
+    let sub_cap = vitro_spike.font_metrics.text_cap_height_for(s.font_family, sub_scale)
+    let title_opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(s.font_family, title_scale)
+    let sub_opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(s.font_family, sub_scale)
+    let line_gap = clamp_s_f32(p.line_gap_px, 0.0, 24.0)
+
+    let sub_r: f32 = if light_ink { 0.88 } else { 0.20 }
+    let sub_g: f32 = if light_ink { 0.92 } else { 0.23 }
+    let sub_b: f32 = if light_ink { 0.98 } else { 0.28 }
+
+    if has_title && has_sub {
+        let disp_title = vitro_spike.font_metrics.truncate_text_for(s.font_family, title_scale, s.title, iw)
+        let disp_sub = vitro_spike.font_metrics.truncate_text_for(s.font_family, sub_scale, s.subtitle, iw)
+        let total_h = title_cap + line_gap + sub_cap
+        let top_y = draw_cy - total_h * 0.5
+        let tw = vitro_spike.font_metrics.measure_text_width_for(s.font_family, title_scale, disp_title)
+        let sw = vitro_spike.font_metrics.measure_text_width_for(s.font_family, sub_scale, disp_sub)
+        let tx = max_s_f32(ix, draw_cx - tw * 0.5)
+        let sx = max_s_f32(ix, draw_cx - sw * 0.5)
+        if clear_shadow {
+            vitro_spike.host.draw_text(tx, top_y + title_opt_y + 1.0, title_scale, disp_title, 0.0, 0.0, 0.0, alpha * 0.28)
+            vitro_spike.host.draw_text(sx, top_y + title_cap + line_gap + sub_opt_y + 1.0, sub_scale, disp_sub, 0.0, 0.0, 0.0, alpha * 0.22)
+        }
+        vitro_spike.host.draw_text(tx, top_y + title_opt_y, title_scale, disp_title, fg_r, fg_g, fg_b, alpha)
+        vitro_spike.host.draw_text(sx, top_y + title_cap + line_gap + sub_opt_y, sub_scale, disp_sub, sub_r, sub_g, sub_b, alpha * 0.78)
+    } else if has_title {
+        let disp_title = vitro_spike.font_metrics.truncate_text_for(s.font_family, title_scale, s.title, iw)
+        let tw = vitro_spike.font_metrics.measure_text_width_for(s.font_family, title_scale, disp_title)
+        let tx = max_s_f32(ix, draw_cx - tw * 0.5)
+        let ty = draw_cy - title_cap * 0.5 + title_opt_y
+        if clear_shadow {
+            vitro_spike.host.draw_text(tx, ty + 1.0, title_scale, disp_title, 0.0, 0.0, 0.0, alpha * 0.28)
+        }
+        vitro_spike.host.draw_text(tx, ty, title_scale, disp_title, fg_r, fg_g, fg_b, alpha)
+    } else {
+        let disp_sub = vitro_spike.font_metrics.truncate_text_for(s.font_family, sub_scale, s.subtitle, iw)
+        let sw = vitro_spike.font_metrics.measure_text_width_for(s.font_family, sub_scale, disp_sub)
+        let sx = max_s_f32(ix, draw_cx - sw * 0.5)
+        let sy = draw_cy - sub_cap * 0.5 + sub_opt_y
+        if clear_shadow {
+            vitro_spike.host.draw_text(sx, sy + 1.0, sub_scale, disp_sub, 0.0, 0.0, 0.0, alpha * 0.22)
+        }
+        vitro_spike.host.draw_text(sx, sy, sub_scale, disp_sub, sub_r, sub_g, sub_b, alpha * 0.78)
+    }
+
+    vitro_spike.host.VitroHost.clear_ui_clip()
+}

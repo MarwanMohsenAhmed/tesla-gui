@@ -1,6 +1,42 @@
 namespace vitro_spike.meta
 
-// Report 04 Phase 0 + Report 05b + v0.6.0: Serializable Configs, ComponentMeta & Layout Hit-Testing
+// Report 04 Phase 0 + Report 05b + v0.6.0 + Ship Round 1 Stage 3 (Full Unity-Style Editor Properties):
+// Serializable Configs, Extended ComponentMeta (grouped, typed, ranged, ordered, unit-labeled),
+// GlassSurfaceEditorProps (62 props, 10 groups), GlassButtonEditorProps (64 props, 11 groups),
+// & Layout Hit-Testing.
+
+// --- Property Type Identifiers (Unity-Style Inspector Control Types) ---
+pub const PROP_FLOAT: i32 = 0
+pub const PROP_INT: i32 = 1
+pub const PROP_BOOL: i32 = 2
+pub const PROP_ENUM: i32 = 3
+pub const PROP_COLOR_RGB: i32 = 4
+pub const PROP_STRING: i32 = 5
+
+pub fn prop_type_name(prop_type: i32) -> str {
+    match prop_type {
+        0 => "Float",
+        1 => "Int",
+        2 => "Bool",
+        3 => "Enum",
+        4 => "ColorRGB",
+        5 => "String",
+        _ => "Float",
+    }
+}
+
+fn clamp_meta_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn round_clamped_i32(v: f32, lo: i32, hi: i32) -> i32 {
+    let clamped = clamp_meta_f32(v, lo.to_f32(), hi.to_f32())
+    if clamped >= 0.0 {
+        (clamped + 0.5).to_i64().to_i32()
+    } else {
+        (clamped - 0.5).to_i64().to_i32()
+    }
+}
 
 @derive(std.Json, Copy, Eq)
 pub struct GlassSurfaceConfig {
@@ -90,83 +126,1304 @@ pub fn default_slider_config() -> GlassSliderConfig {
     }
 }
 
+// --- Extended Inspector-Ready ComponentMeta (Stage 3) ---
+
+@derive(std.Json)
+pub struct PropGroupMeta {
+    pub name: str,
+    pub order: i32,
+    pub default_expanded: bool,
+}
+
+@derive(std.Json)
 pub struct PropMeta {
     pub key: str,
     pub label: str,
+    pub prop_type: i32,
+    pub group: str,
+    pub group_order: i32,
+    pub order: i32,
     pub min_val: f32,
     pub max_val: f32,
     pub default_val: f32,
+    pub step: f32,
     pub unit: str,
+    pub default_str: str,
+    pub enum_options: str,
+    pub tooltip: str,
+    pub read_only: bool,
 }
 
+@derive(std.Json)
 pub struct ComponentMeta {
     pub id: str,
     pub display_name: str,
     pub tier: str,
     pub glass_role: str,
     pub slot_rule: str,
+    pub groups: Vec<PropGroupMeta>,
     pub props: Vec<PropMeta>,
 }
 
+pub fn group_meta(name: str, order: i32, default_expanded: bool) -> PropGroupMeta {
+    PropGroupMeta {
+        name: name.clone(),
+        order: order,
+        default_expanded: default_expanded,
+    }
+}
+
+pub fn make_prop(
+    key: str,
+    label: str,
+    prop_type: i32,
+    group: str,
+    group_order: i32,
+    order: i32,
+    min_val: f32,
+    max_val: f32,
+    default_val: f32,
+    step: f32,
+    unit: str,
+    default_str: str,
+    enum_options: str,
+    tooltip: str,
+    read_only: bool,
+) -> PropMeta {
+    PropMeta {
+        key: key.clone(),
+        label: label.clone(),
+        prop_type: prop_type,
+        group: group.clone(),
+        group_order: group_order,
+        order: order,
+        min_val: min_val,
+        max_val: max_val,
+        default_val: default_val,
+        step: step,
+        unit: unit.clone(),
+        default_str: default_str.clone(),
+        enum_options: enum_options.clone(),
+        tooltip: tooltip.clone(),
+        read_only: read_only,
+    }
+}
+
+fn legacy_prop(key: str, label: str, prop_type: i32, order: i32, min_val: f32, max_val: f32, default_val: f32, step: f32, unit: str) -> PropMeta {
+    make_prop(key, label, prop_type, "General", 0, order, min_val, max_val, default_val, step, unit, "", "", "", false)
+}
+
+pub fn dump_component_meta_json(meta: ComponentMeta) -> str {
+    std.json.encode(meta)
+}
+
+pub fn find_prop_index(meta: ComponentMeta, key: str) -> i32 {
+    for i in 0..meta.props.len() {
+        if meta.props[i].key == key {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+pub fn clamp_prop_value(pm: PropMeta, val: f32) -> f32 {
+    clamp_meta_f32(val, pm.min_val, pm.max_val)
+}
+
+pub fn dump_surface_meta_json() -> str {
+    dump_component_meta_json(glass_surface_meta())
+}
+
+pub fn dump_button_meta_json() -> str {
+    dump_component_meta_json(glass_button_meta())
+}
+
+
+// --- Component #1: GlassSurface Full Unity-Style Editor Metadata (62 props, 10 groups) ---
+
 pub fn glass_surface_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("Size & Geometry", 0, true))
+    groups.push(group_meta("Material", 1, true))
+    groups.push(group_meta("Tint", 2, false))
+    groups.push(group_meta("Typography", 3, false))
+    groups.push(group_meta("States", 4, false))
+    groups.push(group_meta("Springs", 5, false))
+    groups.push(group_meta("Shadow", 6, false))
+    groups.push(group_meta("Rim & Specular", 7, false))
+    groups.push(group_meta("Accessibility", 8, false))
+    groups.push(group_meta("Layout & Container", 9, false))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "refraction_strength", label: "Refraction",   min_val: 0.0, max_val: 60.0, default_val: 26.0, unit: "px" })
-    props.push(PropMeta { key: "bevel_width_px",      label: "Bevel Width",  min_val: 4.0, max_val: 64.0, default_val: 18.0, unit: "px" })
-    props.push(PropMeta { key: "blur_mix",            label: "Blur Mix",     min_val: 0.0, max_val: 1.0,  default_val: 0.62, unit: "" })
-    props.push(PropMeta { key: "rim_intensity",       label: "Rim Specular", min_val: 0.0, max_val: 2.0,  default_val: 1.15, unit: "" })
-    props.push(PropMeta { key: "dispersion",          label: "Dispersion",   min_val: 0.0, max_val: 12.0, default_val: 3.5,  unit: "px" })
-    props.push(PropMeta { key: "tint_alpha",          label: "Tint Alpha",   min_val: 0.0, max_val: 0.6,  default_val: 0.22, unit: "" })
-    props.push(PropMeta { key: "clarity",             label: "Clarity",      min_val: 0.0, max_val: 1.0,  default_val: 0.35, unit: "" })
+    props.push(make_prop("width", "Width", PROP_FLOAT, "Size & Geometry", 0, 0, 44.0, 1920.0, 280.0, 1.0, "px", "", "", "Surface width in pixels (clamped to MIN_SURFACE_DIM_PX = 44px)", false))
+    props.push(make_prop("height", "Height", PROP_FLOAT, "Size & Geometry", 0, 1, 44.0, 1080.0, 160.0, 1.0, "px", "", "", "Surface height in pixels (clamped to MIN_SURFACE_DIM_PX = 44px)", false))
+    props.push(make_prop("shape_kind", "Shape", PROP_ENUM, "Size & Geometry", 0, 2, 0.0, 2.0, 0.0, 1.0, "", "RoundedRect", "RoundedRect|Capsule|Circle", "SwiftUI glass shape preset (0=RoundedRect, 1=Capsule, 2=Circle)", false))
+    props.push(make_prop("corner_radius", "Corner Radius", PROP_FLOAT, "Size & Geometry", 0, 3, 0.0, 128.0, 24.0, 1.0, "px", "", "", "Outer corner radius in px (clamped to min(w,h)/2 for RoundedRect)", false))
+    props.push(make_prop("concentric_inner_radius", "Concentric Child Radius", PROP_BOOL, "Size & Geometry", 0, 4, 0.0, 1.0, 1.0, 1.0, "bool", "", "", "Compute concentric inner radius (outer_radius - padding, floor 4px)", false))
+    props.push(make_prop("min_hit_target_px", "Min Hit Target", PROP_FLOAT, "Size & Geometry", 0, 5, 24.0, 88.0, 44.0, 1.0, "px", "", "", "Minimum Apple HIG interactive hit target dimension", false))
+    props.push(make_prop("variant", "Variant", PROP_ENUM, "Material", 1, 0, 0.0, 4.0, 0.0, 1.0, "", "Regular", "Regular|Clear|Prominent|Chrome|Identity", "Semantic Liquid Glass material preset (0..4)", false))
+    props.push(make_prop("glass_enabled", "Glass Enabled", PROP_BOOL, "Material", 1, 1, 0.0, 1.0, 1.0, 1.0, "bool", "", "", "SwiftUI isEnabled toggle; false bypasses glass pill, shadow, and rim", false))
+    props.push(make_prop("refraction_strength", "Refraction", PROP_FLOAT, "Material", 1, 2, 0.0, 60.0, 26.0, 0.5, "px", "", "", "Lens refraction displacement strength in pixels", false))
+    props.push(make_prop("bevel_width_px", "Bevel Width", PROP_FLOAT, "Material", 1, 3, 4.0, 64.0, 18.0, 0.5, "px", "", "", "Optical edge bevel width in pixels (clamped to 32% of min dim)", false))
+    props.push(make_prop("blur_mix", "Blur Mix", PROP_FLOAT, "Material", 1, 4, 0.0, 1.0, 0.62, 0.01, "", "", "", "Backdrop frost blur mix factor (0=sharp, 1=full blur)", false))
+    props.push(make_prop("dispersion", "Dispersion", PROP_FLOAT, "Material", 1, 5, 0.0, 12.0, 3.5, 0.1, "px", "", "", "Chromatic aberration dispersion spread along bevel", false))
+    props.push(make_prop("clarity", "Clarity", PROP_FLOAT, "Material", 1, 6, 0.0, 1.0, 0.35, 0.01, "", "", "", "Interior optical clarity bias before preset modulation", false))
+    props.push(make_prop("use_custom_tint", "Custom Tint", PROP_BOOL, "Tint", 2, 0, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Override material default tint with custom RGB color", false))
+    props.push(make_prop("tint_alpha", "Tint Alpha", PROP_FLOAT, "Tint", 2, 1, 0.0, 0.6, 0.22, 0.01, "", "", "", "Base tint opacity mixed into refractive glass pass", false))
+    props.push(make_prop("tint_r", "Tint Red", PROP_FLOAT, "Tint", 2, 2, 0.0, 1.0, 0.14, 0.01, "", "", "", "Custom tint red channel (0..1)", false))
+    props.push(make_prop("tint_g", "Tint Green", PROP_FLOAT, "Tint", 2, 3, 0.0, 1.0, 0.52, 0.01, "", "", "", "Custom tint green channel (0..1)", false))
+    props.push(make_prop("tint_b", "Tint Blue", PROP_FLOAT, "Tint", 2, 4, 0.0, 1.0, 1.0, 0.01, "", "", "", "Custom tint blue channel (0..1)", false))
+    props.push(make_prop("title", "Title", PROP_STRING, "Typography", 3, 0, 0.0, 128.0, 0.0, 0.0, "ch", "", "", "Primary headline text displayed inside the surface", false))
+    props.push(make_prop("subtitle", "Subtitle", PROP_STRING, "Typography", 3, 1, 0.0, 256.0, 0.0, 0.0, "ch", "", "", "Secondary subheadline text displayed below title", false))
+    props.push(make_prop("font_family", "Font Family", PROP_ENUM, "Typography", 3, 2, 0.0, 1.0, 0.0, 1.0, "", "Inter", "Inter|Noto Sans", "Embedded dual font atlas family (0=Inter, 1=Noto Sans)", false))
+    props.push(make_prop("title_scale", "Title Scale", PROP_FLOAT, "Typography", 3, 3, 0.7, 2.5, 1.35, 0.05, "x", "", "", "Title text scale multiplier (1.35x = Regular HIG headline)", false))
+    props.push(make_prop("subtitle_scale", "Subtitle Scale", PROP_FLOAT, "Typography", 3, 4, 0.6, 2.0, 1.04, 0.05, "x", "", "", "Subtitle text scale multiplier (1.04x = Regular HIG subheadline)", false))
+    props.push(make_prop("line_gap_px", "Line Gap", PROP_FLOAT, "Typography", 3, 5, 0.0, 24.0, 5.0, 0.5, "px", "", "", "Vertical spacing between title and subtitle baselines", false))
+    props.push(make_prop("clear_text_shadow", "Clear Text Shadow", PROP_BOOL, "Typography", 3, 6, 0.0, 1.0, 1.0, 1.0, "bool", "", "", "Subtle 1px legibility shadow for light ink over Clear glass", false))
+    props.push(make_prop("interactive", "Interactive", PROP_BOOL, "States", 4, 0, 0.0, 1.0, 1.0, 1.0, "bool", "", "", "Enable SwiftUI .interactive() hover, press, focus, and shimmer", false))
+    props.push(make_prop("disabled", "Disabled", PROP_BOOL, "States", 4, 1, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Disable input and calm material tint, rim, and ink opacity", false))
+    props.push(make_prop("loading", "Loading", PROP_BOOL, "States", 4, 2, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Replace content with discrete 8-dot activity spinner (~8.3Hz)", false))
+    props.push(make_prop("hovered", "Hovered (Preview)", PROP_BOOL, "States", 4, 3, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Inspector preview toggle for hovered state", false))
+    props.push(make_prop("pressed", "Pressed (Preview)", PROP_BOOL, "States", 4, 4, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Inspector preview toggle for pressed squish state", false))
+    props.push(make_prop("focused", "Focused (Preview)", PROP_BOOL, "States", 4, 5, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Inspector preview toggle for keyboard focus ring", false))
+    props.push(make_prop("hover_spring_duration", "Hover Duration", PROP_FLOAT, "Springs", 5, 0, 0.08, 0.6, 0.24, 0.01, "s", "", "", "SwiftUI Spring duration for hover lift transition", false))
+    props.push(make_prop("hover_spring_bounce", "Hover Bounce", PROP_FLOAT, "Springs", 5, 1, -0.5, 0.6, 0.15, 0.01, "", "", "", "SwiftUI Spring bounce for hover lift (0.15 = snappy)", false))
+    props.push(make_prop("press_spring_duration", "Press Duration", PROP_FLOAT, "Springs", 5, 2, 0.08, 0.5, 0.2, 0.01, "s", "", "", "SwiftUI Spring duration for interactive press squish", false))
+    props.push(make_prop("press_spring_bounce", "Press Bounce", PROP_FLOAT, "Springs", 5, 3, -0.5, 0.6, 0.28, 0.01, "", "", "", "SwiftUI Spring bounce for interactive press (0.28 = glass press)", false))
+    props.push(make_prop("focus_spring_duration", "Focus Duration", PROP_FLOAT, "Springs", 5, 4, 0.08, 0.5, 0.26, 0.01, "s", "", "", "SwiftUI Spring duration for outer focus ring fade", false))
+    props.push(make_prop("focus_spring_bounce", "Focus Bounce", PROP_FLOAT, "Springs", 5, 5, -0.5, 0.4, 0.0, 0.01, "", "", "", "SwiftUI Spring bounce for focus ring (0.0 = critically damped)", false))
+    props.push(make_prop("hover_lift_px", "Hover Lift", PROP_FLOAT, "Springs", 5, 6, 0.0, 6.0, 2.5, 0.1, "px", "", "", "Vertical hover lift scale reference (2.5px = Balanced preset)", false))
+    props.push(make_prop("press_squish_amount", "Press Squish", PROP_FLOAT, "Springs", 5, 7, 0.0, 0.12, 0.05, 0.005, "", "", "", "Press scale squish intensity reference (0.05 = Balanced preset)", false))
+    props.push(make_prop("shadow_enabled", "Shadow Enabled", PROP_BOOL, "Shadow", 6, 0, 0.0, 1.0, 1.0, 1.0, "bool", "", "", "Render two-layer contact + ambient elevation shadow", false))
+    props.push(make_prop("shadow_ambient_opacity", "Ambient Opacity", PROP_FLOAT, "Shadow", 6, 1, 0.0, 0.4, 0.11, 0.01, "", "", "", "Base alpha of soft ambient elevation shadow", false))
+    props.push(make_prop("shadow_ambient_spread_px", "Ambient Spread", PROP_FLOAT, "Shadow", 6, 2, 0.0, 12.0, 2.8, 0.1, "px", "", "", "Base radial spread of ambient elevation shadow", false))
+    props.push(make_prop("shadow_ambient_offset_y_px", "Ambient Y Offset", PROP_FLOAT, "Shadow", 6, 3, 0.0, 16.0, 3.6, 0.1, "px", "", "", "Base vertical drop offset of ambient elevation shadow", false))
+    props.push(make_prop("shadow_contact_opacity", "Contact Opacity", PROP_FLOAT, "Shadow", 6, 4, 0.0, 0.45, 0.16, 0.01, "", "", "", "Base alpha of tight perimeter contact shadow", false))
+    props.push(make_prop("shadow_contact_offset_y_px", "Contact Y Offset", PROP_FLOAT, "Shadow", 6, 5, 0.0, 6.0, 1.2, 0.1, "px", "", "", "Base vertical offset of tight contact shadow", false))
+    props.push(make_prop("rim_intensity", "Rim Specular", PROP_FLOAT, "Rim & Specular", 7, 0, 0.0, 2.0, 1.15, 0.05, "", "", "", "Overall rim specular intensity multiplier", false))
+    props.push(make_prop("rim_top_lobe_alpha", "Top Catch-Light", PROP_FLOAT, "Rim & Specular", 7, 1, 0.0, 0.72, 0.32, 0.01, "", "", "", "Base opacity of top directional specular catch-light lobe", false))
+    props.push(make_prop("rim_bottom_lobe_ratio", "Bottom Counter Ratio", PROP_FLOAT, "Rim & Specular", 7, 2, 0.0, 1.0, 0.38, 0.02, "x", "", "", "Bottom counter-reflection ratio relative to top catch-light", false))
+    props.push(make_prop("pointer_shimmer_enabled", "Pointer Shimmer", PROP_BOOL, "Rim & Specular", 7, 3, 0.0, 1.0, 1.0, 1.0, "bool", "", "", "Enable cursor/touch-point illumination shimmer on hover/press", false))
+    props.push(make_prop("pointer_shimmer_strength", "Shimmer Strength", PROP_FLOAT, "Rim & Specular", 7, 4, 0.0, 2.0, 1.0, 0.05, "x", "", "", "Multiplier on pointer-driven illumination shimmer opacity", false))
+    props.push(make_prop("backdrop_luma", "Backdrop Luminance", PROP_FLOAT, "Accessibility", 8, 0, 0.0, 1.0, 0.18, 0.01, "", "", "", "Estimated backdrop luminance (>0.56 flips to light-backdrop ink/veil)", false))
+    props.push(make_prop("reduce_transparency", "Reduce Transparency", PROP_BOOL, "Accessibility", 8, 1, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "System Accessibility: heavier frost veil and reduced refraction", false))
+    props.push(make_prop("increase_contrast", "Increase Contrast", PROP_BOOL, "Accessibility", 8, 2, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "System Accessibility: stark fill, crisp hairline, dual-stroke focus", false))
+    props.push(make_prop("reduce_motion", "Reduce Motion", PROP_BOOL, "Accessibility", 8, 3, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "System Accessibility: zero bounce critical damping and no lift/squish", false))
+    props.push(make_prop("tinted_mode", "Tinted Glass Mode", PROP_BOOL, "Accessibility", 8, 4, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "iOS 26.1+ / macOS Tahoe Tinted Liquid Glass look", false))
+    props.push(make_prop("x", "Position X", PROP_FLOAT, "Layout & Container", 9, 0, -4096.0, 4096.0, 0.0, 1.0, "px", "", "", "Top-left X coordinate in viewport space", false))
+    props.push(make_prop("y", "Position Y", PROP_FLOAT, "Layout & Container", 9, 1, -4096.0, 4096.0, 0.0, 1.0, "px", "", "", "Top-left Y coordinate in viewport space", false))
+    props.push(make_prop("padding_preset", "Padding Preset", PROP_ENUM, "Layout & Container", 9, 2, 0.0, 2.0, 1.0, 1.0, "", "Regular (16px)", "Compact (12px)|Regular (16px)|Spacious (20px)", "Inner content padding preset (0=12px, 1=16px, 2=20px)", false))
+    props.push(make_prop("group_id", "Container Group ID", PROP_INT, "Layout & Container", 9, 3, 0.0, 64.0, 0.0, 1.0, "", "", "", "GlassEffectContainer shared sampling group ID (0 = standalone)", false))
+    props.push(make_prop("union_id", "Glass Union ID", PROP_INT, "Layout & Container", 9, 4, 0.0, 64.0, 0.0, 1.0, "", "", "", "SwiftUI glassEffectUnion ID for permanent rest-state merging", false))
+    props.push(make_prop("smooth_min_k", "Smooth-Min Blend K", PROP_FLOAT, "Layout & Container", 9, 5, 0.0, 48.0, 0.0, 0.5, "px", "", "", "SDF smooth-min liquid neck blending radius in pixels", false))
+    props.push(make_prop("damage_pad_px", "Damage Rect Pad", PROP_FLOAT, "Layout & Container", 9, 6, 4.0, 32.0, 14.0, 1.0, "px", "", "", "Scissor damage rect padding around bounds for shadow & focus ring", false))
     ComponentMeta {
         id: "vitro.glass_surface",
         display_name: "GlassSurface",
         tier: "P0",
         glass_role: "GlassControl",
         slot_rule: "Single(Content)",
+        groups: move groups,
         props: move props,
     }
 }
 
+
+// --- Component #2: GlassButton Full Unity-Style Editor Metadata (64 props, 11 groups) ---
+
 pub fn glass_button_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("Size & Geometry", 0, true))
+    groups.push(group_meta("Material", 1, true))
+    groups.push(group_meta("Tint", 2, false))
+    groups.push(group_meta("Typography", 3, false))
+    groups.push(group_meta("Icon", 4, false))
+    groups.push(group_meta("States", 5, false))
+    groups.push(group_meta("Springs", 6, false))
+    groups.push(group_meta("Shadow", 7, false))
+    groups.push(group_meta("Rim & Specular", 8, false))
+    groups.push(group_meta("Accessibility", 9, false))
+    groups.push(group_meta("Layout & Container", 10, false))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "corner_radius",       label: "Corner Radius", min_val: 6.0, max_val: 32.0, default_val: 18.0, unit: "px" })
-    props.push(PropMeta { key: "refraction_strength", label: "Refraction",    min_val: 0.0, max_val: 60.0, default_val: 24.0, unit: "px" })
-    props.push(PropMeta { key: "rim_intensity",       label: "Rim Specular",  min_val: 0.0, max_val: 2.0,  default_val: 1.20, unit: "" })
+    props.push(make_prop("size", "Size Preset", PROP_ENUM, "Size & Geometry", 0, 0, 0.0, 2.0, 1.0, 1.0, "", "Medium (36px)", "Small (28px)|Medium (36px)|Large (44px)", "Tahoe HIG button size tier (0=28px, 1=36px, 2=44px)", false))
+    props.push(make_prop("width", "Width", PROP_FLOAT, "Size & Geometry", 0, 1, 28.0, 640.0, 140.0, 1.0, "px", "", "", "Button pill width in pixels (clamped to min width per content mode)", false))
+    props.push(make_prop("height", "Height", PROP_FLOAT, "Size & Geometry", 0, 2, 28.0, 88.0, 36.0, 1.0, "px", "", "", "Button pill height in pixels (default 36px for Medium)", false))
+    props.push(make_prop("corner_radius", "Corner Radius", PROP_FLOAT, "Size & Geometry", 0, 3, 0.0, 44.0, 18.0, 0.5, "px", "", "", "Pill corner radius in px (18px = full capsule for Medium 36px)", false))
+    props.push(make_prop("padding_x", "Horizontal Padding", PROP_FLOAT, "Size & Geometry", 0, 4, 4.0, 40.0, 16.0, 1.0, "px", "", "", "Horizontal inner padding (default 16px for Medium)", false))
+    props.push(make_prop("min_hit_target_px", "Min Hit Target", PROP_FLOAT, "Size & Geometry", 0, 5, 28.0, 88.0, 44.0, 1.0, "px", "", "", "Minimum Apple HIG interactive hit target dimension", false))
+    props.push(make_prop("variant", "Variant", PROP_ENUM, "Material", 1, 0, 0.0, 3.0, 0.0, 1.0, "", "Regular", "Regular|Clear|Prominent|Destructive", "Semantic button glass style (0=Regular, 1=Clear, 2=Prominent, 3=Destructive)", false))
+    props.push(make_prop("glass_enabled", "Glass Enabled", PROP_BOOL, "Material", 1, 1, 0.0, 1.0, 1.0, 1.0, "bool", "", "", "SwiftUI isEnabled toggle; false bypasses glass pill, shadow, and rim", false))
+    props.push(make_prop("refraction_strength", "Refraction", PROP_FLOAT, "Material", 1, 2, 0.0, 60.0, 24.0, 0.5, "px", "", "", "Per-button refraction strength (scaled relative to 24px baseline)", false))
+    props.push(make_prop("bevel_width_px", "Bevel Width", PROP_FLOAT, "Material", 1, 3, 4.0, 32.0, 18.0, 0.5, "px", "", "", "Optical edge bevel width (clamped to 36% of button height)", false))
+    props.push(make_prop("blur_mix", "Blur Mix", PROP_FLOAT, "Material", 1, 4, 0.0, 1.0, 0.62, 0.01, "", "", "", "Backdrop frost blur mix factor", false))
+    props.push(make_prop("dispersion", "Dispersion", PROP_FLOAT, "Material", 1, 5, 0.0, 12.0, 3.5, 0.1, "px", "", "", "Chromatic aberration dispersion spread along bevel", false))
+    props.push(make_prop("clarity", "Clarity", PROP_FLOAT, "Material", 1, 6, 0.0, 1.0, 0.35, 0.01, "", "", "", "Interior optical clarity bias before preset modulation", false))
+    props.push(make_prop("use_custom_tint", "Custom Tint", PROP_BOOL, "Tint", 2, 0, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Apply SwiftUI .tint(_:) custom RGB override (non-Destructive)", false))
+    props.push(make_prop("tint_alpha", "Tint Alpha", PROP_FLOAT, "Tint", 2, 1, 0.0, 0.6, 0.22, 0.01, "", "", "", "Base tint opacity mixed into refractive glass pass", false))
+    props.push(make_prop("tint_r", "Tint Red", PROP_FLOAT, "Tint", 2, 2, 0.0, 1.0, 0.14, 0.01, "", "", "", "Custom tint red channel (0..1)", false))
+    props.push(make_prop("tint_g", "Tint Green", PROP_FLOAT, "Tint", 2, 3, 0.0, 1.0, 0.52, 0.01, "", "", "", "Custom tint green channel (0..1)", false))
+    props.push(make_prop("tint_b", "Tint Blue", PROP_FLOAT, "Tint", 2, 4, 0.0, 1.0, 1.0, 0.01, "", "", "", "Custom tint blue channel (0..1)", false))
+    props.push(make_prop("label", "Label", PROP_STRING, "Typography", 3, 0, 0.0, 64.0, 0.0, 0.0, "ch", "Button", "", "Button text label (truncated with tail ellipsis if wider than clip)", false))
+    props.push(make_prop("font_family", "Font Family", PROP_ENUM, "Typography", 3, 1, 0.0, 1.0, 0.0, 1.0, "", "Inter", "Inter|Noto Sans", "Embedded dual font atlas family (0=Inter, 1=Noto Sans)", false))
+    props.push(make_prop("text_scale", "Text Scale", PROP_FLOAT, "Typography", 3, 2, 0.7, 2.2, 1.28, 0.04, "x", "", "", "Label text scale multiplier (1.28x = Medium Tahoe button)", false))
+    props.push(make_prop("clear_text_shadow", "Clear Text Shadow", PROP_BOOL, "Typography", 3, 3, 0.0, 1.0, 1.0, 1.0, "bool", "", "", "Subtle 1px legibility shadow for light ink over Clear glass", false))
+    props.push(make_prop("content_mode", "Content Mode", PROP_ENUM, "Icon", 4, 0, 0.0, 2.0, 0.0, 1.0, "", "Icon + Label", "Icon + Label|Label Only|Icon Only", "Button content layout (0=IconAndLabel, 1=LabelOnly, 2=IconOnly)", false))
+    props.push(make_prop("icon_kind", "Icon Glyph", PROP_ENUM, "Icon", 4, 1, 0.0, 7.0, 1.0, 1.0, "", "Play", "None|Play|Plus|Trash|Sparkles|Camera|Sliders|Lock", "Built-in SF-style vector icon glyph (0..7)", false))
+    props.push(make_prop("icon_size_px", "Icon Size", PROP_FLOAT, "Icon", 4, 2, 8.0, 28.0, 14.0, 1.0, "px", "", "", "Icon bounding box size in pixels (14px = Medium)", false))
+    props.push(make_prop("icon_gap_px", "Icon-Label Gap", PROP_FLOAT, "Icon", 4, 3, 0.0, 20.0, 6.0, 0.5, "px", "", "", "Spacing between icon and label in Icon + Label mode (6px = Medium)", false))
+    props.push(make_prop("disabled", "Disabled", PROP_BOOL, "States", 5, 0, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Disable interaction and desaturate tint, rim, and foreground", false))
+    props.push(make_prop("loading", "Loading", PROP_BOOL, "States", 5, 1, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Show 8-dot activity spinner (~8.3Hz discrete redraw gate)", false))
+    props.push(make_prop("hovered", "Hovered (Preview)", PROP_BOOL, "States", 5, 2, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Inspector preview toggle for hovered lift state", false))
+    props.push(make_prop("pressed", "Pressed (Preview)", PROP_BOOL, "States", 5, 3, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Inspector preview toggle for pressed squish state", false))
+    props.push(make_prop("focused", "Focused (Preview)", PROP_BOOL, "States", 5, 4, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Inspector preview toggle for keyboard focus ring", false))
+    props.push(make_prop("draggable", "Draggable", PROP_BOOL, "States", 5, 5, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Allow dragging button with spring inertia and GlassEffectContainer morph", false))
+    props.push(make_prop("hover_spring_duration", "Hover Duration", PROP_FLOAT, "Springs", 6, 0, 0.08, 0.6, 0.24, 0.01, "s", "", "", "SwiftUI Spring duration for hover lift transition", false))
+    props.push(make_prop("hover_spring_bounce", "Hover Bounce", PROP_FLOAT, "Springs", 6, 1, -0.5, 0.6, 0.15, 0.01, "", "", "", "SwiftUI Spring bounce for hover lift (0.15 = snappy)", false))
+    props.push(make_prop("press_spring_duration", "Press Duration", PROP_FLOAT, "Springs", 6, 2, 0.08, 0.5, 0.2, 0.01, "s", "", "", "SwiftUI Spring duration for interactive press squish", false))
+    props.push(make_prop("press_spring_bounce", "Press Bounce", PROP_FLOAT, "Springs", 6, 3, -0.5, 0.6, 0.28, 0.01, "", "", "", "SwiftUI Spring bounce for interactive press (0.28 = glass press)", false))
+    props.push(make_prop("focus_spring_duration", "Focus Duration", PROP_FLOAT, "Springs", 6, 4, 0.08, 0.5, 0.26, 0.01, "s", "", "", "SwiftUI Spring duration for outer focus ring fade", false))
+    props.push(make_prop("focus_spring_bounce", "Focus Bounce", PROP_FLOAT, "Springs", 6, 5, -0.5, 0.4, 0.0, 0.01, "", "", "", "SwiftUI Spring bounce for focus ring (0.0 = critically damped)", false))
+    props.push(make_prop("pos_spring_response", "Drag Follow Response", PROP_FLOAT, "Springs", 6, 6, 0.08, 0.6, 0.28, 0.01, "s", "", "", "2D position spring response time during drag/fling (0.28s)", false))
+    props.push(make_prop("merge_spring_duration", "Morph Merge Duration", PROP_FLOAT, "Springs", 6, 7, 0.1, 0.6, 0.3, 0.01, "s", "", "", "GlassEffectContainer liquid neck merge spring duration (0.30s)", false))
+    props.push(make_prop("hover_lift_px", "Hover Lift", PROP_FLOAT, "Springs", 6, 8, 0.0, 6.0, 2.5, 0.1, "px", "", "", "Vertical hover lift scale reference (2.5px = Balanced preset)", false))
+    props.push(make_prop("press_squish_amount", "Press Squish", PROP_FLOAT, "Springs", 6, 9, 0.0, 0.12, 0.05, 0.005, "", "", "", "Press scale squish intensity reference (0.05 = Balanced preset)", false))
+    props.push(make_prop("shadow_enabled", "Shadow Enabled", PROP_BOOL, "Shadow", 7, 0, 0.0, 1.0, 1.0, 1.0, "bool", "", "", "Render two-layer contact + ambient elevation shadow", false))
+    props.push(make_prop("shadow_ambient_opacity", "Ambient Opacity", PROP_FLOAT, "Shadow", 7, 1, 0.0, 0.4, 0.11, 0.01, "", "", "", "Base alpha of soft ambient elevation shadow", false))
+    props.push(make_prop("shadow_ambient_spread_px", "Ambient Spread", PROP_FLOAT, "Shadow", 7, 2, 0.0, 12.0, 2.8, 0.1, "px", "", "", "Base radial spread of ambient elevation shadow", false))
+    props.push(make_prop("shadow_ambient_offset_y_px", "Ambient Y Offset", PROP_FLOAT, "Shadow", 7, 3, 0.0, 16.0, 3.6, 0.1, "px", "", "", "Base vertical drop offset of ambient elevation shadow", false))
+    props.push(make_prop("shadow_contact_opacity", "Contact Opacity", PROP_FLOAT, "Shadow", 7, 4, 0.0, 0.45, 0.16, 0.01, "", "", "", "Base alpha of tight perimeter contact shadow", false))
+    props.push(make_prop("shadow_contact_offset_y_px", "Contact Y Offset", PROP_FLOAT, "Shadow", 7, 5, 0.0, 6.0, 1.2, 0.1, "px", "", "", "Base vertical offset of tight contact shadow", false))
+    props.push(make_prop("rim_intensity", "Rim Specular", PROP_FLOAT, "Rim & Specular", 8, 0, 0.0, 2.0, 1.2, 0.05, "", "", "", "Per-button rim specular multiplier (relative to 1.20 baseline)", false))
+    props.push(make_prop("rim_top_lobe_alpha", "Top Catch-Light", PROP_FLOAT, "Rim & Specular", 8, 1, 0.0, 0.72, 0.32, 0.01, "", "", "", "Base opacity of top directional specular catch-light lobe", false))
+    props.push(make_prop("rim_bottom_lobe_ratio", "Bottom Counter Ratio", PROP_FLOAT, "Rim & Specular", 8, 2, 0.0, 1.0, 0.38, 0.02, "x", "", "", "Bottom counter-reflection ratio relative to top catch-light", false))
+    props.push(make_prop("pointer_shimmer_enabled", "Pointer Shimmer", PROP_BOOL, "Rim & Specular", 8, 3, 0.0, 1.0, 1.0, 1.0, "bool", "", "", "Enable cursor/touch-point illumination shimmer on hover/press", false))
+    props.push(make_prop("pointer_shimmer_strength", "Shimmer Strength", PROP_FLOAT, "Rim & Specular", 8, 4, 0.0, 2.0, 1.0, 0.05, "x", "", "", "Multiplier on pointer-driven illumination shimmer opacity", false))
+    props.push(make_prop("backdrop_luma", "Backdrop Luminance", PROP_FLOAT, "Accessibility", 9, 0, 0.0, 1.0, 0.18, 0.01, "", "", "", "Estimated backdrop luminance (>0.56 flips to light-backdrop ink/veil)", false))
+    props.push(make_prop("reduce_transparency", "Reduce Transparency", PROP_BOOL, "Accessibility", 9, 1, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "System Accessibility: heavier frost veil and reduced refraction", false))
+    props.push(make_prop("increase_contrast", "Increase Contrast", PROP_BOOL, "Accessibility", 9, 2, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "System Accessibility: stark fill, crisp hairline, dual-stroke focus", false))
+    props.push(make_prop("reduce_motion", "Reduce Motion", PROP_BOOL, "Accessibility", 9, 3, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "System Accessibility: zero bounce critical damping and no lift/squish", false))
+    props.push(make_prop("tinted_mode", "Tinted Glass Mode", PROP_BOOL, "Accessibility", 9, 4, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "iOS 26.1+ / macOS Tahoe Tinted Liquid Glass look", false))
+    props.push(make_prop("cx", "Center X", PROP_FLOAT, "Layout & Container", 10, 0, -4096.0, 4096.0, 0.0, 1.0, "px", "", "", "Horizontal center X coordinate in viewport space", false))
+    props.push(make_prop("cy", "Center Y", PROP_FLOAT, "Layout & Container", 10, 1, -4096.0, 4096.0, 0.0, 1.0, "px", "", "", "Vertical center Y coordinate in viewport space", false))
+    props.push(make_prop("group_id", "Container Group ID", PROP_INT, "Layout & Container", 10, 2, 0.0, 64.0, 0.0, 1.0, "", "", "", "GlassEffectContainer shared sampling group ID (0 = standalone)", false))
+    props.push(make_prop("in_group", "In Glass Group", PROP_BOOL, "Layout & Container", 10, 3, 0.0, 1.0, 0.0, 1.0, "bool", "", "", "Active liquid-neck membership in parent GlassEffectContainer", false))
+    props.push(make_prop("smooth_min_k", "Smooth-Min Blend K", PROP_FLOAT, "Layout & Container", 10, 4, 0.0, 48.0, 0.0, 0.5, "px", "", "", "SDF smooth-min liquid neck blending radius in pixels", false))
+    props.push(make_prop("damage_pad_px", "Damage Rect Pad", PROP_FLOAT, "Layout & Container", 10, 5, 4.0, 32.0, 14.0, 1.0, "px", "", "", "Scissor damage rect padding around bounds for shadow & focus ring", false))
     ComponentMeta {
         id: "vitro.glass_button",
         display_name: "GlassButton",
         tier: "P1",
         glass_role: "GlassControl",
         slot_rule: "None",
+        groups: move groups,
         props: move props,
     }
 }
 
+
+// --- Full Typed Serializable Editor Property Structs & Accessors (Stage 3) ---
+
+@derive(std.Json)
+pub struct GlassSurfaceEditorProps {
+    pub width: f32,
+    pub height: f32,
+    pub shape_kind: i32,
+    pub corner_radius: f32,
+    pub concentric_inner_radius: bool,
+    pub min_hit_target_px: f32,
+    pub variant: i32,
+    pub glass_enabled: bool,
+    pub refraction_strength: f32,
+    pub bevel_width_px: f32,
+    pub blur_mix: f32,
+    pub dispersion: f32,
+    pub clarity: f32,
+    pub use_custom_tint: bool,
+    pub tint_alpha: f32,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub title: str,
+    pub subtitle: str,
+    pub font_family: i32,
+    pub title_scale: f32,
+    pub subtitle_scale: f32,
+    pub line_gap_px: f32,
+    pub clear_text_shadow: bool,
+    pub interactive: bool,
+    pub disabled: bool,
+    pub loading: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub focused: bool,
+    pub hover_spring_duration: f32,
+    pub hover_spring_bounce: f32,
+    pub press_spring_duration: f32,
+    pub press_spring_bounce: f32,
+    pub focus_spring_duration: f32,
+    pub focus_spring_bounce: f32,
+    pub hover_lift_px: f32,
+    pub press_squish_amount: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub rim_intensity: f32,
+    pub rim_top_lobe_alpha: f32,
+    pub rim_bottom_lobe_ratio: f32,
+    pub pointer_shimmer_enabled: bool,
+    pub pointer_shimmer_strength: f32,
+    pub backdrop_luma: f32,
+    pub reduce_transparency: bool,
+    pub increase_contrast: bool,
+    pub reduce_motion: bool,
+    pub tinted_mode: bool,
+    pub x: f32,
+    pub y: f32,
+    pub padding_preset: i32,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub smooth_min_k: f32,
+    pub damage_pad_px: f32,
+}
+
+pub fn default_surface_editor_props() -> GlassSurfaceEditorProps {
+    GlassSurfaceEditorProps {
+        width: 280.0,
+        height: 160.0,
+        shape_kind: 0,
+        corner_radius: 24.0,
+        concentric_inner_radius: true,
+        min_hit_target_px: 44.0,
+        variant: 0,
+        glass_enabled: true,
+        refraction_strength: 26.0,
+        bevel_width_px: 18.0,
+        blur_mix: 0.62,
+        dispersion: 3.5,
+        clarity: 0.35,
+        use_custom_tint: false,
+        tint_alpha: 0.22,
+        tint_r: 0.14,
+        tint_g: 0.52,
+        tint_b: 1.0,
+        title: "",
+        subtitle: "",
+        font_family: 0,
+        title_scale: 1.35,
+        subtitle_scale: 1.04,
+        line_gap_px: 5.0,
+        clear_text_shadow: true,
+        interactive: true,
+        disabled: false,
+        loading: false,
+        hovered: false,
+        pressed: false,
+        focused: false,
+        hover_spring_duration: 0.24,
+        hover_spring_bounce: 0.15,
+        press_spring_duration: 0.2,
+        press_spring_bounce: 0.28,
+        focus_spring_duration: 0.26,
+        focus_spring_bounce: 0.0,
+        hover_lift_px: 2.5,
+        press_squish_amount: 0.05,
+        shadow_enabled: true,
+        shadow_ambient_opacity: 0.11,
+        shadow_ambient_spread_px: 2.8,
+        shadow_ambient_offset_y_px: 3.6,
+        shadow_contact_opacity: 0.16,
+        shadow_contact_offset_y_px: 1.2,
+        rim_intensity: 1.15,
+        rim_top_lobe_alpha: 0.32,
+        rim_bottom_lobe_ratio: 0.38,
+        pointer_shimmer_enabled: true,
+        pointer_shimmer_strength: 1.0,
+        backdrop_luma: 0.18,
+        reduce_transparency: false,
+        increase_contrast: false,
+        reduce_motion: false,
+        tinted_mode: false,
+        x: 0.0,
+        y: 0.0,
+        padding_preset: 1,
+        group_id: 0,
+        union_id: 0,
+        smooth_min_k: 0.0,
+        damage_pad_px: 14.0,
+    }
+}
+
+pub fn get_surface_editor_prop_idx(p: GlassSurfaceEditorProps, idx: u64) -> f32 {
+    match idx {
+        0 => p.width,
+        1 => p.height,
+        2 => p.shape_kind.to_f32(),
+        3 => p.corner_radius,
+        4 => if p.concentric_inner_radius { 1.0 } else { 0.0 },
+        5 => p.min_hit_target_px,
+        6 => p.variant.to_f32(),
+        7 => if p.glass_enabled { 1.0 } else { 0.0 },
+        8 => p.refraction_strength,
+        9 => p.bevel_width_px,
+        10 => p.blur_mix,
+        11 => p.dispersion,
+        12 => p.clarity,
+        13 => if p.use_custom_tint { 1.0 } else { 0.0 },
+        14 => p.tint_alpha,
+        15 => p.tint_r,
+        16 => p.tint_g,
+        17 => p.tint_b,
+        18 => p.title.len().to_f32(),
+        19 => p.subtitle.len().to_f32(),
+        20 => p.font_family.to_f32(),
+        21 => p.title_scale,
+        22 => p.subtitle_scale,
+        23 => p.line_gap_px,
+        24 => if p.clear_text_shadow { 1.0 } else { 0.0 },
+        25 => if p.interactive { 1.0 } else { 0.0 },
+        26 => if p.disabled { 1.0 } else { 0.0 },
+        27 => if p.loading { 1.0 } else { 0.0 },
+        28 => if p.hovered { 1.0 } else { 0.0 },
+        29 => if p.pressed { 1.0 } else { 0.0 },
+        30 => if p.focused { 1.0 } else { 0.0 },
+        31 => p.hover_spring_duration,
+        32 => p.hover_spring_bounce,
+        33 => p.press_spring_duration,
+        34 => p.press_spring_bounce,
+        35 => p.focus_spring_duration,
+        36 => p.focus_spring_bounce,
+        37 => p.hover_lift_px,
+        38 => p.press_squish_amount,
+        39 => if p.shadow_enabled { 1.0 } else { 0.0 },
+        40 => p.shadow_ambient_opacity,
+        41 => p.shadow_ambient_spread_px,
+        42 => p.shadow_ambient_offset_y_px,
+        43 => p.shadow_contact_opacity,
+        44 => p.shadow_contact_offset_y_px,
+        45 => p.rim_intensity,
+        46 => p.rim_top_lobe_alpha,
+        47 => p.rim_bottom_lobe_ratio,
+        48 => if p.pointer_shimmer_enabled { 1.0 } else { 0.0 },
+        49 => p.pointer_shimmer_strength,
+        50 => p.backdrop_luma,
+        51 => if p.reduce_transparency { 1.0 } else { 0.0 },
+        52 => if p.increase_contrast { 1.0 } else { 0.0 },
+        53 => if p.reduce_motion { 1.0 } else { 0.0 },
+        54 => if p.tinted_mode { 1.0 } else { 0.0 },
+        55 => p.x,
+        56 => p.y,
+        57 => p.padding_preset.to_f32(),
+        58 => p.group_id.to_f32(),
+        59 => p.union_id.to_f32(),
+        60 => p.smooth_min_k,
+        61 => p.damage_pad_px,
+        _ => 0.0,
+    }
+}
+
+pub fn set_surface_editor_prop_idx(mut p: GlassSurfaceEditorProps, idx: u64, val: f32) {
+    match idx {
+        0 => p.width = clamp_meta_f32(val, 44.0, 1920.0),
+        1 => p.height = clamp_meta_f32(val, 44.0, 1080.0),
+        2 => p.shape_kind = round_clamped_i32(val, 0, 2),
+        3 => p.corner_radius = clamp_meta_f32(val, 0.0, 128.0),
+        4 => p.concentric_inner_radius = val >= 0.5,
+        5 => p.min_hit_target_px = clamp_meta_f32(val, 24.0, 88.0),
+        6 => p.variant = round_clamped_i32(val, 0, 4),
+        7 => p.glass_enabled = val >= 0.5,
+        8 => p.refraction_strength = clamp_meta_f32(val, 0.0, 60.0),
+        9 => p.bevel_width_px = clamp_meta_f32(val, 4.0, 64.0),
+        10 => p.blur_mix = clamp_meta_f32(val, 0.0, 1.0),
+        11 => p.dispersion = clamp_meta_f32(val, 0.0, 12.0),
+        12 => p.clarity = clamp_meta_f32(val, 0.0, 1.0),
+        13 => p.use_custom_tint = val >= 0.5,
+        14 => p.tint_alpha = clamp_meta_f32(val, 0.0, 0.6),
+        15 => p.tint_r = clamp_meta_f32(val, 0.0, 1.0),
+        16 => p.tint_g = clamp_meta_f32(val, 0.0, 1.0),
+        17 => p.tint_b = clamp_meta_f32(val, 0.0, 1.0),
+        18 => {},
+        19 => {},
+        20 => p.font_family = round_clamped_i32(val, 0, 1),
+        21 => p.title_scale = clamp_meta_f32(val, 0.7, 2.5),
+        22 => p.subtitle_scale = clamp_meta_f32(val, 0.6, 2.0),
+        23 => p.line_gap_px = clamp_meta_f32(val, 0.0, 24.0),
+        24 => p.clear_text_shadow = val >= 0.5,
+        25 => p.interactive = val >= 0.5,
+        26 => p.disabled = val >= 0.5,
+        27 => p.loading = val >= 0.5,
+        28 => p.hovered = val >= 0.5,
+        29 => p.pressed = val >= 0.5,
+        30 => p.focused = val >= 0.5,
+        31 => p.hover_spring_duration = clamp_meta_f32(val, 0.08, 0.6),
+        32 => p.hover_spring_bounce = clamp_meta_f32(val, -0.5, 0.6),
+        33 => p.press_spring_duration = clamp_meta_f32(val, 0.08, 0.5),
+        34 => p.press_spring_bounce = clamp_meta_f32(val, -0.5, 0.6),
+        35 => p.focus_spring_duration = clamp_meta_f32(val, 0.08, 0.5),
+        36 => p.focus_spring_bounce = clamp_meta_f32(val, -0.5, 0.4),
+        37 => p.hover_lift_px = clamp_meta_f32(val, 0.0, 6.0),
+        38 => p.press_squish_amount = clamp_meta_f32(val, 0.0, 0.12),
+        39 => p.shadow_enabled = val >= 0.5,
+        40 => p.shadow_ambient_opacity = clamp_meta_f32(val, 0.0, 0.4),
+        41 => p.shadow_ambient_spread_px = clamp_meta_f32(val, 0.0, 12.0),
+        42 => p.shadow_ambient_offset_y_px = clamp_meta_f32(val, 0.0, 16.0),
+        43 => p.shadow_contact_opacity = clamp_meta_f32(val, 0.0, 0.45),
+        44 => p.shadow_contact_offset_y_px = clamp_meta_f32(val, 0.0, 6.0),
+        45 => p.rim_intensity = clamp_meta_f32(val, 0.0, 2.0),
+        46 => p.rim_top_lobe_alpha = clamp_meta_f32(val, 0.0, 0.72),
+        47 => p.rim_bottom_lobe_ratio = clamp_meta_f32(val, 0.0, 1.0),
+        48 => p.pointer_shimmer_enabled = val >= 0.5,
+        49 => p.pointer_shimmer_strength = clamp_meta_f32(val, 0.0, 2.0),
+        50 => p.backdrop_luma = clamp_meta_f32(val, 0.0, 1.0),
+        51 => p.reduce_transparency = val >= 0.5,
+        52 => p.increase_contrast = val >= 0.5,
+        53 => p.reduce_motion = val >= 0.5,
+        54 => p.tinted_mode = val >= 0.5,
+        55 => p.x = clamp_meta_f32(val, -4096.0, 4096.0),
+        56 => p.y = clamp_meta_f32(val, -4096.0, 4096.0),
+        57 => p.padding_preset = round_clamped_i32(val, 0, 2),
+        58 => p.group_id = round_clamped_i32(val, 0, 64),
+        59 => p.union_id = round_clamped_i32(val, 0, 64),
+        60 => p.smooth_min_k = clamp_meta_f32(val, 0.0, 48.0),
+        61 => p.damage_pad_px = clamp_meta_f32(val, 4.0, 32.0),
+        _ => {},
+    }
+}
+
+pub fn get_surface_editor_prop(p: GlassSurfaceEditorProps, key: str) -> f32 {
+    if key == "width" { p.width }
+    else if key == "height" { p.height }
+    else if key == "shape_kind" { p.shape_kind.to_f32() }
+    else if key == "corner_radius" { p.corner_radius }
+    else if key == "concentric_inner_radius" { if p.concentric_inner_radius { 1.0 } else { 0.0 } }
+    else if key == "min_hit_target_px" { p.min_hit_target_px }
+    else if key == "variant" { p.variant.to_f32() }
+    else if key == "glass_enabled" { if p.glass_enabled { 1.0 } else { 0.0 } }
+    else if key == "refraction_strength" { p.refraction_strength }
+    else if key == "bevel_width_px" { p.bevel_width_px }
+    else if key == "blur_mix" { p.blur_mix }
+    else if key == "dispersion" { p.dispersion }
+    else if key == "clarity" { p.clarity }
+    else if key == "use_custom_tint" { if p.use_custom_tint { 1.0 } else { 0.0 } }
+    else if key == "tint_alpha" { p.tint_alpha }
+    else if key == "tint_r" { p.tint_r }
+    else if key == "tint_g" { p.tint_g }
+    else if key == "tint_b" { p.tint_b }
+    else if key == "title" { p.title.len().to_f32() }
+    else if key == "subtitle" { p.subtitle.len().to_f32() }
+    else if key == "font_family" { p.font_family.to_f32() }
+    else if key == "title_scale" { p.title_scale }
+    else if key == "subtitle_scale" { p.subtitle_scale }
+    else if key == "line_gap_px" { p.line_gap_px }
+    else if key == "clear_text_shadow" { if p.clear_text_shadow { 1.0 } else { 0.0 } }
+    else if key == "interactive" { if p.interactive { 1.0 } else { 0.0 } }
+    else if key == "disabled" { if p.disabled { 1.0 } else { 0.0 } }
+    else if key == "loading" { if p.loading { 1.0 } else { 0.0 } }
+    else if key == "hovered" { if p.hovered { 1.0 } else { 0.0 } }
+    else if key == "pressed" { if p.pressed { 1.0 } else { 0.0 } }
+    else if key == "focused" { if p.focused { 1.0 } else { 0.0 } }
+    else if key == "hover_spring_duration" { p.hover_spring_duration }
+    else if key == "hover_spring_bounce" { p.hover_spring_bounce }
+    else if key == "press_spring_duration" { p.press_spring_duration }
+    else if key == "press_spring_bounce" { p.press_spring_bounce }
+    else if key == "focus_spring_duration" { p.focus_spring_duration }
+    else if key == "focus_spring_bounce" { p.focus_spring_bounce }
+    else if key == "hover_lift_px" { p.hover_lift_px }
+    else if key == "press_squish_amount" { p.press_squish_amount }
+    else if key == "shadow_enabled" { if p.shadow_enabled { 1.0 } else { 0.0 } }
+    else if key == "shadow_ambient_opacity" { p.shadow_ambient_opacity }
+    else if key == "shadow_ambient_spread_px" { p.shadow_ambient_spread_px }
+    else if key == "shadow_ambient_offset_y_px" { p.shadow_ambient_offset_y_px }
+    else if key == "shadow_contact_opacity" { p.shadow_contact_opacity }
+    else if key == "shadow_contact_offset_y_px" { p.shadow_contact_offset_y_px }
+    else if key == "rim_intensity" { p.rim_intensity }
+    else if key == "rim_top_lobe_alpha" { p.rim_top_lobe_alpha }
+    else if key == "rim_bottom_lobe_ratio" { p.rim_bottom_lobe_ratio }
+    else if key == "pointer_shimmer_enabled" { if p.pointer_shimmer_enabled { 1.0 } else { 0.0 } }
+    else if key == "pointer_shimmer_strength" { p.pointer_shimmer_strength }
+    else if key == "backdrop_luma" { p.backdrop_luma }
+    else if key == "reduce_transparency" { if p.reduce_transparency { 1.0 } else { 0.0 } }
+    else if key == "increase_contrast" { if p.increase_contrast { 1.0 } else { 0.0 } }
+    else if key == "reduce_motion" { if p.reduce_motion { 1.0 } else { 0.0 } }
+    else if key == "tinted_mode" { if p.tinted_mode { 1.0 } else { 0.0 } }
+    else if key == "x" { p.x }
+    else if key == "y" { p.y }
+    else if key == "padding_preset" { p.padding_preset.to_f32() }
+    else if key == "group_id" { p.group_id.to_f32() }
+    else if key == "union_id" { p.union_id.to_f32() }
+    else if key == "smooth_min_k" { p.smooth_min_k }
+    else if key == "damage_pad_px" { p.damage_pad_px }
+    else { 0.0 }
+}
+
+pub fn set_surface_editor_prop(mut p: GlassSurfaceEditorProps, key: str, val: f32) -> bool {
+    if key == "width" { p.width = clamp_meta_f32(val, 44.0, 1920.0)
+        true }
+    else if key == "height" { p.height = clamp_meta_f32(val, 44.0, 1080.0)
+        true }
+    else if key == "shape_kind" { p.shape_kind = round_clamped_i32(val, 0, 2)
+        true }
+    else if key == "corner_radius" { p.corner_radius = clamp_meta_f32(val, 0.0, 128.0)
+        true }
+    else if key == "concentric_inner_radius" { p.concentric_inner_radius = val >= 0.5
+        true }
+    else if key == "min_hit_target_px" { p.min_hit_target_px = clamp_meta_f32(val, 24.0, 88.0)
+        true }
+    else if key == "variant" { p.variant = round_clamped_i32(val, 0, 4)
+        true }
+    else if key == "glass_enabled" { p.glass_enabled = val >= 0.5
+        true }
+    else if key == "refraction_strength" { p.refraction_strength = clamp_meta_f32(val, 0.0, 60.0)
+        true }
+    else if key == "bevel_width_px" { p.bevel_width_px = clamp_meta_f32(val, 4.0, 64.0)
+        true }
+    else if key == "blur_mix" { p.blur_mix = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "dispersion" { p.dispersion = clamp_meta_f32(val, 0.0, 12.0)
+        true }
+    else if key == "clarity" { p.clarity = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "use_custom_tint" { p.use_custom_tint = val >= 0.5
+        true }
+    else if key == "tint_alpha" { p.tint_alpha = clamp_meta_f32(val, 0.0, 0.6)
+        true }
+    else if key == "tint_r" { p.tint_r = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "tint_g" { p.tint_g = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "tint_b" { p.tint_b = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "title" { false }
+    else if key == "subtitle" { false }
+    else if key == "font_family" { p.font_family = round_clamped_i32(val, 0, 1)
+        true }
+    else if key == "title_scale" { p.title_scale = clamp_meta_f32(val, 0.7, 2.5)
+        true }
+    else if key == "subtitle_scale" { p.subtitle_scale = clamp_meta_f32(val, 0.6, 2.0)
+        true }
+    else if key == "line_gap_px" { p.line_gap_px = clamp_meta_f32(val, 0.0, 24.0)
+        true }
+    else if key == "clear_text_shadow" { p.clear_text_shadow = val >= 0.5
+        true }
+    else if key == "interactive" { p.interactive = val >= 0.5
+        true }
+    else if key == "disabled" { p.disabled = val >= 0.5
+        true }
+    else if key == "loading" { p.loading = val >= 0.5
+        true }
+    else if key == "hovered" { p.hovered = val >= 0.5
+        true }
+    else if key == "pressed" { p.pressed = val >= 0.5
+        true }
+    else if key == "focused" { p.focused = val >= 0.5
+        true }
+    else if key == "hover_spring_duration" { p.hover_spring_duration = clamp_meta_f32(val, 0.08, 0.6)
+        true }
+    else if key == "hover_spring_bounce" { p.hover_spring_bounce = clamp_meta_f32(val, -0.5, 0.6)
+        true }
+    else if key == "press_spring_duration" { p.press_spring_duration = clamp_meta_f32(val, 0.08, 0.5)
+        true }
+    else if key == "press_spring_bounce" { p.press_spring_bounce = clamp_meta_f32(val, -0.5, 0.6)
+        true }
+    else if key == "focus_spring_duration" { p.focus_spring_duration = clamp_meta_f32(val, 0.08, 0.5)
+        true }
+    else if key == "focus_spring_bounce" { p.focus_spring_bounce = clamp_meta_f32(val, -0.5, 0.4)
+        true }
+    else if key == "hover_lift_px" { p.hover_lift_px = clamp_meta_f32(val, 0.0, 6.0)
+        true }
+    else if key == "press_squish_amount" { p.press_squish_amount = clamp_meta_f32(val, 0.0, 0.12)
+        true }
+    else if key == "shadow_enabled" { p.shadow_enabled = val >= 0.5
+        true }
+    else if key == "shadow_ambient_opacity" { p.shadow_ambient_opacity = clamp_meta_f32(val, 0.0, 0.4)
+        true }
+    else if key == "shadow_ambient_spread_px" { p.shadow_ambient_spread_px = clamp_meta_f32(val, 0.0, 12.0)
+        true }
+    else if key == "shadow_ambient_offset_y_px" { p.shadow_ambient_offset_y_px = clamp_meta_f32(val, 0.0, 16.0)
+        true }
+    else if key == "shadow_contact_opacity" { p.shadow_contact_opacity = clamp_meta_f32(val, 0.0, 0.45)
+        true }
+    else if key == "shadow_contact_offset_y_px" { p.shadow_contact_offset_y_px = clamp_meta_f32(val, 0.0, 6.0)
+        true }
+    else if key == "rim_intensity" { p.rim_intensity = clamp_meta_f32(val, 0.0, 2.0)
+        true }
+    else if key == "rim_top_lobe_alpha" { p.rim_top_lobe_alpha = clamp_meta_f32(val, 0.0, 0.72)
+        true }
+    else if key == "rim_bottom_lobe_ratio" { p.rim_bottom_lobe_ratio = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "pointer_shimmer_enabled" { p.pointer_shimmer_enabled = val >= 0.5
+        true }
+    else if key == "pointer_shimmer_strength" { p.pointer_shimmer_strength = clamp_meta_f32(val, 0.0, 2.0)
+        true }
+    else if key == "backdrop_luma" { p.backdrop_luma = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "reduce_transparency" { p.reduce_transparency = val >= 0.5
+        true }
+    else if key == "increase_contrast" { p.increase_contrast = val >= 0.5
+        true }
+    else if key == "reduce_motion" { p.reduce_motion = val >= 0.5
+        true }
+    else if key == "tinted_mode" { p.tinted_mode = val >= 0.5
+        true }
+    else if key == "x" { p.x = clamp_meta_f32(val, -4096.0, 4096.0)
+        true }
+    else if key == "y" { p.y = clamp_meta_f32(val, -4096.0, 4096.0)
+        true }
+    else if key == "padding_preset" { p.padding_preset = round_clamped_i32(val, 0, 2)
+        true }
+    else if key == "group_id" { p.group_id = round_clamped_i32(val, 0, 64)
+        true }
+    else if key == "union_id" { p.union_id = round_clamped_i32(val, 0, 64)
+        true }
+    else if key == "smooth_min_k" { p.smooth_min_k = clamp_meta_f32(val, 0.0, 48.0)
+        true }
+    else if key == "damage_pad_px" { p.damage_pad_px = clamp_meta_f32(val, 4.0, 32.0)
+        true }
+    else { false }
+}
+
+pub fn get_surface_editor_str(p: GlassSurfaceEditorProps, key: str) -> str {
+    if key == "title" { p.title.clone() }
+    else if key == "subtitle" { p.subtitle.clone() }
+    else { "" }
+}
+
+pub fn set_surface_editor_str(mut p: GlassSurfaceEditorProps, key: str, val: str) -> bool {
+    if key == "title" { p.title = val.clone()
+        true }
+    else if key == "subtitle" { p.subtitle = val.clone()
+        true }
+    else { false }
+}
+
+pub fn dump_surface_editor_props_json(p: GlassSurfaceEditorProps) -> str {
+    std.json.encode(p)
+}
+
+@derive(std.Json)
+pub struct GlassButtonEditorProps {
+    pub size: i32,
+    pub width: f32,
+    pub height: f32,
+    pub corner_radius: f32,
+    pub padding_x: f32,
+    pub min_hit_target_px: f32,
+    pub variant: i32,
+    pub glass_enabled: bool,
+    pub refraction_strength: f32,
+    pub bevel_width_px: f32,
+    pub blur_mix: f32,
+    pub dispersion: f32,
+    pub clarity: f32,
+    pub use_custom_tint: bool,
+    pub tint_alpha: f32,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub label: str,
+    pub font_family: i32,
+    pub text_scale: f32,
+    pub clear_text_shadow: bool,
+    pub content_mode: i32,
+    pub icon_kind: i32,
+    pub icon_size_px: f32,
+    pub icon_gap_px: f32,
+    pub disabled: bool,
+    pub loading: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub focused: bool,
+    pub draggable: bool,
+    pub hover_spring_duration: f32,
+    pub hover_spring_bounce: f32,
+    pub press_spring_duration: f32,
+    pub press_spring_bounce: f32,
+    pub focus_spring_duration: f32,
+    pub focus_spring_bounce: f32,
+    pub pos_spring_response: f32,
+    pub merge_spring_duration: f32,
+    pub hover_lift_px: f32,
+    pub press_squish_amount: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub rim_intensity: f32,
+    pub rim_top_lobe_alpha: f32,
+    pub rim_bottom_lobe_ratio: f32,
+    pub pointer_shimmer_enabled: bool,
+    pub pointer_shimmer_strength: f32,
+    pub backdrop_luma: f32,
+    pub reduce_transparency: bool,
+    pub increase_contrast: bool,
+    pub reduce_motion: bool,
+    pub tinted_mode: bool,
+    pub cx: f32,
+    pub cy: f32,
+    pub group_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub damage_pad_px: f32,
+}
+
+pub fn default_button_editor_props() -> GlassButtonEditorProps {
+    GlassButtonEditorProps {
+        size: 1,
+        width: 140.0,
+        height: 36.0,
+        corner_radius: 18.0,
+        padding_x: 16.0,
+        min_hit_target_px: 44.0,
+        variant: 0,
+        glass_enabled: true,
+        refraction_strength: 24.0,
+        bevel_width_px: 18.0,
+        blur_mix: 0.62,
+        dispersion: 3.5,
+        clarity: 0.35,
+        use_custom_tint: false,
+        tint_alpha: 0.22,
+        tint_r: 0.14,
+        tint_g: 0.52,
+        tint_b: 1.0,
+        label: "Button",
+        font_family: 0,
+        text_scale: 1.28,
+        clear_text_shadow: true,
+        content_mode: 0,
+        icon_kind: 1,
+        icon_size_px: 14.0,
+        icon_gap_px: 6.0,
+        disabled: false,
+        loading: false,
+        hovered: false,
+        pressed: false,
+        focused: false,
+        draggable: false,
+        hover_spring_duration: 0.24,
+        hover_spring_bounce: 0.15,
+        press_spring_duration: 0.2,
+        press_spring_bounce: 0.28,
+        focus_spring_duration: 0.26,
+        focus_spring_bounce: 0.0,
+        pos_spring_response: 0.28,
+        merge_spring_duration: 0.3,
+        hover_lift_px: 2.5,
+        press_squish_amount: 0.05,
+        shadow_enabled: true,
+        shadow_ambient_opacity: 0.11,
+        shadow_ambient_spread_px: 2.8,
+        shadow_ambient_offset_y_px: 3.6,
+        shadow_contact_opacity: 0.16,
+        shadow_contact_offset_y_px: 1.2,
+        rim_intensity: 1.2,
+        rim_top_lobe_alpha: 0.32,
+        rim_bottom_lobe_ratio: 0.38,
+        pointer_shimmer_enabled: true,
+        pointer_shimmer_strength: 1.0,
+        backdrop_luma: 0.18,
+        reduce_transparency: false,
+        increase_contrast: false,
+        reduce_motion: false,
+        tinted_mode: false,
+        cx: 0.0,
+        cy: 0.0,
+        group_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        damage_pad_px: 14.0,
+    }
+}
+
+pub fn get_button_editor_prop_idx(p: GlassButtonEditorProps, idx: u64) -> f32 {
+    match idx {
+        0 => p.size.to_f32(),
+        1 => p.width,
+        2 => p.height,
+        3 => p.corner_radius,
+        4 => p.padding_x,
+        5 => p.min_hit_target_px,
+        6 => p.variant.to_f32(),
+        7 => if p.glass_enabled { 1.0 } else { 0.0 },
+        8 => p.refraction_strength,
+        9 => p.bevel_width_px,
+        10 => p.blur_mix,
+        11 => p.dispersion,
+        12 => p.clarity,
+        13 => if p.use_custom_tint { 1.0 } else { 0.0 },
+        14 => p.tint_alpha,
+        15 => p.tint_r,
+        16 => p.tint_g,
+        17 => p.tint_b,
+        18 => p.label.len().to_f32(),
+        19 => p.font_family.to_f32(),
+        20 => p.text_scale,
+        21 => if p.clear_text_shadow { 1.0 } else { 0.0 },
+        22 => p.content_mode.to_f32(),
+        23 => p.icon_kind.to_f32(),
+        24 => p.icon_size_px,
+        25 => p.icon_gap_px,
+        26 => if p.disabled { 1.0 } else { 0.0 },
+        27 => if p.loading { 1.0 } else { 0.0 },
+        28 => if p.hovered { 1.0 } else { 0.0 },
+        29 => if p.pressed { 1.0 } else { 0.0 },
+        30 => if p.focused { 1.0 } else { 0.0 },
+        31 => if p.draggable { 1.0 } else { 0.0 },
+        32 => p.hover_spring_duration,
+        33 => p.hover_spring_bounce,
+        34 => p.press_spring_duration,
+        35 => p.press_spring_bounce,
+        36 => p.focus_spring_duration,
+        37 => p.focus_spring_bounce,
+        38 => p.pos_spring_response,
+        39 => p.merge_spring_duration,
+        40 => p.hover_lift_px,
+        41 => p.press_squish_amount,
+        42 => if p.shadow_enabled { 1.0 } else { 0.0 },
+        43 => p.shadow_ambient_opacity,
+        44 => p.shadow_ambient_spread_px,
+        45 => p.shadow_ambient_offset_y_px,
+        46 => p.shadow_contact_opacity,
+        47 => p.shadow_contact_offset_y_px,
+        48 => p.rim_intensity,
+        49 => p.rim_top_lobe_alpha,
+        50 => p.rim_bottom_lobe_ratio,
+        51 => if p.pointer_shimmer_enabled { 1.0 } else { 0.0 },
+        52 => p.pointer_shimmer_strength,
+        53 => p.backdrop_luma,
+        54 => if p.reduce_transparency { 1.0 } else { 0.0 },
+        55 => if p.increase_contrast { 1.0 } else { 0.0 },
+        56 => if p.reduce_motion { 1.0 } else { 0.0 },
+        57 => if p.tinted_mode { 1.0 } else { 0.0 },
+        58 => p.cx,
+        59 => p.cy,
+        60 => p.group_id.to_f32(),
+        61 => if p.in_group { 1.0 } else { 0.0 },
+        62 => p.smooth_min_k,
+        63 => p.damage_pad_px,
+        _ => 0.0,
+    }
+}
+
+pub fn set_button_editor_prop_idx(mut p: GlassButtonEditorProps, idx: u64, val: f32) {
+    match idx {
+        0 => p.size = round_clamped_i32(val, 0, 2),
+        1 => p.width = clamp_meta_f32(val, 28.0, 640.0),
+        2 => p.height = clamp_meta_f32(val, 28.0, 88.0),
+        3 => p.corner_radius = clamp_meta_f32(val, 0.0, 44.0),
+        4 => p.padding_x = clamp_meta_f32(val, 4.0, 40.0),
+        5 => p.min_hit_target_px = clamp_meta_f32(val, 28.0, 88.0),
+        6 => p.variant = round_clamped_i32(val, 0, 3),
+        7 => p.glass_enabled = val >= 0.5,
+        8 => p.refraction_strength = clamp_meta_f32(val, 0.0, 60.0),
+        9 => p.bevel_width_px = clamp_meta_f32(val, 4.0, 32.0),
+        10 => p.blur_mix = clamp_meta_f32(val, 0.0, 1.0),
+        11 => p.dispersion = clamp_meta_f32(val, 0.0, 12.0),
+        12 => p.clarity = clamp_meta_f32(val, 0.0, 1.0),
+        13 => p.use_custom_tint = val >= 0.5,
+        14 => p.tint_alpha = clamp_meta_f32(val, 0.0, 0.6),
+        15 => p.tint_r = clamp_meta_f32(val, 0.0, 1.0),
+        16 => p.tint_g = clamp_meta_f32(val, 0.0, 1.0),
+        17 => p.tint_b = clamp_meta_f32(val, 0.0, 1.0),
+        18 => {},
+        19 => p.font_family = round_clamped_i32(val, 0, 1),
+        20 => p.text_scale = clamp_meta_f32(val, 0.7, 2.2),
+        21 => p.clear_text_shadow = val >= 0.5,
+        22 => p.content_mode = round_clamped_i32(val, 0, 2),
+        23 => p.icon_kind = round_clamped_i32(val, 0, 7),
+        24 => p.icon_size_px = clamp_meta_f32(val, 8.0, 28.0),
+        25 => p.icon_gap_px = clamp_meta_f32(val, 0.0, 20.0),
+        26 => p.disabled = val >= 0.5,
+        27 => p.loading = val >= 0.5,
+        28 => p.hovered = val >= 0.5,
+        29 => p.pressed = val >= 0.5,
+        30 => p.focused = val >= 0.5,
+        31 => p.draggable = val >= 0.5,
+        32 => p.hover_spring_duration = clamp_meta_f32(val, 0.08, 0.6),
+        33 => p.hover_spring_bounce = clamp_meta_f32(val, -0.5, 0.6),
+        34 => p.press_spring_duration = clamp_meta_f32(val, 0.08, 0.5),
+        35 => p.press_spring_bounce = clamp_meta_f32(val, -0.5, 0.6),
+        36 => p.focus_spring_duration = clamp_meta_f32(val, 0.08, 0.5),
+        37 => p.focus_spring_bounce = clamp_meta_f32(val, -0.5, 0.4),
+        38 => p.pos_spring_response = clamp_meta_f32(val, 0.08, 0.6),
+        39 => p.merge_spring_duration = clamp_meta_f32(val, 0.1, 0.6),
+        40 => p.hover_lift_px = clamp_meta_f32(val, 0.0, 6.0),
+        41 => p.press_squish_amount = clamp_meta_f32(val, 0.0, 0.12),
+        42 => p.shadow_enabled = val >= 0.5,
+        43 => p.shadow_ambient_opacity = clamp_meta_f32(val, 0.0, 0.4),
+        44 => p.shadow_ambient_spread_px = clamp_meta_f32(val, 0.0, 12.0),
+        45 => p.shadow_ambient_offset_y_px = clamp_meta_f32(val, 0.0, 16.0),
+        46 => p.shadow_contact_opacity = clamp_meta_f32(val, 0.0, 0.45),
+        47 => p.shadow_contact_offset_y_px = clamp_meta_f32(val, 0.0, 6.0),
+        48 => p.rim_intensity = clamp_meta_f32(val, 0.0, 2.0),
+        49 => p.rim_top_lobe_alpha = clamp_meta_f32(val, 0.0, 0.72),
+        50 => p.rim_bottom_lobe_ratio = clamp_meta_f32(val, 0.0, 1.0),
+        51 => p.pointer_shimmer_enabled = val >= 0.5,
+        52 => p.pointer_shimmer_strength = clamp_meta_f32(val, 0.0, 2.0),
+        53 => p.backdrop_luma = clamp_meta_f32(val, 0.0, 1.0),
+        54 => p.reduce_transparency = val >= 0.5,
+        55 => p.increase_contrast = val >= 0.5,
+        56 => p.reduce_motion = val >= 0.5,
+        57 => p.tinted_mode = val >= 0.5,
+        58 => p.cx = clamp_meta_f32(val, -4096.0, 4096.0),
+        59 => p.cy = clamp_meta_f32(val, -4096.0, 4096.0),
+        60 => p.group_id = round_clamped_i32(val, 0, 64),
+        61 => p.in_group = val >= 0.5,
+        62 => p.smooth_min_k = clamp_meta_f32(val, 0.0, 48.0),
+        63 => p.damage_pad_px = clamp_meta_f32(val, 4.0, 32.0),
+        _ => {},
+    }
+}
+
+pub fn get_button_editor_prop(p: GlassButtonEditorProps, key: str) -> f32 {
+    if key == "size" { p.size.to_f32() }
+    else if key == "width" { p.width }
+    else if key == "height" { p.height }
+    else if key == "corner_radius" { p.corner_radius }
+    else if key == "padding_x" { p.padding_x }
+    else if key == "min_hit_target_px" { p.min_hit_target_px }
+    else if key == "variant" { p.variant.to_f32() }
+    else if key == "glass_enabled" { if p.glass_enabled { 1.0 } else { 0.0 } }
+    else if key == "refraction_strength" { p.refraction_strength }
+    else if key == "bevel_width_px" { p.bevel_width_px }
+    else if key == "blur_mix" { p.blur_mix }
+    else if key == "dispersion" { p.dispersion }
+    else if key == "clarity" { p.clarity }
+    else if key == "use_custom_tint" { if p.use_custom_tint { 1.0 } else { 0.0 } }
+    else if key == "tint_alpha" { p.tint_alpha }
+    else if key == "tint_r" { p.tint_r }
+    else if key == "tint_g" { p.tint_g }
+    else if key == "tint_b" { p.tint_b }
+    else if key == "label" { p.label.len().to_f32() }
+    else if key == "font_family" { p.font_family.to_f32() }
+    else if key == "text_scale" { p.text_scale }
+    else if key == "clear_text_shadow" { if p.clear_text_shadow { 1.0 } else { 0.0 } }
+    else if key == "content_mode" { p.content_mode.to_f32() }
+    else if key == "icon_kind" { p.icon_kind.to_f32() }
+    else if key == "icon_size_px" { p.icon_size_px }
+    else if key == "icon_gap_px" { p.icon_gap_px }
+    else if key == "disabled" { if p.disabled { 1.0 } else { 0.0 } }
+    else if key == "loading" { if p.loading { 1.0 } else { 0.0 } }
+    else if key == "hovered" { if p.hovered { 1.0 } else { 0.0 } }
+    else if key == "pressed" { if p.pressed { 1.0 } else { 0.0 } }
+    else if key == "focused" { if p.focused { 1.0 } else { 0.0 } }
+    else if key == "draggable" { if p.draggable { 1.0 } else { 0.0 } }
+    else if key == "hover_spring_duration" { p.hover_spring_duration }
+    else if key == "hover_spring_bounce" { p.hover_spring_bounce }
+    else if key == "press_spring_duration" { p.press_spring_duration }
+    else if key == "press_spring_bounce" { p.press_spring_bounce }
+    else if key == "focus_spring_duration" { p.focus_spring_duration }
+    else if key == "focus_spring_bounce" { p.focus_spring_bounce }
+    else if key == "pos_spring_response" { p.pos_spring_response }
+    else if key == "merge_spring_duration" { p.merge_spring_duration }
+    else if key == "hover_lift_px" { p.hover_lift_px }
+    else if key == "press_squish_amount" { p.press_squish_amount }
+    else if key == "shadow_enabled" { if p.shadow_enabled { 1.0 } else { 0.0 } }
+    else if key == "shadow_ambient_opacity" { p.shadow_ambient_opacity }
+    else if key == "shadow_ambient_spread_px" { p.shadow_ambient_spread_px }
+    else if key == "shadow_ambient_offset_y_px" { p.shadow_ambient_offset_y_px }
+    else if key == "shadow_contact_opacity" { p.shadow_contact_opacity }
+    else if key == "shadow_contact_offset_y_px" { p.shadow_contact_offset_y_px }
+    else if key == "rim_intensity" { p.rim_intensity }
+    else if key == "rim_top_lobe_alpha" { p.rim_top_lobe_alpha }
+    else if key == "rim_bottom_lobe_ratio" { p.rim_bottom_lobe_ratio }
+    else if key == "pointer_shimmer_enabled" { if p.pointer_shimmer_enabled { 1.0 } else { 0.0 } }
+    else if key == "pointer_shimmer_strength" { p.pointer_shimmer_strength }
+    else if key == "backdrop_luma" { p.backdrop_luma }
+    else if key == "reduce_transparency" { if p.reduce_transparency { 1.0 } else { 0.0 } }
+    else if key == "increase_contrast" { if p.increase_contrast { 1.0 } else { 0.0 } }
+    else if key == "reduce_motion" { if p.reduce_motion { 1.0 } else { 0.0 } }
+    else if key == "tinted_mode" { if p.tinted_mode { 1.0 } else { 0.0 } }
+    else if key == "cx" { p.cx }
+    else if key == "cy" { p.cy }
+    else if key == "group_id" { p.group_id.to_f32() }
+    else if key == "in_group" { if p.in_group { 1.0 } else { 0.0 } }
+    else if key == "smooth_min_k" { p.smooth_min_k }
+    else if key == "damage_pad_px" { p.damage_pad_px }
+    else { 0.0 }
+}
+
+pub fn set_button_editor_prop(mut p: GlassButtonEditorProps, key: str, val: f32) -> bool {
+    if key == "size" { p.size = round_clamped_i32(val, 0, 2)
+        true }
+    else if key == "width" { p.width = clamp_meta_f32(val, 28.0, 640.0)
+        true }
+    else if key == "height" { p.height = clamp_meta_f32(val, 28.0, 88.0)
+        true }
+    else if key == "corner_radius" { p.corner_radius = clamp_meta_f32(val, 0.0, 44.0)
+        true }
+    else if key == "padding_x" { p.padding_x = clamp_meta_f32(val, 4.0, 40.0)
+        true }
+    else if key == "min_hit_target_px" { p.min_hit_target_px = clamp_meta_f32(val, 28.0, 88.0)
+        true }
+    else if key == "variant" { p.variant = round_clamped_i32(val, 0, 3)
+        true }
+    else if key == "glass_enabled" { p.glass_enabled = val >= 0.5
+        true }
+    else if key == "refraction_strength" { p.refraction_strength = clamp_meta_f32(val, 0.0, 60.0)
+        true }
+    else if key == "bevel_width_px" { p.bevel_width_px = clamp_meta_f32(val, 4.0, 32.0)
+        true }
+    else if key == "blur_mix" { p.blur_mix = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "dispersion" { p.dispersion = clamp_meta_f32(val, 0.0, 12.0)
+        true }
+    else if key == "clarity" { p.clarity = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "use_custom_tint" { p.use_custom_tint = val >= 0.5
+        true }
+    else if key == "tint_alpha" { p.tint_alpha = clamp_meta_f32(val, 0.0, 0.6)
+        true }
+    else if key == "tint_r" { p.tint_r = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "tint_g" { p.tint_g = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "tint_b" { p.tint_b = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "label" { false }
+    else if key == "font_family" { p.font_family = round_clamped_i32(val, 0, 1)
+        true }
+    else if key == "text_scale" { p.text_scale = clamp_meta_f32(val, 0.7, 2.2)
+        true }
+    else if key == "clear_text_shadow" { p.clear_text_shadow = val >= 0.5
+        true }
+    else if key == "content_mode" { p.content_mode = round_clamped_i32(val, 0, 2)
+        true }
+    else if key == "icon_kind" { p.icon_kind = round_clamped_i32(val, 0, 7)
+        true }
+    else if key == "icon_size_px" { p.icon_size_px = clamp_meta_f32(val, 8.0, 28.0)
+        true }
+    else if key == "icon_gap_px" { p.icon_gap_px = clamp_meta_f32(val, 0.0, 20.0)
+        true }
+    else if key == "disabled" { p.disabled = val >= 0.5
+        true }
+    else if key == "loading" { p.loading = val >= 0.5
+        true }
+    else if key == "hovered" { p.hovered = val >= 0.5
+        true }
+    else if key == "pressed" { p.pressed = val >= 0.5
+        true }
+    else if key == "focused" { p.focused = val >= 0.5
+        true }
+    else if key == "draggable" { p.draggable = val >= 0.5
+        true }
+    else if key == "hover_spring_duration" { p.hover_spring_duration = clamp_meta_f32(val, 0.08, 0.6)
+        true }
+    else if key == "hover_spring_bounce" { p.hover_spring_bounce = clamp_meta_f32(val, -0.5, 0.6)
+        true }
+    else if key == "press_spring_duration" { p.press_spring_duration = clamp_meta_f32(val, 0.08, 0.5)
+        true }
+    else if key == "press_spring_bounce" { p.press_spring_bounce = clamp_meta_f32(val, -0.5, 0.6)
+        true }
+    else if key == "focus_spring_duration" { p.focus_spring_duration = clamp_meta_f32(val, 0.08, 0.5)
+        true }
+    else if key == "focus_spring_bounce" { p.focus_spring_bounce = clamp_meta_f32(val, -0.5, 0.4)
+        true }
+    else if key == "pos_spring_response" { p.pos_spring_response = clamp_meta_f32(val, 0.08, 0.6)
+        true }
+    else if key == "merge_spring_duration" { p.merge_spring_duration = clamp_meta_f32(val, 0.1, 0.6)
+        true }
+    else if key == "hover_lift_px" { p.hover_lift_px = clamp_meta_f32(val, 0.0, 6.0)
+        true }
+    else if key == "press_squish_amount" { p.press_squish_amount = clamp_meta_f32(val, 0.0, 0.12)
+        true }
+    else if key == "shadow_enabled" { p.shadow_enabled = val >= 0.5
+        true }
+    else if key == "shadow_ambient_opacity" { p.shadow_ambient_opacity = clamp_meta_f32(val, 0.0, 0.4)
+        true }
+    else if key == "shadow_ambient_spread_px" { p.shadow_ambient_spread_px = clamp_meta_f32(val, 0.0, 12.0)
+        true }
+    else if key == "shadow_ambient_offset_y_px" { p.shadow_ambient_offset_y_px = clamp_meta_f32(val, 0.0, 16.0)
+        true }
+    else if key == "shadow_contact_opacity" { p.shadow_contact_opacity = clamp_meta_f32(val, 0.0, 0.45)
+        true }
+    else if key == "shadow_contact_offset_y_px" { p.shadow_contact_offset_y_px = clamp_meta_f32(val, 0.0, 6.0)
+        true }
+    else if key == "rim_intensity" { p.rim_intensity = clamp_meta_f32(val, 0.0, 2.0)
+        true }
+    else if key == "rim_top_lobe_alpha" { p.rim_top_lobe_alpha = clamp_meta_f32(val, 0.0, 0.72)
+        true }
+    else if key == "rim_bottom_lobe_ratio" { p.rim_bottom_lobe_ratio = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "pointer_shimmer_enabled" { p.pointer_shimmer_enabled = val >= 0.5
+        true }
+    else if key == "pointer_shimmer_strength" { p.pointer_shimmer_strength = clamp_meta_f32(val, 0.0, 2.0)
+        true }
+    else if key == "backdrop_luma" { p.backdrop_luma = clamp_meta_f32(val, 0.0, 1.0)
+        true }
+    else if key == "reduce_transparency" { p.reduce_transparency = val >= 0.5
+        true }
+    else if key == "increase_contrast" { p.increase_contrast = val >= 0.5
+        true }
+    else if key == "reduce_motion" { p.reduce_motion = val >= 0.5
+        true }
+    else if key == "tinted_mode" { p.tinted_mode = val >= 0.5
+        true }
+    else if key == "cx" { p.cx = clamp_meta_f32(val, -4096.0, 4096.0)
+        true }
+    else if key == "cy" { p.cy = clamp_meta_f32(val, -4096.0, 4096.0)
+        true }
+    else if key == "group_id" { p.group_id = round_clamped_i32(val, 0, 64)
+        true }
+    else if key == "in_group" { p.in_group = val >= 0.5
+        true }
+    else if key == "smooth_min_k" { p.smooth_min_k = clamp_meta_f32(val, 0.0, 48.0)
+        true }
+    else if key == "damage_pad_px" { p.damage_pad_px = clamp_meta_f32(val, 4.0, 32.0)
+        true }
+    else { false }
+}
+
+pub fn get_button_editor_str(p: GlassButtonEditorProps, key: str) -> str {
+    if key == "label" { p.label.clone() }
+    else { "" }
+}
+
+pub fn set_button_editor_str(mut p: GlassButtonEditorProps, key: str, val: str) -> bool {
+    if key == "label" { p.label = val.clone()
+        true }
+    else { false }
+}
+
+pub fn dump_button_editor_props_json(p: GlassButtonEditorProps) -> str {
+    std.json.encode(p)
+}
+
+
 pub fn glass_toggle_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("General", 0, true))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "value",        label: "Value",        min_val: 0.0, max_val: 1.0, default_val: 0.0, unit: "bool" })
-    props.push(PropMeta { key: "tint_variant", label: "Tint Variant", min_val: 0.0, max_val: 3.0, default_val: 0.0, unit: "" })
+    props.push(legacy_prop("value", "Value", PROP_BOOL, 0, 0.0, 1.0, 0.0, 1.0, "bool"))
+    props.push(legacy_prop("tint_variant", "Tint Variant", PROP_ENUM, 1, 0.0, 3.0, 0.0, 1.0, ""))
     ComponentMeta {
         id: "vitro.glass_toggle",
         display_name: "GlassToggle",
         tier: "P1",
         glass_role: "LiquidLens",
         slot_rule: "None",
+        groups: move groups,
         props: move props,
     }
 }
 
 pub fn glass_slider_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("General", 0, true))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "value",        label: "Value",        min_val: 0.0, max_val: 100.0, default_val: 50.0, unit: "%" })
-    props.push(PropMeta { key: "step",         label: "Step",         min_val: 0.0, max_val: 25.0,  default_val: 0.0,  unit: "" })
-    props.push(PropMeta { key: "tint_variant", label: "Tint Variant", min_val: 0.0, max_val: 3.0,   default_val: 0.0,  unit: "" })
+    props.push(legacy_prop("value", "Value", PROP_FLOAT, 0, 0.0, 100.0, 50.0, 1.0, "%"))
+    props.push(legacy_prop("step", "Step", PROP_FLOAT, 1, 0.0, 25.0, 0.0, 0.5, ""))
+    props.push(legacy_prop("tint_variant", "Tint Variant", PROP_ENUM, 2, 0.0, 3.0, 0.0, 1.0, ""))
     ComponentMeta {
         id: "vitro.glass_slider",
         display_name: "GlassSlider",
         tier: "P1",
         glass_role: "LiquidLens",
         slot_rule: "None",
+        groups: move groups,
         props: move props,
     }
 }
@@ -320,22 +1577,25 @@ pub fn preset_motion_expressive() -> MotionLensConfig {
 }
 
 pub fn motion_lens_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("General", 0, true))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "lens_refraction_gain",   label: "Lens Gain",      min_val: 0.50, max_val: 2.20, default_val: 1.20, unit: "x" })
-    props.push(PropMeta { key: "lens_expand_response",   label: "Lens Resp",      min_val: 0.10, max_val: 0.45, default_val: 0.22, unit: "s" })
-    props.push(PropMeta { key: "lens_expand_damping",    label: "Lens Damp",      min_val: 0.45, max_val: 1.00, default_val: 0.72, unit: "" })
-    props.push(PropMeta { key: "stretch_amount",         label: "Stretch Max",    min_val: 0.00, max_val: 0.40, default_val: 0.22, unit: "" })
-    props.push(PropMeta { key: "stretch_decay_response", label: "Stretch Decay",  min_val: 0.10, max_val: 0.40, default_val: 0.20, unit: "s" })
-    props.push(PropMeta { key: "toggle_slide_response",  label: "Toggle Slide",   min_val: 0.12, max_val: 0.45, default_val: 0.26, unit: "s" })
-    props.push(PropMeta { key: "slider_thumb_response",  label: "Slider Thumb",   min_val: 0.08, max_val: 0.30, default_val: 0.14, unit: "s" })
-    props.push(PropMeta { key: "hover_lift_px",          label: "Hover Lift",     min_val: 0.00, max_val: 6.00, default_val: 2.50, unit: "px" })
-    props.push(PropMeta { key: "press_squish_amount",    label: "Press Squish",   min_val: 0.00, max_val: 0.12, default_val: 0.05, unit: "" })
+    props.push(legacy_prop("lens_refraction_gain",   "Lens Gain",     PROP_FLOAT, 0, 0.50, 2.20, 1.20, 0.05, "x"))
+    props.push(legacy_prop("lens_expand_response",   "Lens Resp",     PROP_FLOAT, 1, 0.10, 0.45, 0.22, 0.01, "s"))
+    props.push(legacy_prop("lens_expand_damping",    "Lens Damp",     PROP_FLOAT, 2, 0.45, 1.00, 0.72, 0.01, ""))
+    props.push(legacy_prop("stretch_amount",         "Stretch Max",   PROP_FLOAT, 3, 0.00, 0.40, 0.22, 0.01, ""))
+    props.push(legacy_prop("stretch_decay_response", "Stretch Decay", PROP_FLOAT, 4, 0.10, 0.40, 0.20, 0.01, "s"))
+    props.push(legacy_prop("toggle_slide_response",  "Toggle Slide",  PROP_FLOAT, 5, 0.12, 0.45, 0.26, 0.01, "s"))
+    props.push(legacy_prop("slider_thumb_response",  "Slider Thumb",  PROP_FLOAT, 6, 0.08, 0.30, 0.14, 0.01, "s"))
+    props.push(legacy_prop("hover_lift_px",          "Hover Lift",    PROP_FLOAT, 7, 0.00, 6.00, 2.50, 0.10, "px"))
+    props.push(legacy_prop("press_squish_amount",    "Press Squish",  PROP_FLOAT, 8, 0.00, 0.12, 0.05, 0.005, ""))
     ComponentMeta {
         id: "vitro.motion_lens",
         display_name: "MotionLens",
         tier: "P0",
         glass_role: "MotionTokens",
         slot_rule: "None",
+        groups: move groups,
         props: move props,
     }
 }
@@ -394,19 +1654,22 @@ pub fn default_group_config() -> GroupFreedomConfig {
 }
 
 pub fn glass_group_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("General", 0, true))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "stickiness_px",     label: "Stickiness",  min_val: 0.0,  max_val: 110.0, default_val: 72.0, unit: "px" })
-    props.push(PropMeta { key: "split_distance_px", label: "Split Dist",  min_val: 28.0, max_val: 140.0, default_val: 72.0, unit: "px" })
-    props.push(PropMeta { key: "snap_response_sec", label: "Snap Spring", min_val: 0.12, max_val: 0.50,  default_val: 0.26, unit: "s" })
-    props.push(PropMeta { key: "drag_resistance",   label: "Drag Resist", min_val: 0.0,  max_val: 0.75,  default_val: 0.15, unit: "" })
-    props.push(PropMeta { key: "grid_cols",         label: "Grid Cols",   min_val: 1.0,  max_val: 4.0,   default_val: 2.0,  unit: "" })
-    props.push(PropMeta { key: "mode",              label: "Freedom Mode",min_val: 0.0,  max_val: 4.0,   default_val: 0.0,  unit: "" })
+    props.push(legacy_prop("stickiness_px",     "Stickiness",   PROP_FLOAT, 0, 0.0,  110.0, 72.0, 1.0,  "px"))
+    props.push(legacy_prop("split_distance_px", "Split Dist",   PROP_FLOAT, 1, 28.0, 140.0, 72.0, 1.0,  "px"))
+    props.push(legacy_prop("snap_response_sec", "Snap Spring",  PROP_FLOAT, 2, 0.12, 0.50,  0.26, 0.01, "s"))
+    props.push(legacy_prop("drag_resistance",   "Drag Resist",  PROP_FLOAT, 3, 0.0,  0.75,  0.15, 0.01, ""))
+    props.push(legacy_prop("grid_cols",         "Grid Cols",    PROP_INT,   4, 1.0,  4.0,   2.0,  1.0,  ""))
+    props.push(legacy_prop("mode",              "Freedom Mode", PROP_ENUM,  5, 0.0,  4.0,   0.0,  1.0,  ""))
     ComponentMeta {
         id: "vitro.glass_group",
         display_name: "GlassGroup",
         tier: "P1",
         glass_role: "GlassContainer",
         slot_rule: "Multi(GlassControl)",
+        groups: move groups,
         props: move props,
     }
 }
@@ -452,15 +1715,18 @@ pub fn default_segmented_config() -> SegmentedControlConfig {
 }
 
 pub fn segmented_control_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("General", 0, true))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "selected_index", label: "Selected Index", min_val: 0.0, max_val: 3.0, default_val: 0.0, unit: "" })
-    props.push(PropMeta { key: "tint_variant",   label: "Tint Variant",   min_val: 0.0, max_val: 3.0, default_val: 0.0, unit: "" })
+    props.push(legacy_prop("selected_index", "Selected Index", PROP_INT,  0, 0.0, 3.0, 0.0, 1.0, ""))
+    props.push(legacy_prop("tint_variant",   "Tint Variant",   PROP_ENUM, 1, 0.0, 3.0, 0.0, 1.0, ""))
     ComponentMeta {
         id: "vitro.segmented_control",
         display_name: "SegmentedControl",
         tier: "P1",
         glass_role: "LiquidLens",
         slot_rule: "Multi(SegmentItem, 2..5)",
+        groups: move groups,
         props: move props,
     }
 }
@@ -482,15 +1748,18 @@ pub fn default_tabbar_config() -> GlassTabBarConfig {
 }
 
 pub fn glass_tabbar_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("General", 0, true))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "selected_index", label: "Selected Index", min_val: 0.0, max_val: 4.0, default_val: 0.0, unit: "" })
-    props.push(PropMeta { key: "tint_variant",   label: "Tint Variant",   min_val: 0.0, max_val: 3.0, default_val: 0.0, unit: "" })
+    props.push(legacy_prop("selected_index", "Selected Index", PROP_INT,  0, 0.0, 4.0, 0.0, 1.0, ""))
+    props.push(legacy_prop("tint_variant",   "Tint Variant",   PROP_ENUM, 1, 0.0, 3.0, 0.0, 1.0, ""))
     ComponentMeta {
         id: "vitro.glass_tabbar",
         display_name: "GlassTabBar",
         tier: "P1",
         glass_role: "LiquidLens",
         slot_rule: "Multi(TabItem, 4..5)",
+        groups: move groups,
         props: move props,
     }
 }
@@ -518,17 +1787,20 @@ pub fn default_text_field_config() -> TextFieldConfig {
 }
 
 pub fn text_field_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("General", 0, true))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "max_length", label: "Max Length", min_val: 1.0, max_val: 512.0, default_val: 120.0, unit: "ch" })
-    props.push(PropMeta { key: "error",      label: "Error State",min_val: 0.0, max_val: 1.0,   default_val: 0.0,   unit: "bool" })
-    props.push(PropMeta { key: "disabled",   label: "Disabled",   min_val: 0.0, max_val: 1.0,   default_val: 0.0,   unit: "bool" })
-    props.push(PropMeta { key: "text_dir",   label: "Text Dir",   min_val: 0.0, max_val: 1.0,   default_val: 0.0,   unit: "" })
+    props.push(legacy_prop("max_length", "Max Length",  PROP_INT,  0, 1.0, 512.0, 120.0, 1.0, "ch"))
+    props.push(legacy_prop("error",      "Error State", PROP_BOOL, 1, 0.0, 1.0,   0.0,   1.0, "bool"))
+    props.push(legacy_prop("disabled",   "Disabled",    PROP_BOOL, 2, 0.0, 1.0,   0.0,   1.0, "bool"))
+    props.push(legacy_prop("text_dir",   "Text Dir",    PROP_ENUM, 3, 0.0, 1.0,   0.0,   1.0, ""))
     ComponentMeta {
         id: "vitro.text_field",
         display_name: "TextField",
         tier: "P1",
         glass_role: "GlassControl",
         slot_rule: "None",
+        groups: move groups,
         props: move props,
     }
 }
@@ -560,17 +1832,20 @@ pub fn default_search_field_config() -> SearchFieldConfig {
 }
 
 pub fn search_field_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("General", 0, true))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "collapsed_width", label: "Collapsed W", min_val: 140.0, max_val: 360.0, default_val: 210.0, unit: "px" })
-    props.push(PropMeta { key: "expanded_width",  label: "Expanded W",  min_val: 200.0, max_val: 460.0, default_val: 296.0, unit: "px" })
-    props.push(PropMeta { key: "max_length",      label: "Max Length",  min_val: 1.0,   max_val: 256.0, default_val: 80.0,  unit: "ch" })
-    props.push(PropMeta { key: "disabled",        label: "Disabled",    min_val: 0.0,   max_val: 1.0,   default_val: 0.0,   unit: "bool" })
+    props.push(legacy_prop("collapsed_width", "Collapsed W", PROP_FLOAT, 0, 140.0, 360.0, 210.0, 1.0, "px"))
+    props.push(legacy_prop("expanded_width",  "Expanded W",  PROP_FLOAT, 1, 200.0, 460.0, 296.0, 1.0, "px"))
+    props.push(legacy_prop("max_length",      "Max Length",  PROP_INT,   2, 1.0,   256.0, 80.0,  1.0, "ch"))
+    props.push(legacy_prop("disabled",        "Disabled",    PROP_BOOL,  3, 0.0,   1.0,   0.0,   1.0, "bool"))
     ComponentMeta {
         id: "vitro.search_field",
         display_name: "SearchField",
         tier: "P1",
         glass_role: "GlassControl",
         slot_rule: "Multi(RecentItem, 0..5)",
+        groups: move groups,
         props: move props,
     }
 }
@@ -596,18 +1871,21 @@ pub fn default_stepper_config() -> GlassStepperConfig {
 }
 
 pub fn glass_stepper_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("General", 0, true))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "value",    label: "Value",    min_val: -1000.0, max_val: 1000.0, default_val: 4.0,  unit: "" })
-    props.push(PropMeta { key: "min_val",  label: "Min",      min_val: -1000.0, max_val: 1000.0, default_val: 0.0,  unit: "" })
-    props.push(PropMeta { key: "max_val",  label: "Max",      min_val: -1000.0, max_val: 1000.0, default_val: 10.0, unit: "" })
-    props.push(PropMeta { key: "step",     label: "Step",     min_val: 0.1,     max_val: 100.0,  default_val: 1.0,  unit: "" })
-    props.push(PropMeta { key: "disabled", label: "Disabled", min_val: 0.0,     max_val: 1.0,    default_val: 0.0,  unit: "" })
+    props.push(legacy_prop("value",    "Value",    PROP_FLOAT, 0, -1000.0, 1000.0, 4.0,  1.0, ""))
+    props.push(legacy_prop("min_val",  "Min",      PROP_FLOAT, 1, -1000.0, 1000.0, 0.0,  1.0, ""))
+    props.push(legacy_prop("max_val",  "Max",      PROP_FLOAT, 2, -1000.0, 1000.0, 10.0, 1.0, ""))
+    props.push(legacy_prop("step",     "Step",     PROP_FLOAT, 3, 0.1,     100.0,  1.0,  0.1, ""))
+    props.push(legacy_prop("disabled", "Disabled", PROP_BOOL,  4, 0.0,     1.0,    0.0,  1.0, "bool"))
     ComponentMeta {
         id: "vitro.stepper",
         display_name: "GlassStepper",
         tier: "P1",
         glass_role: "LiquidLens",
         slot_rule: "Leaf(MinusPlusValue)",
+        groups: move groups,
         props: move props,
     }
 }
@@ -631,16 +1909,19 @@ pub fn default_menu_config() -> MenuConfig {
 }
 
 pub fn menu_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("General", 0, true))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "open",           label: "Open",          min_val: 0.0,   max_val: 1.0,   default_val: 0.0,   unit: "" })
-    props.push(PropMeta { key: "selected_index", label: "Selected Item", min_val: -1.0,  max_val: 15.0,  default_val: -1.0,  unit: "" })
-    props.push(PropMeta { key: "popover_width",  label: "Popover Width", min_val: 140.0, max_val: 340.0, default_val: 214.0, unit: "px" })
+    props.push(legacy_prop("open",           "Open",          PROP_BOOL,  0, 0.0,   1.0,   0.0,   1.0, "bool"))
+    props.push(legacy_prop("selected_index", "Selected Item", PROP_INT,   1, -1.0,  15.0,  -1.0,  1.0, ""))
+    props.push(legacy_prop("popover_width",  "Popover Width", PROP_FLOAT, 2, 140.0, 340.0, 214.0, 1.0, "px"))
     ComponentMeta {
         id: "vitro.menu",
         display_name: "Menu",
         tier: "P1",
         glass_role: "GlassContainer",
         slot_rule: "Multi(MenuItem, 1..16)",
+        groups: move groups,
         props: move props,
     }
 }
@@ -664,16 +1945,19 @@ pub fn default_toolbar_config() -> ToolbarConfig {
 }
 
 pub fn toolbar_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("General", 0, true))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "width",        label: "Width",        min_val: 160.0, max_val: 900.0, default_val: 440.0, unit: "px" })
-    props.push(PropMeta { key: "freedom_mode", label: "Freedom Mode", min_val: 0.0,   max_val: 4.0,   default_val: 0.0,   unit: "" })
-    props.push(PropMeta { key: "active_index", label: "Active Item",  min_val: 0.0,   max_val: 12.0,  default_val: 0.0,   unit: "" })
+    props.push(legacy_prop("width",        "Width",        PROP_FLOAT, 0, 160.0, 900.0, 440.0, 1.0, "px"))
+    props.push(legacy_prop("freedom_mode", "Freedom Mode", PROP_ENUM,  1, 0.0,   4.0,   0.0,   1.0, ""))
+    props.push(legacy_prop("active_index", "Active Item",  PROP_INT,   2, 0.0,   12.0,  0.0,   1.0, ""))
     ComponentMeta {
         id: "vitro.toolbar",
         display_name: "Toolbar",
         tier: "P1",
         glass_role: "GlassContainer",
         slot_rule: "Multi(ToolbarItem + OverflowMenu)",
+        groups: move groups,
         props: move props,
     }
 }
@@ -697,17 +1981,20 @@ pub fn default_sidebar_config() -> NavigationSidebarConfig {
 }
 
 pub fn navigation_sidebar_meta() -> ComponentMeta {
+    let groups: Vec<PropGroupMeta> = []
+    groups.push(group_meta("General", 0, true))
     let props: Vec<PropMeta> = []
-    props.push(PropMeta { key: "selected_index", label: "Selected Row",   min_val: 0.0,   max_val: 15.0,  default_val: 0.0,   unit: "" })
-    props.push(PropMeta { key: "collapsed",      label: "Icon Rail",      min_val: 0.0,   max_val: 1.0,   default_val: 0.0,   unit: "" })
-    props.push(PropMeta { key: "expanded_width", label: "Expanded Width", min_val: 140.0, max_val: 280.0, default_val: 176.0, unit: "px" })
-    props.push(PropMeta { key: "rail_width",     label: "Rail Width",     min_val: 44.0,  max_val: 84.0,  default_val: 54.0,  unit: "px" })
+    props.push(legacy_prop("selected_index", "Selected Row",   PROP_INT,   0, 0.0,   15.0,  0.0,   1.0, ""))
+    props.push(legacy_prop("collapsed",      "Icon Rail",      PROP_BOOL,  1, 0.0,   1.0,   0.0,   1.0, "bool"))
+    props.push(legacy_prop("expanded_width", "Expanded Width", PROP_FLOAT, 2, 140.0, 280.0, 176.0, 1.0, "px"))
+    props.push(legacy_prop("rail_width",     "Rail Width",     PROP_FLOAT, 3, 44.0,  84.0,  54.0,  1.0, "px"))
     ComponentMeta {
         id: "vitro.navigation_sidebar",
         display_name: "NavigationSidebar",
         tier: "P1",
         glass_role: "LiquidLens",
         slot_rule: "Multi(SidebarSection, SidebarRow)",
+        groups: move groups,
         props: move props,
     }
 }

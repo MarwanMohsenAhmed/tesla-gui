@@ -726,3 +726,193 @@ pub fn push_focus_ring(
         _pad0: 0.0, _pad1: 0.0,
     })
 }
+
+// --- Stage 3: Inspector-Tuned Shadow, Rim & Pointer Shimmer Helpers ---
+// Defaults match Stage 2 push_glass_shadow / push_specular_rim / push_pointer_shimmer bit-for-bit.
+
+pub fn push_glass_shadow_tuned(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+    is_clear: bool,
+    env: GlassAppearanceEnv,
+    shadow_enabled: bool,
+    ambient_opacity: f32,
+    ambient_spread_px: f32,
+    ambient_offset_y_px: f32,
+    contact_opacity: f32,
+    contact_offset_y_px: f32,
+) needs { vitro_spike.host.VitroHost } {
+    if !shadow_enabled {
+        return
+    }
+    let hov = clamp_f32(hover_v, 0.0, 1.2)
+    let prs = clamp_f32(press_v, 0.0, 1.2)
+    let dis_scale: f32 = if disabled { 0.45 } else { 1.0 }
+    let clear_scale: f32 = if is_clear { 0.68 } else { 1.0 }
+    let luma_scale: f32 = if is_light_backdrop(env) { 0.85 } else { 1.10 }
+    let base_scale = dis_scale * clear_scale * luma_scale
+
+    let amb_spread = clamp_f32(ambient_spread_px + hov * 1.4 - prs * 1.1, 0.0, 14.0)
+    let amb_dy = clamp_f32(ambient_offset_y_px + hov * 1.8 - prs * 1.6, 0.0, 18.0)
+    let amb_a = clamp_f32((ambient_opacity + hov * 0.03 - prs * 0.025) * base_scale, 0.0, 0.45)
+    if amb_a > 0.005 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x - amb_spread,
+            y: y + amb_dy - amb_spread * 0.5,
+            w: w + amb_spread * 2.0,
+            h: h + amb_spread * 1.4,
+            radius: radius + amb_spread,
+            r: 0.02, g: 0.03, b: 0.06, a: amb_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    let con_spread = clamp_f32(0.8 + hov * 0.3 - prs * 0.3, 0.3, 1.6)
+    let con_dy = clamp_f32(contact_offset_y_px + hov * 0.4 - prs * 0.5, 0.0, 8.0)
+    let con_a = clamp_f32((contact_opacity - prs * 0.03) * base_scale, 0.0, 0.50)
+    if con_a > 0.005 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x - con_spread,
+            y: y + con_dy - con_spread * 0.25,
+            w: w + con_spread * 2.0,
+            h: h + con_spread * 0.8,
+            radius: radius + con_spread,
+            r: 0.01, g: 0.02, b: 0.04, a: con_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+pub fn push_specular_rim_tuned(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    rim_intensity: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+    env: GlassAppearanceEnv,
+    top_lobe_alpha: f32,
+    bottom_lobe_ratio: f32,
+) needs { vitro_spike.host.VitroHost } {
+    let rim = clamp_f32(rim_intensity, 0.0, 2.2)
+    if rim <= 0.01 {
+        return
+    }
+    let hov = clamp_f32(hover_v, 0.0, 1.2)
+    let prs = clamp_f32(press_v, 0.0, 1.2)
+    let dis_scale: f32 = if disabled { 0.45 } else { 1.0 }
+    let light_bg = is_light_backdrop(env)
+
+    let curve_inset = min_m_f32(radius * 0.72, w * 0.28)
+    let top_w = max_m_f32(w - curve_inset * 2.0, w * 0.34)
+    let top_x = x + (w - top_w) * 0.5
+    let top_h: f32 = 1.5
+    let base_top = clamp_f32(top_lobe_alpha, 0.0, 0.72)
+    let top_a = clamp_f32((base_top + 0.14 * hov + 0.16 * prs) * (rim / 1.15) * dis_scale, 0.0, 0.78)
+    if top_a > 0.008 && top_w > 4.0 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: top_x,
+            y: y + 1.0,
+            w: top_w,
+            h: top_h,
+            radius: top_h * 0.5,
+            r: 1.0, g: 1.0, b: 1.0, a: if light_bg { top_a * 1.12 } else { top_a },
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    let bot_w = max_m_f32(w - curve_inset * 2.3, w * 0.28)
+    let bot_x = x + (w - bot_w) * 0.5
+    let bot_h: f32 = 1.2
+    let bot_ratio = clamp_f32(bottom_lobe_ratio, 0.0, 1.0)
+    let bot_a = top_a * bot_ratio
+    if bot_a > 0.008 && bot_w > 4.0 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bot_x,
+            y: y + h - bot_h - 1.0,
+            w: bot_w,
+            h: bot_h,
+            radius: bot_h * 0.5,
+            r: 0.94, g: 0.97, b: 1.0, a: bot_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    if env.increase_contrast {
+        let br: f32 = if light_bg { 0.04 } else { 1.0 }
+        let bg: f32 = if light_bg { 0.05 } else { 1.0 }
+        let bb: f32 = if light_bg { 0.08 } else { 1.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x,
+            y: y,
+            w: w,
+            h: h,
+            radius: radius,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.5,
+            br: br, bg: bg, bb: bb, ba: 0.85 * dis_scale,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+pub fn push_pointer_shimmer_tuned(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    ptr_norm_x: f32,
+    ptr_norm_y: f32,
+    hover_v: f32,
+    press_v: f32,
+    env: GlassAppearanceEnv,
+    shimmer_enabled: bool,
+    shimmer_strength: f32,
+) needs { vitro_spike.host.VitroHost } {
+    if !shimmer_enabled || shimmer_strength <= 0.01 {
+        return
+    }
+    if hover_v <= 0.02 && press_v <= 0.02 {
+        return
+    }
+    if env.reduce_motion && press_v <= 0.02 {
+        return
+    }
+    let nx = clamp_f32(ptr_norm_x, 0.08, 0.92)
+    let ny = clamp_f32(ptr_norm_y, 0.12, 0.88)
+    let px = x + nx * w
+    let py = y + ny * h
+
+    let str_mult = clamp_f32(shimmer_strength, 0.0, 2.0)
+    let base_d = clamp_f32(min_m_f32(w, h) * (1.15 + press_v * 0.45), 24.0, 96.0)
+    let shimmer_a = clamp_f32((hover_v * 0.075 + press_v * 0.145) * str_mult, 0.0, 0.36)
+    if shimmer_a <= 0.006 {
+        return
+    }
+
+    vitro_spike.host.VitroHost.set_ui_clip(x + 1.0, y + 1.0, max_m_f32(w - 2.0, 0.0), max_m_f32(h - 2.0, 0.0))
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: px - base_d * 0.5,
+        y: py - base_d * 0.5,
+        w: base_d,
+        h: base_d,
+        radius: base_d * 0.5,
+        r: 1.0, g: 1.0, b: 1.0, a: shimmer_a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    vitro_spike.host.VitroHost.clear_ui_clip()
+}
