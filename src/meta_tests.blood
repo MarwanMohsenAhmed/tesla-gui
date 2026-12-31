@@ -643,3 +643,193 @@ test "v051_toast_box_autosize_and_truncation" {
     assert t_long.len() < long_msg.len()
     assert t_long.ends_with("...")
 }
+
+test "v060_segmented_separator_smooth_alpha_no_flicker" {
+    // At slot 0.0 and 1.0 and across typical spring overshoot (+/-0.18), separator 1 stays 0.0
+    assert vitro_spike.segmented.separator_alpha(0.0, 1) == 0.0
+    assert vitro_spike.segmented.separator_alpha(0.15, 1) == 0.0
+    assert vitro_spike.segmented.separator_alpha(0.85, 1) == 0.0
+    assert vitro_spike.segmented.separator_alpha(1.0, 1) == 0.0
+    assert vitro_spike.segmented.separator_alpha(1.18, 1) == 0.0
+    // Smooth monotonic fade-in between 1.55 and 1.90
+    let a_low = vitro_spike.segmented.separator_alpha(1.60, 1)
+    let a_mid = vitro_spike.segmented.separator_alpha(1.75, 1)
+    let a_hi  = vitro_spike.segmented.separator_alpha(2.00, 1)
+    assert a_low > 0.0 && a_low < a_mid && a_mid < a_hi
+    assert a_hi > 0.159 && a_hi <= 0.161
+}
+
+test "v060_tabbar_integer_crossing_continuity_and_vertical_drift_cancel" {
+    // Bell-tapered neck_anchor_dx stays continuous across integer slot crossing 0.99 -> 1.00 -> 1.01
+    let dx99 = vitro_spike.tabbar.neck_anchor_dx(0.99, 100.0, 4.0)
+    let dx00 = vitro_spike.tabbar.neck_anchor_dx(1.00, 100.0, 4.0)
+    let dx01 = vitro_spike.tabbar.neck_anchor_dx(1.01, 100.0, 4.0)
+    assert dx99 > -3.0 && dx99 < 0.0
+    assert dx00 == 0.0
+    assert dx01 > 0.0 && dx01 < 3.0
+
+    // Vertical drift > 8px cancels long-press; badge_count == 0 sets long_press_cleared_badge = false
+    let tabs: Vec<vitro_spike.tabbar.TabItem> = []
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t0", label: "Home",  icon_kind: 1, badge_count: 0 })
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t1", label: "Inbox", icon_kind: 3, badge_count: 4 })
+    let tb = vitro_spike.tabbar.tabbar_new("tb_drift", 100.0, 600.0, 200.0, 56.0, move tabs, 0, 0)
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.05
+    inp.mouse_x = 250.0
+    inp.mouse_y = 628.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    // Drift vertically by 12px while holding
+    inp.mouse_y = 640.0
+    for _ in 0..12 {
+        let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    }
+    assert !tb.long_press_triggered
+
+    // Release and long-press tab 0 (badge_count == 0) cleanly without drift
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    inp.mouse_just_released = 0
+    inp.mouse_x = 150.0
+    inp.mouse_y = 628.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    for _ in 0..10 {
+        let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    }
+    assert tb.long_press_triggered
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    assert tb.long_press_fired
+    assert !tb.long_press_cleared_badge
+}
+
+test "v060_inter_font_metrics_proportional_widths" {
+    assert vitro_spike.font_metrics.measure_text_width(1.0, "") == 0.0
+    let wi = vitro_spike.font_metrics.measure_text_width(1.0, "iii")
+    let ww = vitro_spike.font_metrics.measure_text_width(1.0, "WWW")
+    assert wi > 0.0 && ww > wi * 2.5
+    let w1 = vitro_spike.font_metrics.measure_text_width(1.0, "Liquid Glass")
+    let w2 = vitro_spike.font_metrics.measure_text_width(2.0, "Liquid Glass")
+    let diff = if w2 > w1 * 2.0 { w2 - w1 * 2.0 } else { w1 * 2.0 - w2 }
+    assert diff < 0.01
+}
+
+test "v060_textfield_editing_selection_clear_disabled_error_and_ops" {
+    let tf = vitro_spike.textfield.textfield_new("tf_t", 100.0, 200.0, 260.0, 38.0, "", "Enter note", false, false)
+    tf.focused = true
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+
+    // Type "Hi!" via char_0..char_2
+    inp.char_count = 3
+    inp.char_0 = 72  // 'H'
+    inp.char_1 = 105 // 'i'
+    inp.char_2 = 33  // '!'
+    let (ch1, _) = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert ch1 && tf.cfg.text == "Hi!" && tf.caret == 3
+
+    // Left arrow + Backspace removes 'i' -> "H!"
+    inp.char_count = 0
+    inp.key_left = 1
+    let _ = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert tf.caret == 2
+    inp.key_left = 0
+    inp.key_backspace = 1
+    let (ch2, _) = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert ch2 && tf.cfg.text == "H!" && tf.caret == 1
+
+    // Home + Delete removes 'H' -> "!"
+    inp.key_backspace = 0
+    inp.key_home = 1
+    let _ = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert tf.caret == 0
+    inp.key_home = 0
+    inp.key_delete = 1
+    let (ch3, _) = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert ch3 && tf.cfg.text == "!" && tf.caret == 0
+
+    // Ctrl+A selects all and typing 'V' replaces selection -> "V"
+    inp.key_delete = 0
+    inp.key_select_all = 1
+    let _ = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert vitro_spike.textfield.has_selection(tf)
+    inp.key_select_all = 0
+    inp.char_count = 1
+    inp.char_0 = 86 // 'V'
+    let _ = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert tf.cfg.text == "V"
+
+    // Clear text
+    assert vitro_spike.textfield.clear_text(mut tf)
+    assert tf.cfg.text == ""
+
+    // Disabled rejects insert
+    tf.cfg.disabled = true
+    assert !vitro_spike.textfield.insert_str(mut tf, "nope")
+    assert tf.cfg.text == ""
+
+    // Semantic ops: set_text, set_placeholder, and TEXT_TOO_LONG rejection
+    let cfg = vitro_spike.meta.default_text_field_config()
+    cfg.max_length = 8
+    let op_ok = vitro_spike.ops.SceneOp { op: "set_text", node_id: "tf_notes", prop: "text", num_value: 0.0, str_value: "Vitro" }
+    assert vitro_spike.ops.apply_text_field_op(mut cfg, op_ok) is .None
+    assert cfg.text == "Vitro"
+    let op_ph = vitro_spike.ops.SceneOp { op: "set_placeholder", node_id: "tf_notes", prop: "placeholder", num_value: 0.0, str_value: "Note..." }
+    assert vitro_spike.ops.apply_text_field_op(mut cfg, op_ph) is .None
+    assert cfg.placeholder == "Note..."
+    let op_long = vitro_spike.ops.SceneOp { op: "set_text", node_id: "tf_notes", prop: "text", num_value: 0.0, str_value: "WayTooLongText" }
+    assert vitro_spike.ops.apply_text_field_op(mut cfg, op_long) is .Some(_)
+}
+
+test "v060_searchfield_expand_popover_droplet_merge_esc_and_ops" {
+    let sf = vitro_spike.searchfield.searchfield_new("sf_t", 100.0, 200.0, 210.0, 296.0, 38.0, "Search...")
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+
+    // Click inside SearchField to focus -> springs expand width and open droplet-merged popover
+    inp.mouse_x = 160.0
+    inp.mouse_y = 219.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.searchfield.update_searchfield(mut sf, inp, false)
+    inp.mouse_down = 0
+    inp.mouse_just_pressed = 0
+    for _ in 0..24 {
+        let _ = vitro_spike.searchfield.update_searchfield(mut sf, inp, false)
+    }
+    assert sf.field.focused
+    assert sf.field.width > 260.0
+    assert sf.popover_spring.value > 0.70
+    assert sf.field.group_id_override == 1
+    assert sf.field.smooth_min_k_override > 10.0
+
+    // Type "Glass" and press Esc -> cancels, clears, blurs, collapses
+    inp.char_count = 2
+    inp.char_0 = 71 // 'G'
+    inp.char_1 = 111 // 'o'
+    let _ = vitro_spike.searchfield.update_searchfield(mut sf, inp, false)
+    assert sf.cfg.text == "Go"
+    inp.char_count = 0
+    inp.key_escape = 1
+    let _ = vitro_spike.searchfield.update_searchfield(mut sf, inp, false)
+    assert sf.just_cancelled
+    assert !sf.field.focused
+    assert sf.cfg.text == ""
+
+    // Semantic op validation
+    let scfg = vitro_spike.meta.default_search_field_config()
+    let sop = vitro_spike.ops.SceneOp { op: "set_text", node_id: "sf_global", prop: "text", num_value: 0.0, str_value: "TabBar" }
+    assert vitro_spike.ops.apply_search_field_op(mut scfg, sop) is .None
+    assert scfg.text == "TabBar"
+    let bad_w = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sf_global", prop: "expanded_width", num_value: 999.0, str_value: "" }
+    assert vitro_spike.ops.apply_search_field_op(mut scfg, bad_w) is .Some(_)
+}

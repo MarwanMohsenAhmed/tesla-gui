@@ -1,6 +1,6 @@
 namespace vitro_spike.slider
 
-// Component #4: GlassSlider (v0.3.0 — LiquidLens Proof)
+// Component #4: GlassSlider (v0.6.0 — LiquidLens Proof + Inter Font Metrics)
 // Track with tinted fill + optional tick marks; thumb is crisp solid/subtle at rest
 // and morphs into a translucent magnifying LiquidLens while dragging/pressed, with
 // velocity-driven squash/stretch, optional floating value bubble, min/max/step, and arrow keys.
@@ -161,7 +161,6 @@ pub fn update_slider(
     vitro_spike.spring.retune_response(mut sl.thumb_spring, mcfg.slider_thumb_response, 0.86)
     vitro_spike.spring.retune_response(mut sl.lens_spring, mcfg.lens_expand_response, mcfg.lens_expand_damping)
     vitro_spike.spring.retune_response(mut sl.stretch_spring, mcfg.stretch_decay_response, 0.70)
-    // Returns (changed, consumed_pointer)
     let hit_y_pad: f32 = 16.0
     let inside = !ui_consumed &&
         inp.mouse_x >= sl.x - 14.0 && inp.mouse_x <= sl.x + sl.width + 14.0 &&
@@ -267,10 +266,10 @@ pub fn draw_slider(
     let ty = sl.y - track_h * 0.5
     let alpha_mul: f32 = if sl.cfg.disabled { 0.42 } else { 1.0 }
 
-    // 1. Label + live numeric value above track
+    // 1. Label + live numeric value above track (Inter measured width)
     vitro_spike.host.draw_text(sl.x, sl.y - 24.0, 1.45, sl.label, 0.94, 0.96, 1.0, 0.92 * alpha_mul)
     let val_str = format_slider_value(sl.cfg.value, sl.cfg.step, sl.unit)
-    let val_w = val_str.len().to_f32() * 6.0 * 1.40
+    let val_w = vitro_spike.font_metrics.measure_text_width(1.40, val_str)
     vitro_spike.host.draw_text(sl.x + sl.width - val_w, sl.y - 24.0, 1.40, val_str, fr, fg, fb, 0.98 * alpha_mul)
 
     // 2. Background track
@@ -298,7 +297,7 @@ pub fn draw_slider(
         _pad0: 0.0, _pad1: 0.0,
     })
 
-    // 4. Tick marks along track (clearly visible underneath the LiquidLens dome!)
+    // 4. Tick marks along track
     if sl.tick_count >= 2 {
         let tc = sl.tick_count
         for k in 0..tc {
@@ -326,7 +325,8 @@ pub fn draw_slider(
     // 5. Optional floating value bubble above thumb while dragging or focused
     let bub = clamp_f32(sl.bubble_spring.value, 0.0, 1.0)
     if sl.cfg.show_bubble && bub > 0.06 {
-        let bw: f32 = 48.0
+        let btxt_w = vitro_spike.font_metrics.measure_text_width(1.25, val_str)
+        let bw: f32 = if btxt_w + 16.0 > 48.0 { btxt_w + 16.0 } else { 48.0 }
         let bh: f32 = 22.0
         let bx = clamp_f32(thumb_cx - bw * 0.5, sl.x - 8.0, sl.x + sl.width - bw + 8.0)
         let by = sl.y - 44.0 - bub * 6.0
@@ -340,11 +340,11 @@ pub fn draw_slider(
             border_px: 1.1, br: fr, bg: fg, bb: fb, ba: 0.85 * bub,
             _pad0: 0.0, _pad1: 0.0,
         })
-        let btxt_w = val_str.len().to_f32() * 6.0 * 1.25
-        vitro_spike.host.draw_text(bx + (bw - btxt_w) * 0.5, by + 6.0, 1.25, val_str, 0.98, 0.99, 1.0, bub)
+        let bcap = vitro_spike.font_metrics.text_cap_height(1.25)
+        vitro_spike.host.draw_text(bx + (bw - btxt_w) * 0.5, by + (bh - bcap) * 0.5, 1.25, val_str, 0.98, 0.99, 1.0, bub)
     }
 
-    // 6. LiquidLens Thumb (group_id = 2: drawn ON TOP of track & ticks in Step 6!)
+    // 6. LiquidLens Thumb (group_id = 2)
     let lens_amt = clamp_f32(sl.lens_spring.value, 0.0, 1.2)
     let vel_stretch = clamp_f32(sl.stretch_spring.value + abs_f32(sl.thumb_spring.velocity) * 0.025 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
     let pill = vitro_spike.host.VitroGlassPill {

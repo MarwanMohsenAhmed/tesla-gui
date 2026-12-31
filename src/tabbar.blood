@@ -1,13 +1,14 @@
 namespace vitro_spike.tabbar
 
-// Component #6: GlassTabBar (v0.5.1 — iOS Liquid Glass Floating Bottom Tab Bar)
+// Component #6: GlassTabBar (v0.6.0 — iOS Liquid Glass Floating Bottom Tab Bar)
 // - Floating glass capsule bar (group_id=0), 4-5 tabs, icon+label per tab, badge count support,
 //   selected state vibrancy, keyboard navigation (Left/Right + Tab focus).
 // - Active tab is a persistent LiquidLens droplet (group_id=2, variant=2) with bevel-only
 //   gentle refraction (~6px) and a flat non-distorting interior so icons/labels/badges stay crisp.
-// - Continuous Bhaskara bell necking + continuous anchor_dx across the slot midpoint (no 0.49 snap).
-// - Long-press (>= 0.45s hold without drag) expands the lens, previews the tab, and clears its
-//   badge on release; spring-driven page_spring drives sliding page transitions.
+// - Continuous Bhaskara bell necking + bell-tapered anchor_dx: smoothly 0 at integer slots
+//   AND 0 at slot midpoints (zero wrap discontinuity during overshoot, no dash artifact).
+// - Long-press (>= 0.45s hold without horizontal OR vertical >8px drift) previews the tab and
+//   clears its badge on release, reporting `long_press_cleared_badge` only when badge_count > 0.
 
 pub struct TabItem {
     pub id: str,
@@ -30,10 +31,12 @@ pub struct GlassTabBarState {
     pub dragging: bool,
     pub focused: bool,
     pub press_start_x: f32,
+    pub press_start_y: f32,
     pub drag_slot: f32,
     pub press_hold_sec: f32,
     pub long_press_triggered: bool,
     pub long_press_fired: bool,
+    pub long_press_cleared_badge: bool,
     pub long_press_index: i32,
     pub droplet_spring: vitro_spike.spring.Spring1D,
     pub page_spring: vitro_spike.spring.Spring1D,
@@ -66,14 +69,16 @@ pub fn neck_bell(slot: f32) -> f32 {
     if denom <= 0.001 { 0.0 } else { clamp_f32((16.0 * p) / denom, 0.0, 1.0) }
 }
 
-// Continuous anchor offset toward the straddled midpoint between floor(slot) and ceil(slot).
-// Passes smoothly through 0.0 at f = 0.5 with zero sign-flip discontinuity.
+// Bell-tapered continuous anchor offset toward the straddled midpoint.
+// Passes smoothly through 0.0 at EVERY integer slot crossing (f -> 0 or 1) AND at f = 0.5,
+// eliminating wrap-around jumps during spring overshoot and preventing detached dash artifacts.
 pub fn neck_anchor_dx(slot: f32, tab_w: f32, max_slot: f32) -> f32 {
     if slot <= 0.0 || slot >= max_slot {
         return 0.0
     }
     let f = slot - floor_f32(slot)
-    clamp_f32((0.5 - f) * tab_w, -tab_w * 0.55, tab_w * 0.55)
+    let bell = neck_bell(slot)
+    clamp_f32(bell * (0.5 - f) * tab_w, -tab_w * 0.35, tab_w * 0.35)
 }
 
 pub fn tabbar_new(
@@ -107,10 +112,12 @@ pub fn tabbar_new(
         dragging: false,
         focused: false,
         press_start_x: 0.0,
+        press_start_y: 0.0,
         drag_slot: init_f,
         press_hold_sec: 0.0,
         long_press_triggered: false,
         long_press_fired: false,
+        long_press_cleared_badge: false,
         long_press_index: safe_idx,
         droplet_spring: vitro_spike.spring.preset_tab_droplet(init_f),
         page_spring: vitro_spike.spring.preset_tab_droplet(init_f),
@@ -154,6 +161,7 @@ pub fn update_tabbar(
     mcfg: vitro_spike.meta.MotionLensConfig,
 ) -> (bool, bool) {
     tb.long_press_fired = false
+    tb.long_press_cleared_badge = false
 
     let slide_resp = clamp_f32(0.28 * (mcfg.toggle_slide_response / 0.26), 0.12, 0.48)
     let slide_damp = clamp_f32(mcfg.lens_expand_damping, 0.56, 0.90)
@@ -179,6 +187,7 @@ pub fn update_tabbar(
         tb.pressed = true
         tb.dragging = false
         tb.press_start_x = inp.mouse_x
+        tb.press_start_y = inp.mouse_y
         tb.press_hold_sec = 0.0
         tb.long_press_triggered = false
         let pi = ((inp.mouse_x - tb.x) / tab_w).to_i64().to_i32()
@@ -192,6 +201,7 @@ pub fn update_tabbar(
     if tb.pressed && inp.mouse_down != 0 {
         consumed = true
         let dx = inp.mouse_x - tb.press_start_x
+        let dy = inp.mouse_y - tb.press_start_y
         if !tb.dragging && abs_f32(dx) > 5.0 {
             tb.dragging = true
             tb.long_press_triggered = false
@@ -200,11 +210,15 @@ pub fn update_tabbar(
             let raw_slot = (inp.mouse_x - tb.x) / tab_w - 0.5
             tb.drag_slot = clamp_f32(raw_slot, -0.18, max_slot + 0.18)
             vitro_spike.spring.retarget(mut tb.droplet_spring, clamp_f32(tb.drag_slot, 0.0, max_slot))
-            // Preview selection live while dragging across tabs (do NOT commit until release)
             let p_idx = (clamp_f32(tb.drag_slot, 0.0, max_slot) + 0.5).to_i64().to_i32()
             tb.preview_index = if p_idx < 0 { 0 } else if p_idx >= n_i32 { n_i32 - 1 } else { p_idx }
             let st_t = clamp_f32(abs_f32(vel_x) * 0.00030 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
             vitro_spike.spring.retarget(mut tb.stretch_spring, st_t)
+        } else if abs_f32(dy) > 8.0 {
+            // Vertical-drift cancellation: sliding off the tab vertically cancels long-press
+            tb.press_hold_sec = 0.0
+            tb.long_press_triggered = false
+            tb.preview_index = tb.cfg.selected_index
         } else {
             tb.press_hold_sec = tb.press_hold_sec + inp.dt_sec
             if !tb.long_press_triggered && tb.press_hold_sec >= 0.45 {
@@ -240,6 +254,7 @@ pub fn update_tabbar(
             tb.long_press_fired = true
             if tb.tabs[commit_idx.to_u64()].badge_count > 0 {
                 tb.tabs[commit_idx.to_u64()].badge_count = 0
+                tb.long_press_cleared_badge = true
             }
         }
         tb.preview_index = tb.cfg.selected_index
@@ -263,7 +278,6 @@ pub fn update_tabbar(
         }
     }
 
-    // Continuous smooth-min neck bell peaking smoothly at midpoint f = 0.5 between two tabs
     let clamped_slot = clamp_f32(tb.droplet_spring.value, 0.0, max_slot)
     let bell = neck_bell(clamped_slot)
     let target_neck: f32 = if tb.dragging && bell > 0.03 {
@@ -299,24 +313,19 @@ pub fn update_tabbar(
 
 fn push_tab_icon(kind: i32, cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
     if kind == 1 {
-        // Home
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 5.5, y: cy - 1.5, w: 11.0, h: 7.5, radius: 1.5, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 7.0, y: cy - 5.5, w: 14.0, h: 3.5, radius: 1.5, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
     } else if kind == 2 {
-        // Explore (compass)
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 6.0, y: cy - 6.0, w: 12.0, h: 12.0, radius: 6.0, r: 0.0, g: 0.0, b: 0.0, a: 0.0, border_px: 1.8, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0 })
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 2.0, y: cy - 2.0, w: 4.0, h: 4.0, radius: 2.0, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
     } else if kind == 3 {
-        // Inbox (envelope)
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 6.5, y: cy - 4.5, w: 13.0, h: 9.0, radius: 2.0, r: 0.0, g: 0.0, b: 0.0, a: 0.0, border_px: 1.6, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0 })
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 4.0, y: cy - 1.0, w: 8.0, h: 2.0, radius: 1.0, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
     } else if kind == 4 {
-        // Media (play bars)
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 5.0, y: cy - 5.5, w: 3.0, h: 11.0, radius: 1.2, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 0.5, y: cy - 3.5, w: 3.0, h: 7.0, radius: 1.2, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx + 4.0, y: cy - 1.8, w: 2.8, h: 3.6, radius: 1.2, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
     } else {
-        // Profile (head + shoulders)
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 3.0, y: cy - 6.0, w: 6.0, h: 6.0, radius: 3.0, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 5.5, y: cy + 1.2, w: 11.0, h: 4.5, radius: 2.2, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
     }
@@ -334,7 +343,6 @@ pub fn draw_tabbar(
     let tab_w = tb.width / n.to_f32()
     let (tr, tg, tb_c) = vitro_spike.segmented.tint_rgb(tb.cfg.tint_variant)
 
-    // Register container in SceneRegistry
     vitro_spike.meta.register_node(mut reg, tb.id, "GlassTabBar", tb.x, tb.y, tb.width, tb.height)
 
     // 1. Floating Glass Capsule Bar (group_id = 0)
@@ -377,8 +385,9 @@ pub fn draw_tabbar(
         _pad0: 0.0, _pad1: 0.0,
     })
 
-    // 2. Tab icons, labels & badges (captured into ui_snap_tex when active droplet drags/glides)
+    // 2. Tab icons, labels & badges (measured Inter font widths)
     let active_idx = if tb.dragging || tb.long_press_triggered { tb.preview_index } else { tb.cfg.selected_index }
+    let badge_cap = vitro_spike.font_metrics.text_cap_height(0.95)
     for i in 0..n {
         let tx = tb.x + i.to_f32() * tab_w
         let item = tb.tabs[i]
@@ -386,7 +395,6 @@ pub fn draw_tabbar(
 
         let is_act = i.to_i32() == active_idx
         let prox = clamp_f32(1.0 - abs_f32(tb.droplet_spring.value - i.to_f32()), 0.0, 1.0)
-        // Selected state vibrancy: blend toward vibrant accent tint + bright white highlight
         let ir = if is_act { 0.45 + 0.55 * tr } else { 0.78 + 0.22 * prox }
         let ig = if is_act { 0.55 + 0.45 * tg } else { 0.82 + 0.18 * prox }
         let ib = if is_act { 0.65 + 0.35 * tb_c } else { 0.88 + 0.12 * prox }
@@ -395,13 +403,13 @@ pub fn draw_tabbar(
         let tab_cx = tx + tab_w * 0.5
         push_tab_icon(item.icon_kind, tab_cx, tb.y + 20.0, ir, ig, ib, ia)
 
-        let lbl_w = item.label.len().to_f32() * 6.0 * 1.05
-        vitro_spike.host.draw_text(tab_cx - lbl_w * 0.5, tb.y + 35.0, 1.05, item.label, ir, ig, ib, ia)
+        let lbl_w = vitro_spike.font_metrics.measure_text_width(1.05, item.label)
+        vitro_spike.host.draw_text(tab_cx - lbl_w * 0.5, tb.y + 34.0, 1.05, item.label, ir, ig, ib, ia)
 
-        // Badge count pill (top-right of icon)
         if item.badge_count > 0 {
             let b_str = if item.badge_count > 99 { "99+" } else { "${item.badge_count}" }
-            let bw: f32 = if b_str.len() == 1 { 15.0 } else { 22.0 }
+            let btw = vitro_spike.font_metrics.measure_text_width(0.95, b_str)
+            let bw: f32 = if btw + 9.0 > 15.0 { btw + 9.0 } else { 15.0 }
             let bh: f32 = 14.0
             let bx = tab_cx + 8.0
             let by = tb.y + 7.0
@@ -411,12 +419,11 @@ pub fn draw_tabbar(
                 border_px: 1.0, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.40,
                 _pad0: 0.0, _pad1: 0.0,
             })
-            let btw = b_str.len().to_f32() * 6.0 * 0.95
-            vitro_spike.host.draw_text(bx + (bw - btw) * 0.5, by + 3.5, 0.95, b_str, 1.0, 1.0, 1.0, 1.0)
+            vitro_spike.host.draw_text(bx + (bw - btw) * 0.5, by + (bh - badge_cap) * 0.5, 0.95, b_str, 1.0, 1.0, 1.0, 1.0)
         }
     }
 
-    // 3. Active Tab LiquidLens Droplet with continuous smooth-min necking (group_id = 2, variant = 2)
+    // 3. Active Tab LiquidLens Droplet with continuous bell-tapered necking (group_id = 2, variant = 2)
     let pad: f32 = 5.0
     let drop_w = tab_w - pad * 2.0
     let drop_h = tb.height - pad * 2.0
@@ -424,7 +431,6 @@ pub fn draw_tabbar(
     let drop_cx = tb.x + (clamped_slot + 0.5) * tab_w
     let drop_cy = tb.y + tb.height * 0.5
 
-    // Continuous midpoint anchor offset (zero discontinuity at f = 0.5)
     let anchor_dx = neck_anchor_dx(clamp_f32(tb.droplet_spring.value, 0.0, max_slot), tab_w, max_slot)
     let neck_k = clamp_f32(tb.neck_spring.value, 0.0, 36.0)
 
@@ -432,7 +438,6 @@ pub fn draw_tabbar(
     let lens_amt = clamp_f32(tb.lens_spring.value + lp_boost, 0.0, 1.15)
     let vel_stretch = clamp_f32(tb.stretch_spring.value + abs_f32(tb.droplet_spring.velocity) * 0.018 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
 
-    // Bevel-only gentle refraction (~6px) so icons, labels, and badges stay razor-crisp mid-slide
     let cap_refract = clamp_f32(6.0 * mcfg.lens_refraction_gain, 3.0, 8.5)
     let rim_i: f32 = if tb.long_press_triggered { 1.65 } else { 1.48 }
 

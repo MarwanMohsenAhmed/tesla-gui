@@ -1,6 +1,6 @@
 #include "vitro_host.h"
 #include "shaders.h"
-#include "font5x7.h"
+#include "font_atlas.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -195,9 +195,9 @@ typedef struct GlassUniformsGPU {
 } GlassUniformsGPU;
 
 typedef struct UiGlyphGPU {
-    float x, y, scale, _p0;
+    float x, y, w, h;
+    float u0, v0, u1, v1;
     float r, g, b, a;
-    uint32_t row0, row1, _p1, _p2;
 } UiGlyphGPU;
 
 typedef struct UiStorageGPU {
@@ -219,8 +219,8 @@ typedef struct VitroState {
     WGPUTextureFormat surface_format;
     WGPUSampler lin_sampler;
 
-    WGPUTexture scene_tex, half_tex, qtr_tex, blur_tex, offscreen_tex, ui_snap_tex;
-    WGPUTextureView scene_view, half_view, qtr_view, blur_view, offscreen_view, ui_snap_view;
+    WGPUTexture scene_tex, half_tex, qtr_tex, blur_tex, offscreen_tex, ui_snap_tex, font_tex;
+    WGPUTextureView scene_view, half_view, qtr_view, blur_view, offscreen_view, ui_snap_view, font_view;
 
     WGPUBuffer scene_ubo, blur_down1_ubo, blur_down2_ubo, blur_up1_ubo, blur_up2_ubo;
     WGPUBuffer glass_ubo, ui_sbo;
@@ -312,28 +312,52 @@ static LRESULT CALLBACK vitro_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             G.pending_input.key_activate_held = 0;
             return 0;
+        case WM_CHAR: {
+            uint32_t cp = (uint32_t)wp;
+            if (cp >= 32u && cp != 127u) {
+                int c = G.pending_input.char_count;
+                if (c == 0) G.pending_input.char_0 = (int32_t)cp;
+                else if (c == 1) G.pending_input.char_1 = (int32_t)cp;
+                else if (c == 2) G.pending_input.char_2 = (int32_t)cp;
+                else if (c == 3) G.pending_input.char_3 = (int32_t)cp;
+                if (c < 4) G.pending_input.char_count = c + 1;
+            }
+            return 0;
+        }
         case WM_KEYDOWN: {
             int is_repeat = ((lp & (1 << 30)) != 0);
+            int shift_dn = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            int ctrl_dn = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            G.pending_input.key_shift = shift_dn ? 1 : 0;
+            G.pending_input.key_ctrl = ctrl_dn ? 1 : 0;
             if (!is_repeat) {
-                if (wp == 'R') G.pending_input.key_toggle_variant = 1;
-                if (wp == '0') G.pending_input.key_reset = 1;
-                if (wp == 'S') G.pending_input.key_screenshot = 1;
-                if (wp == 'L') G.pending_input.key_toggle_loading = 1;
+                if (wp == 'R' && !ctrl_dn) G.pending_input.key_toggle_variant = 1;
+                if (wp == '0' && !ctrl_dn) G.pending_input.key_reset = 1;
+                if (wp == 'S' && !ctrl_dn) G.pending_input.key_screenshot = 1;
+                if (wp == 'L' && !ctrl_dn) G.pending_input.key_toggle_loading = 1;
+                if (wp == 'A' && ctrl_dn)  G.pending_input.key_select_all = 1;
                 if (wp == VK_TAB) G.pending_input.key_tab = 1;
                 if (wp == VK_SPACE || wp == VK_RETURN) {
                     G.pending_input.key_activate = 1;
                     G.pending_input.key_activate_held = 1;
                 }
-                if (wp == VK_ESCAPE) G.pending_input.should_close = 1;
+                if (wp == VK_RETURN) G.pending_input.key_enter = 1;
+                if (wp == VK_ESCAPE) G.pending_input.key_escape = 1;
             }
             if (wp == VK_LEFT) G.pending_input.key_left = 1;
             if (wp == VK_RIGHT) G.pending_input.key_right = 1;
+            if (wp == VK_BACK) G.pending_input.key_backspace = 1;
+            if (wp == VK_DELETE) G.pending_input.key_delete = 1;
+            if (wp == VK_HOME) G.pending_input.key_home = 1;
+            if (wp == VK_END) G.pending_input.key_end = 1;
             return 0;
         }
         case WM_KEYUP:
             if (wp == VK_SPACE || wp == VK_RETURN) {
                 G.pending_input.key_activate_held = 0;
             }
+            if (wp == VK_SHIFT) G.pending_input.key_shift = 0;
+            if (wp == VK_CONTROL) G.pending_input.key_ctrl = 0;
             return 0;
         default:
             return DefWindowProcA(hwnd, msg, wp, lp);
@@ -352,7 +376,7 @@ static int init_win32_window(int32_t w, int32_t h) {
     RECT rc = {0, 0, w, h};
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
     G.hwnd = CreateWindowExA(0, wc.lpszClassName,
-        "vitro v0.5.1 - Liquid Glass UI (Bevel-Safe Lens + Continuous Neck + Per-Cluster Free)",
+        "vitro v0.6.0 - Liquid Glass UI (Inter Font Atlas + TextField + SearchField)",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
         NULL, NULL, G.hinst, NULL);
@@ -759,16 +783,44 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
         G.glass_bgl = wgpuDeviceCreateBindGroupLayout(G.device, &d);
     }
     {
-        WGPUBindGroupLayoutEntry e = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-        e.binding = 0; e.visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment; e.buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+        /* Upload embedded Inter Regular R8 font atlas texture (512x256) */
+        WGPUTextureDescriptor ftd = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        ftd.size.width = VITRO_FONT_ATLAS_W;
+        ftd.size.height = VITRO_FONT_ATLAS_H;
+        ftd.size.depthOrArrayLayers = 1;
+        ftd.mipLevelCount = 1;
+        ftd.sampleCount = 1;
+        ftd.dimension = WGPUTextureDimension_2D;
+        ftd.format = WGPUTextureFormat_R8Unorm;
+        ftd.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+        G.font_tex = wgpuDeviceCreateTexture(G.device, &ftd);
+        G.font_view = wgpuTextureCreateView(G.font_tex, NULL);
+        WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        dst.texture = G.font_tex;
+        WGPUTexelCopyBufferLayout lay = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        lay.bytesPerRow = VITRO_FONT_ATLAS_W;
+        lay.rowsPerImage = VITRO_FONT_ATLAS_H;
+        WGPUExtent3D ext = { VITRO_FONT_ATLAS_W, VITRO_FONT_ATLAS_H, 1 };
+        wgpuQueueWriteTexture(G.queue, &dst, VITRO_FONT_ATLAS_R8, sizeof(VITRO_FONT_ATLAS_R8), &lay, &ext);
+
+        WGPUBindGroupLayoutEntry e[3] = {
+            WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT
+        };
+        e[0].binding = 0; e[0].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment; e[0].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+        e[1].binding = 1; e[1].visibility = WGPUShaderStage_Fragment; e[1].texture.sampleType = WGPUTextureSampleType_Float; e[1].texture.viewDimension = WGPUTextureViewDimension_2D;
+        e[2].binding = 2; e[2].visibility = WGPUShaderStage_Fragment; e[2].sampler.type = WGPUSamplerBindingType_Filtering;
         WGPUBindGroupLayoutDescriptor d = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-        d.entryCount = 1; d.entries = &e;
+        d.entryCount = 3; d.entries = e;
         G.ui_bgl = wgpuDeviceCreateBindGroupLayout(G.device, &d);
 
-        WGPUBindGroupEntry be = WGPU_BIND_GROUP_ENTRY_INIT;
-        be.binding = 0; be.buffer = G.ui_sbo; be.size = sizeof(UiStorageGPU);
+        WGPUBindGroupEntry be[3] = {
+            WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT
+        };
+        be[0].binding = 0; be[0].buffer = G.ui_sbo; be[0].size = sizeof(UiStorageGPU);
+        be[1].binding = 1; be[1].textureView = G.font_view;
+        be[2].binding = 2; be[2].sampler = G.lin_sampler;
         WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        bd.layout = G.ui_bgl; bd.entryCount = 1; bd.entries = &be;
+        bd.layout = G.ui_bgl; bd.entryCount = 3; bd.entries = be;
         G.ui_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
     }
 
@@ -818,6 +870,8 @@ void vitro_host_shutdown(void) {
     if (G.ui_glyph_pipe) wgpuRenderPipelineRelease(G.ui_glyph_pipe);
     if (G.scene_bg) wgpuBindGroupRelease(G.scene_bg);
     if (G.ui_bg) wgpuBindGroupRelease(G.ui_bg);
+    if (G.font_view) wgpuTextureViewRelease(G.font_view);
+    if (G.font_tex) wgpuTextureRelease(G.font_tex);
     if (G.scene_bgl) wgpuBindGroupLayoutRelease(G.scene_bgl);
     if (G.kawase_bgl) wgpuBindGroupLayoutRelease(G.kawase_bgl);
     if (G.blit_bgl) wgpuBindGroupLayoutRelease(G.blit_bgl);
@@ -855,6 +909,18 @@ void vitro_host_poll_input(VitroInput* out_input) {
     G.pending_input.key_toggle_loading = 0;
     G.pending_input.key_left = 0;
     G.pending_input.key_right = 0;
+    G.pending_input.key_backspace = 0;
+    G.pending_input.key_delete = 0;
+    G.pending_input.key_home = 0;
+    G.pending_input.key_end = 0;
+    G.pending_input.key_escape = 0;
+    G.pending_input.key_enter = 0;
+    G.pending_input.key_select_all = 0;
+    G.pending_input.char_count = 0;
+    G.pending_input.char_0 = 0;
+    G.pending_input.char_1 = 0;
+    G.pending_input.char_2 = 0;
+    G.pending_input.char_3 = 0;
     G.pending_input.resized = 0;
 
 #ifdef _WIN32
@@ -903,21 +969,44 @@ void vitro_host_push_rect(const VitroUiRect* rect) {
     }
 }
 
+float vitro_host_measure_text(float scale, const char* text) {
+    if (!text) return 0.0f;
+    float k = (scale * VITRO_FONT_SCALE_PX) / VITRO_FONT_BASE_PX;
+    float w = 0.0f;
+    for (const char* p = text; *p; p++) {
+        uint8_t ch = (uint8_t)(*p);
+        if (ch >= 32 && ch <= 126) {
+            w += VITRO_FONT_METRICS[ch - 32].adv * k;
+        } else {
+            w += 18.0f * k;
+        }
+    }
+    return w;
+}
+
 void vitro_host_push_text(float x, float y, float scale, const char* text, float r, float g, float b, float a) {
     if (!text) return;
+    float k = (scale * VITRO_FONT_SCALE_PX) / VITRO_FONT_BASE_PX;
     float cx = x;
     for (const char* p = text; *p && G.ui_cpu.glyph_count < VITRO_MAX_GLYPHS; p++) {
         uint8_t ch = (uint8_t)(*p);
         if (ch >= 32 && ch <= 126) {
-            const uint32_t* rows = &VITRO_FONT_5X7[(ch - 32) * 7];
-            UiGlyphGPU gl = {0};
-            gl.x = cx; gl.y = y; gl.scale = scale;
-            gl.r = r; gl.g = g; gl.b = b; gl.a = a;
-            gl.row0 = (uint32_t)rows[0] | ((uint32_t)rows[1] << 8) | ((uint32_t)rows[2] << 16) | ((uint32_t)rows[3] << 24);
-            gl.row1 = (uint32_t)rows[4] | ((uint32_t)rows[5] << 8) | ((uint32_t)rows[6] << 16);
-            G.ui_cpu.glyphs[G.ui_cpu.glyph_count++] = gl;
+            const VitroGlyphMetric* m = &VITRO_FONT_METRICS[ch - 32];
+            if (m->w > 0.0f && m->h > 0.0f) {
+                UiGlyphGPU gl;
+                gl.x = cx + m->bx * k;
+                gl.y = y + m->by * k;
+                gl.w = m->w * k;
+                gl.h = m->h * k;
+                gl.u0 = m->u0; gl.v0 = m->v0;
+                gl.u1 = m->u1; gl.v1 = m->v1;
+                gl.r = r; gl.g = g; gl.b = b; gl.a = a;
+                G.ui_cpu.glyphs[G.ui_cpu.glyph_count++] = gl;
+            }
+            cx += m->adv * k;
+        } else {
+            cx += 18.0f * k;
         }
-        cx += 6.0f * scale;
     }
 }
 
@@ -1291,6 +1380,82 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
         out_stats->scene_rebuilt = scene_dirty ? 1 : 0;
         out_stats->backend_id = G.backend_id;
     }
+}
+
+void vitro_host_profile_passes(float* out_blit_ms, float* out_glass_ms, float* out_ui_ms, float* out_glyph_ms) {
+    if (!G.device || !G.offscreen_view) return;
+    prepare_uniforms_and_group_bbox();
+    const int N = 6;
+    float acc_blit = 0.0f, acc_glass = 0.0f, acc_ui = 0.0f, acc_glyph = 0.0f;
+    for (int stage = 0; stage < 4; stage++) {
+        double sum = 0.0;
+        for (int it = 0; it < N; it++) {
+            double t0 = now_sec();
+            WGPUCommandEncoderDescriptor ced = WGPU_COMMAND_ENCODER_DESCRIPTOR_INIT;
+            WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(G.device, &ced);
+            WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            ca.view = G.offscreen_view;
+            ca.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+            ca.loadOp = (stage == 0) ? WGPULoadOp_Clear : WGPULoadOp_Load;
+            ca.storeOp = WGPUStoreOp_Store;
+            ca.clearValue = (WGPUColor){0.05, 0.05, 0.08, 1.0};
+            WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+            rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
+            WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
+            if (stage == 0) {
+                wgpuRenderPassEncoderSetPipeline(rp, G.blit_pipe);
+                wgpuRenderPassEncoderSetBindGroup(rp, 0, G.blit_bg, 0, NULL);
+                wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+            } else if (stage == 1) {
+                if (G.glass_cpu.pill_count > 0) {
+                    wgpuRenderPassEncoderSetPipeline(rp, G.glass_inst_pipe);
+                    wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
+                    wgpuRenderPassEncoderDraw(rp, 6, G.glass_cpu.pill_count, 0, 0);
+                }
+                if (G.glass_cpu.group_cluster_count > 0) {
+                    wgpuRenderPassEncoderSetPipeline(rp, G.glass_grp_pipe);
+                    wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
+                    wgpuRenderPassEncoderDraw(rp, 6, G.glass_cpu.group_cluster_count, 0, 0);
+                }
+                if (G.glass_cpu.pill_count > 0) {
+                    wgpuRenderPassEncoderSetPipeline(rp, G.glass_lens_pipe);
+                    wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
+                    wgpuRenderPassEncoderDraw(rp, 6, G.glass_cpu.pill_count, 0, 0);
+                }
+            } else if (stage == 2) {
+                if (G.ui_cpu.rect_count > 0) {
+                    wgpuRenderPassEncoderSetPipeline(rp, G.ui_rect_pipe);
+                    wgpuRenderPassEncoderSetBindGroup(rp, 0, G.ui_bg, 0, NULL);
+                    wgpuRenderPassEncoderDraw(rp, 6, G.ui_cpu.rect_count, 0, 0);
+                }
+            } else {
+                if (G.ui_cpu.glyph_count > 0) {
+                    wgpuRenderPassEncoderSetPipeline(rp, G.ui_glyph_pipe);
+                    wgpuRenderPassEncoderSetBindGroup(rp, 0, G.ui_bg, 0, NULL);
+                    wgpuRenderPassEncoderDraw(rp, 6, G.ui_cpu.glyph_count, 0, 0);
+                }
+            }
+            wgpuRenderPassEncoderEnd(rp);
+            wgpuRenderPassEncoderRelease(rp);
+            WGPUCommandBufferDescriptor cbd = WGPU_COMMAND_BUFFER_DESCRIPTOR_INIT;
+            WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, &cbd);
+            wgpuQueueSubmit(G.queue, 1, &cb);
+            wgpuDevicePoll(G.device, 1, NULL);
+            wgpuCommandBufferRelease(cb);
+            wgpuCommandEncoderRelease(enc);
+            double t1 = now_sec();
+            if (it > 0) sum += (t1 - t0) * 1000.0;
+        }
+        float avg = (float)(sum / (double)(N - 1));
+        if (stage == 0) acc_blit = avg;
+        else if (stage == 1) acc_glass = avg;
+        else if (stage == 2) acc_ui = avg;
+        else acc_glyph = avg;
+    }
+    if (out_blit_ms)  *out_blit_ms  = acc_blit;
+    if (out_glass_ms) *out_glass_ms = acc_glass;
+    if (out_ui_ms)    *out_ui_ms    = acc_ui;
+    if (out_glyph_ms) *out_glyph_ms = acc_glyph;
 }
 
 int32_t vitro_host_save_png(const char* path) {

@@ -1,15 +1,14 @@
 namespace vitro_spike.segmented
 
-// Component #5: SegmentedControl (v0.5.0 — iOS Liquid Glass Segmented Picker)
+// Component #5: SegmentedControl (v0.6.0 — iOS Liquid Glass Segmented Picker)
 // - 2-5 segments, icon+label per segment, disabled segment support, tint options.
 // - Selected segment is a glass capsule that slides between slots with spring motion
 //   (response=0.24s, damping=0.72 -> k=685.4, c=37.70), stretching while moving and
 //   settling with subtle overshoot.
+// - Smoothstep separator alpha fade eliminates binary pop/flicker during spring overshoot.
+// - Real Inter font atlas measured widths for centered icon+label layout.
 // - During drag or spring travel, morphs into a real-refraction LiquidLens (group_id=2,
-//   variant=1) sampling the GPU-internal UI snapshot so segment icons & labels beneath
-//   visibly magnify and refract.
-// - Supports direct capsule dragging, click-to-jump, Left/Right arrow keys + Tab focus.
-// - MotionLensConfig presets affect slide response, lens refraction gain, expand, and stretch.
+//   variant=1) sampling the GPU-internal UI snapshot.
 
 pub struct SegmentItem {
     pub id: str,
@@ -46,6 +45,21 @@ fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
 
 fn abs_f32(v: f32) -> f32 {
     if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn smoothstep_f32(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = clamp_f32((x - e0) / (e1 - e0), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+// Smooth alpha for divider sitting between segment (sep_idx - 1) and sep_idx.
+// Stays 0.0 across spring overshoot around adjacent slots (min_d <= 0.55), then
+// fades smoothly up to 0.16 as the capsule moves away (0.55..0.90) — zero flicker.
+pub fn separator_alpha(slide_val: f32, sep_idx: i32) -> f32 {
+    let dist_prev = abs_f32(slide_val - (sep_idx - 1).to_f32())
+    let dist_cur = abs_f32(slide_val - sep_idx.to_f32())
+    let min_d = if dist_prev < dist_cur { dist_prev } else { dist_cur }
+    smoothstep_f32(0.55, 0.90, min_d) * 0.16
 }
 
 pub fn tint_rgb(variant: i32) -> (f32, f32, f32) {
@@ -104,7 +118,6 @@ pub fn set_selected_index(mut sc: SegmentedControlState, idx: i32) -> bool {
     if sc.cfg.selected_index == idx { return false }
     sc.cfg.selected_index = idx
     vitro_spike.spring.retarget(mut sc.slide_spring, idx.to_f32())
-    // Trigger subtle LiquidLens bloom during programmatic/click travel
     vitro_spike.spring.retarget_with_velocity(mut sc.lens_spring, 0.0, 7.5)
     true
 }
@@ -140,7 +153,6 @@ pub fn update_segmented(
     vel_x: f32,
     mcfg: vitro_spike.meta.MotionLensConfig,
 ) -> (bool, bool) {
-    // Scale slide spring by MotionLensConfig preset ratio
     let slide_resp = clamp_f32(0.24 * (mcfg.toggle_slide_response / 0.26), 0.10, 0.44)
     let slide_damp = clamp_f32(mcfg.lens_expand_damping, 0.56, 0.90)
     vitro_spike.spring.retune_response(mut sc.slide_spring, slide_resp, slide_damp)
@@ -217,7 +229,6 @@ pub fn update_segmented(
         vitro_spike.spring.retarget(mut sc.stretch_spring, 0.0)
     }
 
-    // Keyboard navigation when focused (Left / Right skip disabled segments)
     if sc.focused && (inp.key_left != 0 || inp.key_right != 0) {
         let step_dir: i32 = if inp.key_right != 0 { 1 } else { -1 }
         let cand = sc.cfg.selected_index + step_dir
@@ -256,18 +267,14 @@ pub fn update_segmented(
 
 fn push_seg_icon(kind: i32, cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
     if kind == 1 {
-        // Wave / Ocean
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 5.0, y: cy - 3.5, w: 10.0, h: 2.2, radius: 1.1, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 4.0, y: cy + 1.0, w: 8.0, h: 2.2, radius: 1.1, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
     } else if kind == 2 {
-        // Sun / Sunset
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 4.5, y: cy - 4.5, w: 9.0, h: 9.0, radius: 4.5, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
     } else if kind == 3 {
-        // Leaf / Forest
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 4.0, y: cy - 5.0, w: 8.0, h: 7.5, radius: 3.5, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 1.0, y: cy + 2.0, w: 2.0, h: 3.5, radius: 1.0, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
     } else {
-        // Lock / Disabled
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 4.0, y: cy - 1.0, w: 8.0, h: 6.0, radius: 1.5, r: r, g: g, b: b, a: a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 2.5, y: cy - 5.0, w: 5.0, h: 4.0, radius: 2.0, r: 0.0, g: 0.0, b: 0.0, a: 0.0, border_px: 1.5, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0 })
     }
@@ -284,7 +291,6 @@ pub fn draw_segmented(
     let seg_w = sc.width / n.to_f32()
     let (tr, tg, tb) = tint_rgb(sc.cfg.tint_variant)
 
-    // Register container + each segment in SceneRegistry
     vitro_spike.meta.register_node(mut reg, sc.id, "SegmentedControl", sc.x, sc.y, sc.width, sc.height)
 
     // 1. Glass backdrop container (group_id = 0)
@@ -315,7 +321,7 @@ pub fn draw_segmented(
         group_id: 0,
     })
 
-    // 2. Subtle dark interior track + segment icons & labels (captured into ui_snap_tex when sliding!)
+    // 2. Subtle dark interior track + segment icons & labels
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
         x: sc.x + 2.0,
         y: sc.y + 2.0,
@@ -327,19 +333,19 @@ pub fn draw_segmented(
         _pad0: 0.0, _pad1: 0.0,
     })
 
+    let cap_h = vitro_spike.font_metrics.text_cap_height(1.25)
     for i in 0..n {
         let sx = sc.x + i.to_f32() * seg_w
         let item = sc.items[i]
         vitro_spike.meta.register_node(mut reg, item.id, "SegmentItem", sx, sc.y, seg_w, sc.height)
 
-        // Subtle divider between unselected neighbors
+        // Smoothstep divider alpha between unselected neighbors (no binary pop/flicker on overshoot)
         if i > 0 {
-            let dist_prev = abs_f32(sc.slide_spring.value - (i - 1).to_f32())
-            let dist_cur = abs_f32(sc.slide_spring.value - i.to_f32())
-            if dist_prev > 0.35 && dist_cur > 0.35 {
+            let sep_a = separator_alpha(sc.slide_spring.value, i.to_i32())
+            if sep_a > 0.004 {
                 vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
                     x: sx - 0.5, y: sc.y + 10.0, w: 1.0, h: sc.height - 20.0, radius: 0.5,
-                    r: 1.0, g: 1.0, b: 1.0, a: 0.16,
+                    r: 1.0, g: 1.0, b: 1.0, a: sep_a,
                     border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
                 })
             }
@@ -351,31 +357,30 @@ pub fn draw_segmented(
         let ig: f32 = if item.disabled { 0.72 } else { 0.88 + 0.12 * sel_prox }
         let ib: f32 = if item.disabled { 0.80 } else { 0.94 + 0.06 * sel_prox }
 
-        let txt_w = item.label.len().to_f32() * 6.0 * 1.25
+        let txt_w = vitro_spike.font_metrics.measure_text_width(1.25, item.label)
         let total_w = 14.0 + txt_w
         let start_x = sx + (seg_w - total_w) * 0.5
         let mid_y = sc.y + sc.height * 0.5
         push_seg_icon(item.icon_kind, start_x + 4.5, mid_y, ir, ig, ib, alpha)
-        vitro_spike.host.draw_text(start_x + 14.0, mid_y - 4.5, 1.25, item.label, ir, ig, ib, alpha)
+        vitro_spike.host.draw_text(start_x + 14.0, mid_y - cap_h * 0.5, 1.25, item.label, ir, ig, ib, alpha)
     }
 
     // 3. Sliding LiquidLens Glass Capsule (group_id = 2, variant = 1)
     let pad: f32 = 3.5
     let cap_w = seg_w - pad * 2.0
-    let cap_h = sc.height - pad * 2.0
+    let cap_h_pill = sc.height - pad * 2.0
     let cap_cx = sc.x + (clamp_f32(sc.slide_spring.value, -0.18, (n - 1).to_f32() + 0.18) + 0.5) * seg_w
     let cap_cy = sc.y + sc.height * 0.5
     let lens_amt = clamp_f32(sc.lens_spring.value, 0.0, 1.15)
     let vel_stretch = clamp_f32(sc.stretch_spring.value + abs_f32(sc.slide_spring.velocity) * 0.018 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
 
-    // Gentle bevel-only capsule refraction (~5-8px) so interior icons & labels stay razor-crisp
     let cap_refr = clamp_f32(5.5 * mcfg.lens_refraction_gain, 3.0, 8.5)
     vitro_spike.host.VitroHost.push_pill(vitro_spike.host.VitroGlassPill {
         cx: cap_cx,
         cy: cap_cy,
         half_w: cap_w * 0.5,
-        half_h: cap_h * 0.5,
-        radius: cap_h * 0.5,
+        half_h: cap_h_pill * 0.5,
+        radius: cap_h_pill * 0.5,
         refraction_strength: cap_refr,
         bevel_width_px: 6.5,
         blur_mix: 0.0,

@@ -1,6 +1,6 @@
 namespace vitro_spike.button
 
-// Component #2: GlassButton (v0.2.1 — Draggable Water-Droplet Merge/Split + Apple Springs)
+// Component #2: GlassButton (v0.6.0 — Draggable Water-Droplet Merge/Split + Inter Font Metrics)
 // 4 variants (Regular, Clear, Prominent, Destructive), 3 sizes (S=32px, M=42px, L=54px),
 // 3 layouts (IconAndLabel, LabelOnly, IconOnly), full state machine, adaptive ink contrast,
 // and live draggable water-droplet smooth-min union/split with spring velocity continuity.
@@ -118,7 +118,6 @@ pub fn edge_distance(a: GlassButtonState, b: GlassButtonState) -> f32 {
     let dy = abs_f32(a.cy - b.cy) - (ah + bh)
     let ex = if dx > 0.0 { dx } else { 0.0 }
     let ey = if dy > 0.0 { dy } else { 0.0 }
-    // Fast L2 approximation / exact hypot via Newton sqrt
     let sq = ex * ex + ey * ey
     if sq <= 0.0001 {
         return 0.0
@@ -141,8 +140,6 @@ pub fn update_button(
     vel_y: f32,
     mcfg: vitro_spike.meta.MotionLensConfig,
 ) -> (bool, bool) {
-    // Returns (activated_click, just_released_drag)
-    // Retune button hover & press spring speeds from MotionLensConfig presets (not only amplitude)
     let resp_scale = clamp_btn_f32(mcfg.lens_expand_response / 0.22, 0.55, 1.65)
     let hover_resp = clamp_btn_f32(0.24 * resp_scale, 0.12, 0.42)
     let press_resp = clamp_btn_f32(0.19 * resp_scale, 0.10, 0.34)
@@ -181,7 +178,6 @@ pub fn update_button(
             btn.pressed = inside || btn.dragging
         }
 
-        // Upgrade pointer_down to live drag once pointer moves > 6 px
         if btn.draggable && btn.pointer_down && inp.mouse_down != 0 && !btn.dragging {
             let mdx = abs_f32(inp.mouse_x - btn.press_start_x)
             let mdy = abs_f32(inp.mouse_y - btn.press_start_y)
@@ -208,7 +204,6 @@ pub fn update_button(
             btn.pressed = false
             if was_dragging {
                 released_drag = true
-                // Apply smooth momentum throw; caller may override with magnetic group snap
                 let tx = btn.cx + vel_x * 0.06
                 let ty = btn.cy + vel_y * 0.06
                 let max_x = inp.window_width.to_f32() - 310.0 - hw - 14.0
@@ -233,7 +228,6 @@ pub fn update_button(
         }
     }
 
-    // Step 2D position spring + merge neck spring
     if btn.draggable {
         vitro_spike.spring.step2d(mut btn.pos_spring, inp.dt_sec)
         btn.cx = btn.pos_spring.x.value
@@ -331,7 +325,6 @@ pub fn draw_button(
     let draw_cy = btn.cy - hover_v * 2.5
     let eff_refraction = global_cfg.refraction_strength * (0.65 + 0.35 * mcfg.lens_refraction_gain) * (1.0 + press_v * 0.35)
 
-    // Render in smooth-min droplet group only when smooth_min_k > 0.5
     let eff_group: i32 = if btn.group_id == 1 && btn.smooth_min_k > 0.5 { 1 } else { 0 }
 
     vitro_spike.host.VitroHost.push_pill(vitro_spike.host.VitroGlassPill {
@@ -383,9 +376,9 @@ pub fn draw_button(
         return
     }
 
-    let char_w = 6.0 * text_scale
-    let label_w = btn.label.len().to_f32() * char_w
-    let text_y = draw_cy - 3.5 * text_scale
+    let label_w = vitro_spike.font_metrics.measure_text_width(text_scale, btn.label)
+    let cap_h = vitro_spike.font_metrics.text_cap_height(text_scale)
+    let text_y = draw_cy - cap_h * 0.5
 
     if btn.cfg.content_mode == 2 {
         draw_icon(btn.icon_kind, btn.cx, draw_cy, icon_sz, fg_r, fg_g, fg_b, alpha)

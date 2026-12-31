@@ -8,8 +8,8 @@ extern "C" {
 #endif
 
 #define VITRO_MAX_PILLS 32
-#define VITRO_MAX_UI_RECTS 256
-#define VITRO_MAX_GLYPHS 2048
+#define VITRO_MAX_UI_RECTS 384
+#define VITRO_MAX_GLYPHS 3072
 
 typedef struct VitroInput {
     float mouse_x;
@@ -26,6 +26,20 @@ typedef struct VitroInput {
     int32_t key_toggle_loading;
     int32_t key_left;
     int32_t key_right;
+    int32_t key_backspace;
+    int32_t key_delete;
+    int32_t key_home;
+    int32_t key_end;
+    int32_t key_escape;
+    int32_t key_enter;
+    int32_t key_shift;
+    int32_t key_ctrl;
+    int32_t key_select_all;
+    int32_t char_count;
+    int32_t char_0;
+    int32_t char_1;
+    int32_t char_2;
+    int32_t char_3;
     int32_t window_width;
     int32_t window_height;
     int32_t resized;
@@ -95,7 +109,9 @@ void vitro_host_clear_ui(void);
 void vitro_host_push_pill(const VitroGlassPill* pill);
 void vitro_host_push_rect(const VitroUiRect* rect);
 void vitro_host_push_text(float x, float y, float scale, const char* text, float r, float g, float b, float a);
+float vitro_host_measure_text(float scale, const char* text);
 void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats);
+void vitro_host_profile_passes(float* out_blit_ms, float* out_glass_ms, float* out_ui_ms, float* out_glyph_ms);
 int32_t vitro_host_save_png(const char* path);
 int32_t vitro_host_verify_png(const char* path, int32_t* out_w, int32_t* out_h);
 
