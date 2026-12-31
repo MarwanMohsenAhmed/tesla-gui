@@ -153,6 +153,7 @@ test "glass_toggle_meta_ops_and_interaction" {
     let bad_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tg_wifi", prop: "value", num_value: 2.5, str_value: "" }
     assert vitro_spike.ops.validate_prop_op(tmeta, bad_op) is .Some(_)
 
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
     let tg = vitro_spike.toggle.toggle_new("tg_test", "Wi-Fi", 100.0, 100.0, false, 0, false)
     let inp = vitro_spike.host.empty_input()
     inp.mouse_x = 120.0
@@ -162,19 +163,19 @@ test "glass_toggle_meta_ops_and_interaction" {
     // Click to toggle ON
     inp.mouse_down = 1
     inp.mouse_just_pressed = 1
-    let (ch1, used1) = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0)
+    let (ch1, used1) = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0, mcfg)
     assert !ch1 && used1 && tg.pressed
     inp.mouse_down = 0
     inp.mouse_just_pressed = 0
     inp.mouse_just_released = 1
-    let (ch2, _) = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0)
+    let (ch2, _) = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0, mcfg)
     assert ch2 && tg.value
 
     // Keyboard Space toggles back OFF when focused
     tg.focused = true
     inp.mouse_just_released = 0
     inp.key_activate = 1
-    let (ch3, _) = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0)
+    let (ch3, _) = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0, mcfg)
     assert ch3 && !tg.value
 
     // Disabled toggle ignores clicks
@@ -182,7 +183,7 @@ test "glass_toggle_meta_ops_and_interaction" {
     inp.key_activate = 0
     inp.mouse_down = 1
     inp.mouse_just_pressed = 1
-    let (chd, _) = vitro_spike.toggle.update_toggle(mut tdis, inp, false, 0.0)
+    let (chd, _) = vitro_spike.toggle.update_toggle(mut tdis, inp, false, 0.0, mcfg)
     assert !chd && !tdis.value
 }
 
@@ -200,20 +201,174 @@ test "glass_slider_meta_ops_step_and_keyboard" {
     assert vitro_spike.slider.snap_value(64.0, 0.0, 100.0, 10.0) == 60.0
     assert vitro_spike.slider.snap_value(66.0, 0.0, 100.0, 10.0) == 70.0
 
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
     let sl = vitro_spike.slider.slider_new("sl_test", "Vol", "%", 100.0, 100.0, 200.0, 0.0, 100.0, 10.0, 50.0, 0, true, 11, false)
     sl.focused = true
     let inp = vitro_spike.host.empty_input()
     inp.dt_sec = 0.0166667
     inp.key_right = 1
-    let (ch1, _) = vitro_spike.slider.update_slider(mut sl, inp, false, 0.0)
+    let (ch1, _) = vitro_spike.slider.update_slider(mut sl, inp, false, 0.0, mcfg)
     assert ch1 && sl.cfg.value == 60.0
 
     inp.key_right = 0
     inp.key_left = 1
-    let (ch2, _) = vitro_spike.slider.update_slider(mut sl, inp, false, 0.0)
+    let (ch2, _) = vitro_spike.slider.update_slider(mut sl, inp, false, 0.0, mcfg)
     assert ch2 && sl.cfg.value == 50.0
 
     // Semantic setter
     vitro_spike.slider.set_slider_value(mut sl, 82.0)
     assert sl.cfg.value == 80.0
+}
+
+test "spring_snaps_to_exact_rest_for_idle_damage_hash" {
+    let s = vitro_spike.spring.preset_toggle_slide(0.0)
+    vitro_spike.spring.retarget(mut s, 1.0)
+    for _ in 0..90 {
+        vitro_spike.spring.step(mut s, 0.0166667)
+    }
+    assert s.value == 1.0
+    assert s.velocity == 0.0
+    assert !vitro_spike.spring.is_moving(s)
+}
+
+test "motion_presets_and_custom_transition" {
+    let calm = vitro_spike.meta.preset_motion_calm()
+    let bal = vitro_spike.meta.preset_motion_balanced()
+    let exp = vitro_spike.meta.preset_motion_expressive()
+    assert calm.preset_id == 0 && bal.preset_id == 1 && exp.preset_id == 2
+    assert calm.lens_refraction_gain < bal.lens_refraction_gain
+    assert bal.lens_refraction_gain < exp.lens_refraction_gain
+
+    // JSON roundtrip
+    let enc = std.json.encode(bal)
+    let dec = std.json.decode<vitro_spike.meta.MotionLensConfig>(enc)?
+    assert dec == bal
+
+    // Manual edit marks preset as Custom (3)
+    let custom = bal
+    vitro_spike.meta.set_motion_prop(mut custom, 0, 1.55)
+    assert custom.preset_id == 3
+    assert custom.lens_refraction_gain == 1.55
+
+    // Meta op validation
+    let mmeta = vitro_spike.meta.motion_lens_meta()
+    assert mmeta.props.len() == 9
+    let bad = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "motion", prop: "lens_refraction_gain", num_value: 9.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(mmeta, bad) is .Some(_)
+}
+
+test "group_freedom_modes_and_meta_ops" {
+    let gmeta = vitro_spike.meta.glass_group_meta()
+    assert gmeta.id == "vitro.glass_group"
+    assert gmeta.props.len() == 6
+    let bad = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "g0", prop: "mode", num_value: 9.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(gmeta, bad) is .Some(_)
+
+    let btns: Vec<vitro_spike.button.GlassButtonState> = []
+    btns.push(vitro_spike.button.button_new("d0", "Capture", 5, 200.0, 128.0, 110.0, 0, 1, 0, false, false, 1, 80.0))
+    btns.push(vitro_spike.button.button_new("d1", "Tune",    6, 315.0, 128.0, 102.0, 0, 1, 0, false, false, 1, 80.0))
+    btns.push(vitro_spike.button.button_new("d2", "Magic",   4, 425.0, 128.0, 108.0, 2, 1, 0, false, false, 1, 80.0))
+    btns.push(vitro_spike.button.button_new("d3", "Pulse",   1, 540.0, 128.0, 106.0, 3, 1, 0, false, false, 1, 80.0))
+
+    // Grid mode (2 cols) arranges 4 items into 2 rows x 2 cols
+    let gcfg = vitro_spike.meta.default_group_config()
+    gcfg.mode = 3
+    gcfg.grid_cols = 2
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, -1, 1280.0)
+    assert btns[0].pos_spring.y.target == btns[1].pos_spring.y.target
+    assert btns[2].pos_spring.y.target > btns[0].pos_spring.y.target
+
+    // Free mode splits a button dragged far horizontally
+    gcfg.mode = 4
+    btns[3].cx = 900.0
+    btns[3].cy = 128.0
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, 3, 1280.0)
+    assert !btns[3].in_group
+}
+
+test "v041_nan_rejected_in_validate_prop_op" {
+    let meta = vitro_spike.meta.glass_slider_meta()
+    let zero: f32 = 0.0
+    let nan_val = zero / zero
+    let nan_op = vitro_spike.ops.SceneOp {
+        op: "set_prop",
+        node_id: "sl_volume",
+        prop: "value",
+        num_value: nan_val,
+        str_value: "",
+    }
+    let res = vitro_spike.ops.validate_prop_op(meta, nan_op)
+    assert res is .Some(err) && err.code == "PROP_OUT_OF_RANGE"
+}
+
+test "v041_toggle_midflight_drag_origin_and_momentum_threshold" {
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    let tg = vitro_spike.toggle.toggle_new("tg_mid", "Wi-Fi", 100.0, 100.0, false, 0, false)
+    // Simulate toggle mid-flight at 0.55 while boolean value is still false
+    tg.thumb_spring.value = 0.55
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.mouse_x = 120.0
+    inp.mouse_y = 116.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0, mcfg)
+    assert tg.drag_start_norm > 0.54 && tg.drag_start_norm < 0.56
+
+    // Drag +6px right -> should advance from 0.55, NOT jump back to 0.0
+    inp.mouse_just_pressed = 0
+    inp.mouse_x = 126.0
+    let _ = vitro_spike.toggle.update_toggle(mut tg, inp, false, 50.0, mcfg)
+    assert tg.dragging
+    assert tg.drag_norm > 0.70
+
+    // Release with a slight negative jitter (-200 px/s) while at drag_norm > 0.75:
+    // momentum-assisted projection (0.78 - 0.16 = 0.62 >= 0.5) must NOT bias-flip back to OFF
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (ch, _) = vitro_spike.toggle.update_toggle(mut tg, inp, false, -200.0, mcfg)
+    assert ch && tg.value
+}
+
+test "v041_slider_negative_and_fractional_rounding" {
+    assert vitro_spike.slider.snap_value(-2.3, -10.0, 10.0, 0.5) == -2.5
+    assert vitro_spike.slider.snap_value(-2.2, -10.0, 10.0, 0.5) == -2.0
+    assert vitro_spike.slider.format_slider_value(-2.5, 0.5, "dB") == "-2.5dB"
+    assert vitro_spike.slider.format_slider_value(-10.0, 1.0, "%") == "-10%"
+    assert vitro_spike.slider.format_slider_value(-0.25, 0.05, "") == "-0.25"
+}
+
+test "v041_button_zero_dead_zone_and_adaptive_dock_k" {
+    // 5.5px travel on draggable button must still fire click (no 5..8px dead zone)
+    let drop = vitro_spike.button.button_new("d_dz", "Tune", 6, 300.0, 128.0, 100.0, 0, 1, 0, false, false, 1, 26.0)
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.mouse_x = 300.0
+    inp.mouse_y = 128.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0)
+    inp.mouse_just_pressed = 0
+    inp.mouse_x = 305.5
+    let _ = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0)
+    assert !drop.dragging
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (fired, rel) = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0)
+    assert fired && !rel
+
+    // Adaptive k: docked at rest uses <= 26.0; dragging/stretching boosts > 50.0
+    let btns: Vec<vitro_spike.button.GlassButtonState> = []
+    btns.push(vitro_spike.button.button_new("d0", "Capture", 5, 200.0, 128.0, 100.0, 0, 1, 0, false, false, 1, 26.0))
+    btns.push(vitro_spike.button.button_new("d1", "Tune",    6, 304.0, 128.0, 100.0, 0, 1, 0, false, false, 1, 26.0))
+    btns.push(vitro_spike.button.button_new("d2", "Magic",   4, 408.0, 128.0, 100.0, 2, 1, 0, false, false, 1, 26.0))
+    btns.push(vitro_spike.button.button_new("d3", "Pulse",   1, 512.0, 128.0, 100.0, 3, 1, 0, false, false, 1, 26.0))
+    let gcfg = vitro_spike.meta.default_group_config()
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, -1, 1280.0)
+    assert btns[0].merge_spring.target <= 26.0
+
+    btns[2].dragging = true
+    btns[2].cy = 152.0
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, -1, 1280.0)
+    assert btns[2].merge_spring.target > 50.0
 }

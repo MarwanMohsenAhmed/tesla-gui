@@ -34,13 +34,43 @@ fn abs_f32(v: f32) -> f32 {
     if v < 0.0 { 0.0 - v } else { v }
 }
 
+fn round_nearest_i64(v: f32) -> i64 {
+    if v >= 0.0 { (v + 0.5).to_i64() } else { (v - 0.5).to_i64() }
+}
+
 pub fn snap_value(val: f32, min_v: f32, max_v: f32, step: f32) -> f32 {
     let clamped = clamp_f32(val, min_v, max_v)
     if step <= 0.0001 {
         return clamped
     }
-    let steps = ((clamped - min_v) / step + 0.5).to_i64()
+    let steps = round_nearest_i64((clamped - min_v) / step)
     clamp_f32(min_v + steps.to_f32() * step, min_v, max_v)
+}
+
+pub fn format_slider_value(val: f32, step: f32, unit: str) -> str {
+    if step > 0.0001 && step < 0.1 {
+        let scaled = round_nearest_i64(val * 100.0)
+        let neg = scaled < 0
+        let a = if neg { 0 - scaled } else { scaled }
+        let whole = a / 100
+        let frac = a % 100
+        let sign = if neg { "-" } else { "" }
+        if frac < 10 {
+            return "${sign}${whole}.0${frac}${unit}"
+        }
+        return "${sign}${whole}.${frac}${unit}"
+    }
+    if step > 0.0001 && step < 1.0 {
+        let scaled = round_nearest_i64(val * 10.0)
+        let neg = scaled < 0
+        let a = if neg { 0 - scaled } else { scaled }
+        let whole = a / 10
+        let frac = a % 10
+        let sign = if neg { "-" } else { "" }
+        return "${sign}${whole}.${frac}${unit}"
+    }
+    let iv = round_nearest_i64(val)
+    "${iv}${unit}"
 }
 
 pub fn value_to_norm(val: f32, min_v: f32, max_v: f32) -> f32 {
@@ -126,7 +156,11 @@ pub fn update_slider(
     inp: vitro_spike.host.VitroInput,
     ui_consumed: bool,
     vel_x: f32,
+    mcfg: vitro_spike.meta.MotionLensConfig,
 ) -> (bool, bool) {
+    vitro_spike.spring.retune_response(mut sl.thumb_spring, mcfg.slider_thumb_response, 0.86)
+    vitro_spike.spring.retune_response(mut sl.lens_spring, mcfg.lens_expand_response, mcfg.lens_expand_damping)
+    vitro_spike.spring.retune_response(mut sl.stretch_spring, mcfg.stretch_decay_response, 0.70)
     // Returns (changed, consumed_pointer)
     let hit_y_pad: f32 = 16.0
     let inside = !ui_consumed &&
@@ -170,7 +204,7 @@ pub fn update_slider(
             }
             let target_n = value_to_norm(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val)
             vitro_spike.spring.retarget(mut sl.thumb_spring, target_n)
-            let stretch_t = clamp_f32(abs_f32(vel_x) * 0.00034, 0.0, 0.25)
+            let stretch_t = clamp_f32(abs_f32(vel_x) * 0.00034 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
             vitro_spike.spring.retarget(mut sl.stretch_spring, stretch_t)
         }
 
@@ -224,6 +258,7 @@ pub fn update_slider(
 pub fn draw_slider(
     sl: GlassSliderState,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
     let t = clamp_f32(sl.thumb_spring.value, 0.0, 1.0)
@@ -233,9 +268,8 @@ pub fn draw_slider(
     let alpha_mul: f32 = if sl.cfg.disabled { 0.42 } else { 1.0 }
 
     // 1. Label + live numeric value above track
-    let val_i = (sl.cfg.value + 0.5).to_i64()
     vitro_spike.host.draw_text(sl.x, sl.y - 24.0, 1.45, sl.label, 0.94, 0.96, 1.0, 0.92 * alpha_mul)
-    let val_str = "${val_i}${sl.unit}"
+    let val_str = format_slider_value(sl.cfg.value, sl.cfg.step, sl.unit)
     let val_w = val_str.len().to_f32() * 6.0 * 1.40
     vitro_spike.host.draw_text(sl.x + sl.width - val_w, sl.y - 24.0, 1.40, val_str, fr, fg, fb, 0.98 * alpha_mul)
 
@@ -312,14 +346,14 @@ pub fn draw_slider(
 
     // 6. LiquidLens Thumb (group_id = 2: drawn ON TOP of track & ticks in Step 6!)
     let lens_amt = clamp_f32(sl.lens_spring.value, 0.0, 1.2)
-    let vel_stretch = clamp_f32(sl.stretch_spring.value + abs_f32(sl.thumb_spring.velocity) * 0.025, 0.0, 0.26)
+    let vel_stretch = clamp_f32(sl.stretch_spring.value + abs_f32(sl.thumb_spring.velocity) * 0.025 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
     let pill = vitro_spike.host.VitroGlassPill {
         cx: thumb_cx,
         cy: sl.y,
         half_w: 15.0,
         half_h: 11.0,
         radius: 11.0,
-        refraction_strength: glass_cfg.refraction_strength * 1.25,
+        refraction_strength: glass_cfg.refraction_strength * mcfg.lens_refraction_gain,
         bevel_width_px: 12.0,
         blur_mix: 0.10,
         rim_intensity: 1.50,

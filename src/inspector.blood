@@ -1,17 +1,22 @@
 namespace vitro_spike.inspector
 
-// Dogfood Live Tuning Panel, Save Verified PNG button, Status Toast & FPS/p50/p95 HUD
+// Dogfood Live Tuning Inspector (Glass | Motion | Group tabs), Presets, Freedom Mode Switcher,
+// Save Verified PNG button, Status Toast & FPS/p50/p95 HUD (v0.4.0)
 
 @derive(Copy)
 pub struct InspectorState {
+    pub active_tab: i32,         // 0=Glass, 1=Motion, 2=Group
     pub active_slider: i64,
     pub save_png_requested: bool,
+    pub reset_requested: bool,
 }
 
 pub fn inspector_new() -> InspectorState {
     InspectorState {
+        active_tab: 0,
         active_slider: -1,
         save_png_requested: false,
+        reset_requested: false,
     }
 }
 
@@ -42,126 +47,294 @@ fn push_box(x: f32, y: f32, w: f32, h: f32, radius: f32, r: f32, g: f32, b: f32,
     })
 }
 
+fn hit_rect(inp: vitro_spike.host.VitroInput, x: f32, y: f32, w: f32, h: f32) -> bool {
+    inp.mouse_x >= x && inp.mouse_x <= x + w && inp.mouse_y >= y && inp.mouse_y <= y + h
+}
+
+fn preset_label(preset_id: i32) -> str {
+    match preset_id {
+        0 => "Calm",
+        1 => "Balanced",
+        2 => "Expressive",
+        _ => "Custom",
+    }
+}
+
+// Compact Freedom Mode quick-switcher bar above the 4-button joinable group
+pub fn update_and_draw_mode_bar(
+    mut gcfg: vitro_spike.meta.GroupFreedomConfig,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    win_w: f32,
+) -> (bool, str) needs { vitro_spike.host.VitroHost } {
+    let work_cx = (win_w - 310.0) * 0.5
+    let bar_w: f32 = 382.0
+    let bar_h: f32 = 28.0
+    let bx = work_cx - bar_w * 0.5
+    let by: f32 = 20.0
+    let consumed = false
+    let msg: str = ""
+
+    push_box(bx - 4.0, by - 3.0, bar_w + 8.0, bar_h + 6.0, 14.0, 0.07, 0.09, 0.14, 0.84, 1.0, 1.0, 1.0, 1.0, 0.20)
+
+    let labels: Vec<str> = ["Dock", "Stack H", "Stack V", "Grid", "Free"]
+    let cell_w = bar_w / 5.0
+    for m in 0..5 {
+        let cx = bx + m.to_f32() * cell_w
+        let active = gcfg.mode == m.to_i32()
+        if active {
+            push_box(cx + 2.0, by + 1.0, cell_w - 4.0, bar_h - 2.0, 11.0, 0.18, 0.54, 0.96, 0.94, 1.0, 1.0, 1.0, 1.0, 0.35)
+        }
+        let lbl = labels[m]
+        let lw = lbl.len().to_f32() * 6.0 * 1.2
+        vitro_spike.host.draw_text(cx + (cell_w - lw) * 0.5, by + 9.0, 1.2, lbl, 0.96, 0.98, 1.0, if active { 1.0 } else { 0.72 })
+
+        if !ui_consumed && inp.mouse_just_pressed != 0 && hit_rect(inp, cx, by, cell_w, bar_h) {
+            gcfg.mode = m.to_i32()
+            consumed = true
+            msg = "Freedom Mode: ${lbl}"
+        }
+    }
+
+    (consumed, msg)
+}
+
 pub fn update_and_draw_inspector(
     mut ist: InspectorState,
     mut cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut mcfg: vitro_spike.meta.MotionLensConfig,
+    mut gcfg: vitro_spike.meta.GroupFreedomConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
-    meta: vitro_spike.meta.ComponentMeta,
+    glass_meta: vitro_spike.meta.ComponentMeta,
+    motion_meta: vitro_spike.meta.ComponentMeta,
+    group_meta: vitro_spike.meta.ComponentMeta,
     inp: vitro_spike.host.VitroInput,
 ) -> bool needs { vitro_spike.host.VitroHost } {
     let win_w = inp.window_width.to_f32()
-    let panel_w: f32 = 292.0
-    let panel_h: f32 = 568.0
-    let px = win_w - panel_w - 18.0
-    let py: f32 = 18.0
+    let panel_w: f32 = 294.0
+    let panel_h: f32 = 640.0
+    let px = win_w - panel_w - 16.0
+    let py: f32 = 16.0
     let mut_consumed = false
     ist.save_png_requested = false
+    ist.reset_requested = false
 
     vitro_spike.meta.register_node(mut reg, "inspector_panel", "Inspector", px, py, panel_w, panel_h)
+    push_box(px, py, panel_w, panel_h, 18.0, 0.08, 0.09, 0.13, 0.90, 1.2, 1.0, 1.0, 1.0, 0.22)
 
-    push_box(px, py, panel_w, panel_h, 18.0, 0.08, 0.09, 0.13, 0.88, 1.2, 1.0, 1.0, 1.0, 0.22)
+    vitro_spike.host.draw_text(px + 16.0, py + 14.0, 1.9, "INSPECTOR", 0.96, 0.97, 1.0, 0.98)
+    vitro_spike.host.draw_text(px + 16.0, py + 35.0, 1.25, "Node: ${reg.selected_id}", 0.48, 0.78, 1.0, 0.95)
+    vitro_spike.host.draw_text(px + 16.0, py + 50.0, 1.15, "Vitro v0.4 | Freedom + Presets", 0.70, 0.74, 0.82, 0.90)
 
-    vitro_spike.host.draw_text(px + 16.0, py + 16.0, 2.0, "INSPECTOR", 0.96, 0.97, 1.0, 0.98)
-    vitro_spike.host.draw_text(px + 16.0, py + 38.0, 1.35, "Node: ${reg.selected_id}", 0.48, 0.78, 1.0, 0.95)
-    vitro_spike.host.draw_text(px + 16.0, py + 54.0, 1.25, "Vitro v0.3 | LiquidLens", 0.70, 0.74, 0.82, 0.90)
+    // 3 Inspector Tabs: Glass | Motion | Group
+    let track_x = px + 14.0
+    let track_w = panel_w - 28.0
+    let tab_y = py + 68.0
+    let tab_h: f32 = 26.0
+    let tab_w = (track_w - 8.0) / 3.0
+    let tab_names: Vec<str> = ["Glass", "Motion", "Group"]
+    for t in 0..3 {
+        let tx = track_x + t.to_f32() * (tab_w + 4.0)
+        let sel = ist.active_tab == t.to_i32()
+        let bg_r: f32 = if sel { 0.18 } else { 0.16 }
+        let bg_g: f32 = if sel { 0.52 } else { 0.18 }
+        let bg_b: f32 = if sel { 0.94 } else { 0.24 }
+        push_box(tx, tab_y, tab_w, tab_h, 8.0, bg_r, bg_g, bg_b, if sel { 0.95 } else { 0.75 }, 1.0, 1.0, 1.0, 1.0, if sel { 0.35 } else { 0.14 })
+        let tn = tab_names[t]
+        let tnw = tn.len().to_f32() * 6.0 * 1.25
+        vitro_spike.host.draw_text(tx + (tab_w - tnw) * 0.5, tab_y + 8.0, 1.25, tn, 0.98, 0.99, 1.0, if sel { 1.0 } else { 0.75 })
+        if inp.mouse_just_pressed != 0 && hit_rect(inp, tx, tab_y, tab_w, tab_h) {
+            ist.active_tab = t.to_i32()
+            ist.active_slider = -1
+            mut_consumed = true
+        }
+    }
 
-    push_box(px + 14.0, py + 74.0, panel_w - 28.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.14, 0.0, 0.0, 0.0, 0.0, 0.0)
+    push_box(track_x, py + 100.0, track_w, 1.0, 0.0, 1.0, 1.0, 1.0, 0.14, 0.0, 0.0, 0.0, 0.0, 0.0)
 
-    let track_x = px + 16.0
-    let track_w = panel_w - 32.0
-    let row_y = py + 86.0
-
-    if inp.mouse_just_released != 0 {
+    if inp.mouse_just_released != 0 || inp.mouse_down == 0 {
         ist.active_slider = -1
     }
 
-    let n_props = meta.props.len()
-    for i in 0..n_props {
-        let prop = meta.props[i]
-        let cur_y = row_y + i.to_f32() * 50.0
-        let sl_y = cur_y + 20.0
-        let sl_h: f32 = 16.0
+    if ist.active_tab == 0 {
+        // --- TAB 0: GLASS MATERIAL (7 sliders) ---
+        let row_y = py + 110.0
+        for i in 0..glass_meta.props.len() {
+            let prop = glass_meta.props[i]
+            let cur_y = row_y + i.to_f32() * 52.0
+            let sl_y = cur_y + 20.0
+            vitro_spike.meta.register_node(mut reg, "slider_${prop.key}", "Slider", track_x, cur_y, track_w, 42.0)
 
-        vitro_spike.meta.register_node(mut reg, "slider_${prop.key}", "Slider", track_x, cur_y, track_w, 42.0)
-
-        if inp.mouse_just_pressed != 0 {
-            if inp.mouse_x >= track_x - 6.0 && inp.mouse_x <= track_x + track_w + 6.0 &&
-               inp.mouse_y >= sl_y - 6.0 && inp.mouse_y <= sl_y + sl_h + 6.0 {
+            if inp.mouse_just_pressed != 0 && hit_rect(inp, track_x - 6.0, sl_y - 6.0, track_w + 12.0, 26.0) {
                 ist.active_slider = i.to_i64()
+                mut_consumed = true
+            }
+            if ist.active_slider == i.to_i64() && inp.mouse_down != 0 {
+                let t = clamp_f32((inp.mouse_x - track_x) / track_w, 0.0, 1.0)
+                vitro_spike.meta.set_prop_value(mut cfg, i, prop.min_val + t * (prop.max_val - prop.min_val))
+                mut_consumed = true
+            }
+            let draw_val = vitro_spike.meta.get_prop_value(cfg, i)
+            let draw_norm = clamp_f32((draw_val - prop.min_val) / (prop.max_val - prop.min_val), 0.0, 1.0)
+            vitro_spike.host.draw_text(track_x, cur_y, 1.35, prop.label, 0.90, 0.92, 0.96, 0.95)
+            let v_str = fmt_f32_2(draw_val)
+            vitro_spike.host.draw_text(track_x + track_w - 64.0, cur_y, 1.35, "${v_str}${prop.unit}", 0.55, 0.85, 1.0, 0.95)
+            push_box(track_x, sl_y + 5.0, track_w, 6.0, 3.0, 1.0, 1.0, 1.0, 0.16, 0.0, 0.0, 0.0, 0.0, 0.0)
+            let fill_w = if draw_norm * track_w < 6.0 { 6.0 } else { draw_norm * track_w }
+            push_box(track_x, sl_y + 5.0, fill_w, 6.0, 3.0, 0.24, 0.64, 1.0, 0.95, 0.0, 0.0, 0.0, 0.0, 0.0)
+            let kx = track_x + draw_norm * (track_w - 14.0)
+            push_box(kx, sl_y + 1.0, 14.0, 14.0, 7.0, 0.98, 0.99, 1.0, 1.0, 1.0, 0.15, 0.35, 0.70, 0.85)
+        }
+    } else if ist.active_tab == 1 {
+        // --- TAB 1: MOTION & LIQUIDLENS PRESETS + 9 LIVE SLIDERS ---
+        let p_lbl = preset_label(mcfg.preset_id)
+        vitro_spike.host.draw_text(track_x, py + 108.0, 1.25, "Preset: ${p_lbl}", 0.45, 0.95, 0.72, 0.98)
+
+        let pbtn_y = py + 126.0
+        let pbtn_w = (track_w - 8.0) / 3.0
+        let pnames: Vec<str> = ["Calm", "Balanced", "Express"]
+        for p in 0..3 {
+            let pbx = track_x + p.to_f32() * (pbtn_w + 4.0)
+            let active = mcfg.preset_id == p.to_i32()
+            push_box(pbx, pbtn_y, pbtn_w, 24.0, 7.0,
+                if active { 0.16 } else { 0.18 },
+                if active { 0.66 } else { 0.20 },
+                if active { 0.46 } else { 0.26 },
+                0.92, 1.0, 1.0, 1.0, 1.0, if active { 0.40 } else { 0.16 })
+            let pn = pnames[p]
+            let pnw = pn.len().to_f32() * 6.0 * 1.15
+            vitro_spike.host.draw_text(pbx + (pbtn_w - pnw) * 0.5, pbtn_y + 7.0, 1.15, pn, 0.98, 1.0, 0.99, 1.0)
+            if inp.mouse_just_pressed != 0 && hit_rect(inp, pbx, pbtn_y, pbtn_w, 24.0) {
+                if p == 0 { mcfg = vitro_spike.meta.preset_motion_calm() }
+                else if p == 1 { mcfg = vitro_spike.meta.preset_motion_balanced() }
+                else { mcfg = vitro_spike.meta.preset_motion_expressive() }
                 mut_consumed = true
             }
         }
 
-        if ist.active_slider == i.to_i64() && inp.mouse_down != 0 {
-            let t = clamp_f32((inp.mouse_x - track_x) / track_w, 0.0, 1.0)
-            let new_val = prop.min_val + t * (prop.max_val - prop.min_val)
-            vitro_spike.meta.set_prop_value(mut cfg, i, new_val)
-            mut_consumed = true
+        let row_y = py + 160.0
+        for i in 0..motion_meta.props.len() {
+            let prop = motion_meta.props[i]
+            let cur_y = row_y + i.to_f32() * 38.0
+            let sl_y = cur_y + 16.0
+            let sid = 100 + i.to_i64()
+            vitro_spike.meta.register_node(mut reg, "motion_${prop.key}", "Slider", track_x, cur_y, track_w, 34.0)
+
+            if inp.mouse_just_pressed != 0 && hit_rect(inp, track_x - 6.0, sl_y - 5.0, track_w + 12.0, 22.0) {
+                ist.active_slider = sid
+                mut_consumed = true
+            }
+            if ist.active_slider == sid && inp.mouse_down != 0 {
+                let t = clamp_f32((inp.mouse_x - track_x) / track_w, 0.0, 1.0)
+                vitro_spike.meta.set_motion_prop(mut mcfg, i, prop.min_val + t * (prop.max_val - prop.min_val))
+                mut_consumed = true
+            }
+            let draw_val = vitro_spike.meta.get_motion_prop(mcfg, i)
+            let draw_norm = clamp_f32((draw_val - prop.min_val) / (prop.max_val - prop.min_val), 0.0, 1.0)
+            vitro_spike.host.draw_text(track_x, cur_y, 1.2, prop.label, 0.90, 0.92, 0.96, 0.95)
+            let v_str = fmt_f32_2(draw_val)
+            vitro_spike.host.draw_text(track_x + track_w - 58.0, cur_y, 1.2, "${v_str}${prop.unit}", 0.45, 0.92, 0.78, 0.95)
+            push_box(track_x, sl_y + 4.0, track_w, 5.0, 2.5, 1.0, 1.0, 1.0, 0.16, 0.0, 0.0, 0.0, 0.0, 0.0)
+            let fill_w = if draw_norm * track_w < 5.0 { 5.0 } else { draw_norm * track_w }
+            push_box(track_x, sl_y + 4.0, fill_w, 5.0, 2.5, 0.22, 0.80, 0.56, 0.95, 0.0, 0.0, 0.0, 0.0, 0.0)
+            let kx = track_x + draw_norm * (track_w - 12.0)
+            push_box(kx, sl_y + 0.5, 12.0, 12.0, 6.0, 0.98, 0.99, 1.0, 1.0, 1.0, 0.15, 0.55, 0.40, 0.85)
+        }
+    } else {
+        // --- TAB 2: GROUP FREEDOM MODES & PARAMETERS ---
+        let mname = vitro_spike.group.mode_name(gcfg.mode)
+        vitro_spike.host.draw_text(track_x, py + 110.0, 1.35, "Freedom Mode: ${mname}", 1.0, 0.78, 0.36, 0.98)
+
+        let mnames: Vec<str> = ["Dock", "Stk-H", "Stk-V", "Grid", "Free"]
+        let mbw = (track_w - 16.0) / 5.0
+        let mby = py + 132.0
+        for m in 0..5 {
+            let mbx = track_x + m.to_f32() * (mbw + 4.0)
+            let active = gcfg.mode == m.to_i32()
+            push_box(mbx, mby, mbw, 26.0, 7.0,
+                if active { 0.92 } else { 0.18 },
+                if active { 0.54 } else { 0.20 },
+                if active { 0.14 } else { 0.26 },
+                0.94, 1.0, 1.0, 1.0, 1.0, if active { 0.42 } else { 0.16 })
+            let mn = mnames[m]
+            let mnw = mn.len().to_f32() * 6.0 * 1.05
+            vitro_spike.host.draw_text(mbx + (mbw - mnw) * 0.5, mby + 9.0, 1.05, mn, 1.0, 1.0, 1.0, 1.0)
+            if inp.mouse_just_pressed != 0 && hit_rect(inp, mbx, mby, mbw, 26.0) {
+                gcfg.mode = m.to_i32()
+                mut_consumed = true
+            }
         }
 
-        let draw_val = vitro_spike.meta.get_prop_value(cfg, i)
-        let draw_norm = clamp_f32((draw_val - prop.min_val) / (prop.max_val - prop.min_val), 0.0, 1.0)
+        // First 5 properties of glass_group_meta (Stickiness, Split Dist, Snap Spring, Drag Resist, Grid Cols)
+        let row_y = py + 174.0
+        for i in 0..5 {
+            let prop = group_meta.props[i]
+            let cur_y = row_y + i.to_f32() * 54.0
+            let sl_y = cur_y + 20.0
+            let sid = 200 + i.to_i64()
+            vitro_spike.meta.register_node(mut reg, "group_${prop.key}", "Slider", track_x, cur_y, track_w, 42.0)
 
-        vitro_spike.host.draw_text(track_x, cur_y, 1.4, prop.label, 0.90, 0.92, 0.96, 0.95)
-        let v_str = fmt_f32_2(draw_val)
-        vitro_spike.host.draw_text(track_x + track_w - 68.0, cur_y, 1.4, "${v_str}${prop.unit}", 0.55, 0.85, 1.0, 0.95)
-
-        push_box(track_x, sl_y + 5.0, track_w, 6.0, 3.0, 1.0, 1.0, 1.0, 0.16, 0.0, 0.0, 0.0, 0.0, 0.0)
-        let fill_w = if draw_norm * track_w < 6.0 { 6.0 } else { draw_norm * track_w }
-        push_box(track_x, sl_y + 5.0, fill_w, 6.0, 3.0, 0.24, 0.64, 1.0, 0.95, 0.0, 0.0, 0.0, 0.0, 0.0)
-        let kx = track_x + draw_norm * (track_w - 14.0)
-        push_box(kx, sl_y + 1.0, 14.0, 14.0, 7.0, 0.98, 0.99, 1.0, 1.0, 1.0, 0.15, 0.35, 0.70, 0.85)
+            if inp.mouse_just_pressed != 0 && hit_rect(inp, track_x - 6.0, sl_y - 6.0, track_w + 12.0, 26.0) {
+                ist.active_slider = sid
+                mut_consumed = true
+            }
+            if ist.active_slider == sid && inp.mouse_down != 0 {
+                let t = clamp_f32((inp.mouse_x - track_x) / track_w, 0.0, 1.0)
+                vitro_spike.meta.set_group_prop(mut gcfg, i, prop.min_val + t * (prop.max_val - prop.min_val))
+                mut_consumed = true
+            }
+            let draw_val = vitro_spike.meta.get_group_prop(gcfg, i)
+            let draw_norm = clamp_f32((draw_val - prop.min_val) / (prop.max_val - prop.min_val), 0.0, 1.0)
+            vitro_spike.host.draw_text(track_x, cur_y, 1.35, prop.label, 0.90, 0.92, 0.96, 0.95)
+            let v_str = fmt_f32_2(draw_val)
+            vitro_spike.host.draw_text(track_x + track_w - 64.0, cur_y, 1.35, "${v_str}${prop.unit}", 1.0, 0.78, 0.36, 0.95)
+            push_box(track_x, sl_y + 5.0, track_w, 6.0, 3.0, 1.0, 1.0, 1.0, 0.16, 0.0, 0.0, 0.0, 0.0, 0.0)
+            let fill_w = if draw_norm * track_w < 6.0 { 6.0 } else { draw_norm * track_w }
+            push_box(track_x, sl_y + 5.0, fill_w, 6.0, 3.0, 0.96, 0.60, 0.16, 0.95, 0.0, 0.0, 0.0, 0.0, 0.0)
+            let kx = track_x + draw_norm * (track_w - 14.0)
+            push_box(kx, sl_y + 1.0, 14.0, 14.0, 7.0, 0.98, 0.99, 1.0, 1.0, 1.0, 0.75, 0.45, 0.12, 0.85)
+        }
     }
 
-    let btn_y = py + panel_h - 118.0
+    // Bottom Action Buttons (always visible across all 3 tabs)
+    let btn_y = py + panel_h - 110.0
     let btn_w = (track_w - 10.0) * 0.5
-    let btn_h: f32 = 30.0
+    let btn_h: f32 = 28.0
 
     let var_label = if cfg.variant == 0 { "Mode: Regular" } else { "Mode: Clear" }
     let vr = if cfg.variant == 0 { 0.18 } else { 0.22 }
     let vg = if cfg.variant == 0 { 0.48 } else { 0.62 }
     let vb = if cfg.variant == 0 { 0.92 } else { 0.52 }
     push_box(track_x, btn_y, btn_w, btn_h, 8.0, vr, vg, vb, 0.90, 1.0, 1.0, 1.0, 0.28, 0.85)
-    vitro_spike.host.draw_text(track_x + 8.0, btn_y + 10.0, 1.3, var_label, 1.0, 1.0, 1.0, 1.0)
-
-    if inp.mouse_just_pressed != 0 {
-        if inp.mouse_x >= track_x && inp.mouse_x <= track_x + btn_w &&
-           inp.mouse_y >= btn_y && inp.mouse_y <= btn_y + btn_h {
-            cfg.variant = if cfg.variant == 0 { 1 } else { 0 }
-            mut_consumed = true
-        }
+    vitro_spike.host.draw_text(track_x + 8.0, btn_y + 9.0, 1.25, var_label, 1.0, 1.0, 1.0, 1.0)
+    if inp.mouse_just_pressed != 0 && hit_rect(inp, track_x, btn_y, btn_w, btn_h) {
+        cfg.variant = if cfg.variant == 0 { 1 } else { 0 }
+        mut_consumed = true
     }
 
     let rx = track_x + btn_w + 10.0
     push_box(rx, btn_y, btn_w, btn_h, 8.0, 0.22, 0.24, 0.30, 0.90, 1.0, 1.0, 1.0, 1.0, 0.24)
-    vitro_spike.host.draw_text(rx + 28.0, btn_y + 10.0, 1.3, "Reset [0]", 0.95, 0.96, 0.98, 0.95)
-
-    if inp.mouse_just_pressed != 0 {
-        if inp.mouse_x >= rx && inp.mouse_x <= rx + btn_w &&
-           inp.mouse_y >= btn_y && inp.mouse_y <= btn_y + btn_h {
-            cfg = vitro_spike.meta.default_glass_config()
-            mut_consumed = true
-        }
+    vitro_spike.host.draw_text(rx + 28.0, btn_y + 9.0, 1.25, "Reset [0]", 0.95, 0.96, 0.98, 0.95)
+    if inp.mouse_just_pressed != 0 && hit_rect(inp, rx, btn_y, btn_w, btn_h) {
+        cfg = vitro_spike.meta.default_glass_config()
+        mcfg = vitro_spike.meta.preset_motion_balanced()
+        gcfg = vitro_spike.meta.default_group_config()
+        ist.reset_requested = true
+        mut_consumed = true
     }
 
-    let png_y = py + panel_h - 78.0
-    push_box(track_x, png_y, track_w, 32.0, 8.0, 0.14, 0.56, 0.38, 0.92, 1.0, 0.55, 1.0, 0.78, 0.55)
-    vitro_spike.host.draw_text(track_x + 56.0, png_y + 11.0, 1.35, "Save Verified PNG [S]", 0.98, 1.0, 0.99, 1.0)
-    if inp.mouse_just_pressed != 0 {
-        if inp.mouse_x >= track_x && inp.mouse_x <= track_x + track_w &&
-           inp.mouse_y >= png_y && inp.mouse_y <= png_y + 32.0 {
-            ist.save_png_requested = true
-            mut_consumed = true
-        }
+    let png_y = py + panel_h - 74.0
+    push_box(track_x, png_y, track_w, 30.0, 8.0, 0.14, 0.56, 0.38, 0.92, 1.0, 0.55, 1.0, 0.78, 0.55)
+    vitro_spike.host.draw_text(track_x + 56.0, png_y + 10.0, 1.3, "Save Verified PNG [S]", 0.98, 1.0, 0.99, 1.0)
+    if inp.mouse_just_pressed != 0 && hit_rect(inp, track_x, png_y, track_w, 30.0) {
+        ist.save_png_requested = true
+        mut_consumed = true
     }
 
-    vitro_spike.host.draw_text(track_x, py + panel_h - 34.0, 1.15, "[Tab] Focus | [Space] Press | [L] Spin", 0.65, 0.70, 0.78, 0.90)
+    vitro_spike.host.draw_text(track_x, py + panel_h - 32.0, 1.1, "[Tab] Focus | [Space] Act | [L] Spin", 0.65, 0.70, 0.78, 0.90)
 
-    if inp.mouse_just_pressed != 0 {
-        if inp.mouse_x >= px && inp.mouse_x <= px + panel_w &&
-           inp.mouse_y >= py && inp.mouse_y <= py + panel_h {
-            mut_consumed = true
-        }
+    if inp.mouse_just_pressed != 0 && hit_rect(inp, px, py, panel_w, panel_h) {
+        mut_consumed = true
     }
 
     mut_consumed
@@ -207,12 +380,12 @@ pub fn draw_status_toast(
         return
     }
     let bx: f32 = 16.0
-    let bw: f32 = 468.0
+    let bw: f32 = 520.0
     let bh: f32 = 34.0
     let by = win_h - bh - 16.0
     let br = if is_error { 0.98 } else { 0.32 }
     let bg = if is_error { 0.30 } else { 0.92 }
     let bb = if is_error { 0.32 } else { 0.62 }
     push_box(bx, by, bw, bh, 10.0, 0.06, 0.08, 0.12, 0.88, 1.2, br, bg, bb, 0.72)
-    vitro_spike.host.draw_text(bx + 14.0, by + 12.0, 1.35, message, br, bg, bb, 1.0)
+    vitro_spike.host.draw_text(bx + 14.0, by + 12.0, 1.3, message, br, bg, bb, 1.0)
 }

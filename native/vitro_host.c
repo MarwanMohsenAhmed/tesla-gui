@@ -217,8 +217,8 @@ typedef struct VitroState {
     WGPUTextureFormat surface_format;
     WGPUSampler lin_sampler;
 
-    WGPUTexture scene_tex, half_tex, qtr_tex, blur_tex, offscreen_tex;
-    WGPUTextureView scene_view, half_view, qtr_view, blur_view, offscreen_view;
+    WGPUTexture scene_tex, half_tex, qtr_tex, blur_tex, offscreen_tex, ui_snap_tex;
+    WGPUTextureView scene_view, half_view, qtr_view, blur_view, offscreen_view, ui_snap_view;
 
     WGPUBuffer scene_ubo, blur_down1_ubo, blur_down2_ubo, blur_up1_ubo, blur_up2_ubo;
     WGPUBuffer glass_ubo, ui_sbo;
@@ -228,7 +228,7 @@ typedef struct VitroState {
     WGPURenderPipeline ui_rect_pipe, ui_glyph_pipe;
 
     WGPUBindGroupLayout scene_bgl, kawase_bgl, blit_bgl, glass_bgl, ui_bgl;
-    WGPUBindGroup scene_bg, down1_bg, down2_bg, up1_bg, up2_bg, blit_bg, glass_bg, ui_bg;
+    WGPUBindGroup scene_bg, down1_bg, down2_bg, up1_bg, up2_bg, blit_bg, ui_snap_blit_bg, glass_bg, lens_bg, ui_bg;
 
     GlassUniformsGPU glass_cpu;
     UiStorageGPU ui_cpu;
@@ -350,7 +350,7 @@ static int init_win32_window(int32_t w, int32_t h) {
     RECT rc = {0, 0, w, h};
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
     G.hwnd = CreateWindowExA(0, wc.lpszClassName,
-        "vitro v0.2.1 - Instanced Liquid Glass + Water-Droplet Merge/Split",
+        "vitro v0.4.1 - Liquid Glass UI (Freedom Modes + Real-Refraction LiquidLens)",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
         NULL, NULL, G.hinst, NULL);
@@ -423,17 +423,21 @@ static void release_render_targets(void) {
     if (G.qtr_view) { wgpuTextureViewRelease(G.qtr_view); G.qtr_view = NULL; }
     if (G.blur_view) { wgpuTextureViewRelease(G.blur_view); G.blur_view = NULL; }
     if (G.offscreen_view) { wgpuTextureViewRelease(G.offscreen_view); G.offscreen_view = NULL; }
+    if (G.ui_snap_view) { wgpuTextureViewRelease(G.ui_snap_view); G.ui_snap_view = NULL; }
     if (G.scene_tex) { wgpuTextureRelease(G.scene_tex); G.scene_tex = NULL; }
     if (G.half_tex) { wgpuTextureRelease(G.half_tex); G.half_tex = NULL; }
     if (G.qtr_tex) { wgpuTextureRelease(G.qtr_tex); G.qtr_tex = NULL; }
     if (G.blur_tex) { wgpuTextureRelease(G.blur_tex); G.blur_tex = NULL; }
     if (G.offscreen_tex) { wgpuTextureRelease(G.offscreen_tex); G.offscreen_tex = NULL; }
+    if (G.ui_snap_tex) { wgpuTextureRelease(G.ui_snap_tex); G.ui_snap_tex = NULL; }
     if (G.down1_bg) { wgpuBindGroupRelease(G.down1_bg); G.down1_bg = NULL; }
     if (G.down2_bg) { wgpuBindGroupRelease(G.down2_bg); G.down2_bg = NULL; }
     if (G.up1_bg) { wgpuBindGroupRelease(G.up1_bg); G.up1_bg = NULL; }
     if (G.up2_bg) { wgpuBindGroupRelease(G.up2_bg); G.up2_bg = NULL; }
     if (G.blit_bg) { wgpuBindGroupRelease(G.blit_bg); G.blit_bg = NULL; }
+    if (G.ui_snap_blit_bg) { wgpuBindGroupRelease(G.ui_snap_blit_bg); G.ui_snap_blit_bg = NULL; }
     if (G.glass_bg) { wgpuBindGroupRelease(G.glass_bg); G.glass_bg = NULL; }
+    if (G.lens_bg) { wgpuBindGroupRelease(G.lens_bg); G.lens_bg = NULL; }
 }
 
 static WGPUBindGroup make_kawase_bg(WGPUBuffer ubo, WGPUTextureView tv) {
@@ -473,12 +477,14 @@ static void create_render_targets(void) {
     G.qtr_tex   = make_rt_tex(qw, qh, WGPUTextureFormat_RGBA8Unorm, 0);
     G.blur_tex  = make_rt_tex(hw, hh, WGPUTextureFormat_RGBA8Unorm, 0);
     G.offscreen_tex = make_rt_tex(w, h, G.surface_format, WGPUTextureUsage_CopySrc);
+    G.ui_snap_tex   = make_rt_tex(w, h, G.surface_format, 0);
 
     G.scene_view = wgpuTextureCreateView(G.scene_tex, NULL);
     G.half_view  = wgpuTextureCreateView(G.half_tex, NULL);
     G.qtr_view   = wgpuTextureCreateView(G.qtr_tex, NULL);
     G.blur_view  = wgpuTextureCreateView(G.blur_tex, NULL);
     G.offscreen_view = wgpuTextureCreateView(G.offscreen_tex, NULL);
+    G.ui_snap_view   = wgpuTextureCreateView(G.ui_snap_tex, NULL);
 
     SceneUniformsGPU su = { (float)w, (float)h, 0.0f, 0.0f };
     wgpuQueueWriteBuffer(G.queue, G.scene_ubo, 0, &su, sizeof(su));
@@ -504,6 +510,8 @@ static void create_render_targets(void) {
         WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
         bd.layout = G.blit_bgl; bd.entryCount = 2; bd.entries = be;
         G.blit_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
+        be[0].textureView = G.ui_snap_view;
+        G.ui_snap_blit_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
     }
 
     WGPUBindGroupEntry ge[4] = {
@@ -517,6 +525,8 @@ static void create_render_targets(void) {
     WGPUBindGroupDescriptor gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     gd.layout = G.glass_bgl; gd.entryCount = 4; gd.entries = ge;
     G.glass_bg = wgpuDeviceCreateBindGroup(G.device, &gd);
+    ge[1].textureView = G.ui_snap_view;
+    G.lens_bg = wgpuDeviceCreateBindGroup(G.device, &gd);
 
     configure_surface();
 }
@@ -787,6 +797,14 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     wgpuShaderModuleRelease(m_glass);
     wgpuShaderModuleRelease(m_ui);
 
+    if (!G.scene_pipe || !G.kawase_pipe || !G.blit_pipe ||
+        !G.glass_inst_pipe || !G.glass_grp_pipe || !G.glass_lens_pipe ||
+        !G.ui_rect_pipe || !G.ui_glyph_pipe) {
+        fprintf(stderr, "[vitro] Failed to create one or more render pipelines\n");
+        vitro_host_shutdown();
+        return -5;
+    }
+
     create_render_targets();
     G.last_frame_time = now_sec();
     return 0;
@@ -822,6 +840,12 @@ void vitro_host_shutdown(void) {
     if (G.adapter) wgpuAdapterRelease(G.adapter);
     if (G.surface) wgpuSurfaceRelease(G.surface);
     if (G.instance) wgpuInstanceRelease(G.instance);
+#ifdef _WIN32
+    if (G.hwnd) {
+        DestroyWindow(G.hwnd);
+        G.hwnd = NULL;
+    }
+#endif
 }
 
 void vitro_host_poll_input(VitroInput* out_input) {
@@ -910,7 +934,7 @@ static void prepare_uniforms_and_group_bbox(void) {
     for (uint32_t i = 0; i < G.glass_cpu.pill_count; i++) {
         const VitroGlassPill* p = &G.glass_cpu.pills[i];
         if (p->group_id == 1) {
-            float pad = p->smooth_min_k + 32.0f;
+            float pad = p->smooth_min_k * 0.30f + 28.0f;
             float x0 = p->cx - p->half_w * 1.12f - pad;
             float y0 = p->cy - p->half_h * 1.12f - pad;
             float x1 = p->cx + p->half_w * 1.12f + pad;
@@ -960,10 +984,24 @@ static void run_fs_pass(WGPUCommandEncoder enc, WGPUTextureView target, WGPURend
     wgpuRenderPassEncoderRelease(rp);
 }
 
-/* Single consolidated composite pass: Blit T_scene -> Instanced Glass -> Tight Group Smooth-Min -> Instanced Rects -> Instanced Glyphs */
+/* Composite pass:
+ * - When no LiquidLens is actively expanded (press_amount <= 0.01), runs in 1 single pass directly to target (zero extra copy/pass).
+ * - When any LiquidLens is active, renders base scene + glass + UI rects + glyphs into GPU-internal ui_snap_tex,
+ *   then blits ui_snap_tex to target and draws fs_lens sampling ui_snap_view so tracks, ticks, and toggle glyphs genuinely magnify & refract.
+ */
 static void run_composite_pass(WGPUCommandEncoder enc, WGPUTextureView target) {
+    int any_lens_active = 0;
+    for (uint32_t i = 0; i < G.glass_cpu.pill_count; i++) {
+        if (G.glass_cpu.pills[i].group_id == 2 && G.glass_cpu.pills[i].press_amount > 0.01f) {
+            any_lens_active = 1;
+            break;
+        }
+    }
+
+    WGPUTextureView base_target = (any_lens_active && G.ui_snap_view) ? G.ui_snap_view : target;
+
     WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    ca.view = target;
+    ca.view = base_target;
     ca.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
     ca.loadOp = WGPULoadOp_Clear;
     ca.storeOp = WGPUStoreOp_Store;
@@ -1005,15 +1043,44 @@ static void run_composite_pass(WGPUCommandEncoder enc, WGPUTextureView target) {
         wgpuRenderPassEncoderDraw(rp, 6, G.ui_cpu.glyph_count, 0, 0);
     }
 
-    /* 6. Instanced LiquidLens overlay thumbs (group_id == 2): drawn over tracks & ticks */
-    if (G.glass_cpu.pill_count > 0) {
-        wgpuRenderPassEncoderSetPipeline(rp, G.glass_lens_pipe);
-        wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
-        wgpuRenderPassEncoderDraw(rp, 6, G.glass_cpu.pill_count, 0, 0);
+    if (!any_lens_active || !G.ui_snap_view) {
+        /* Fast path: resting solid thumbs drawn in same pass (zero texture sampling in fs_lens) */
+        if (G.glass_cpu.pill_count > 0) {
+            wgpuRenderPassEncoderSetPipeline(rp, G.glass_lens_pipe);
+            wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
+            wgpuRenderPassEncoderDraw(rp, 6, G.glass_cpu.pill_count, 0, 0);
+        }
+        wgpuRenderPassEncoderEnd(rp);
+        wgpuRenderPassEncoderRelease(rp);
+        return;
     }
 
     wgpuRenderPassEncoderEnd(rp);
     wgpuRenderPassEncoderRelease(rp);
+
+    /* Pass 2 (only when a LiquidLens is expanded): Blit UI snapshot -> draw LiquidLens sampling ui_snap_view */
+    WGPURenderPassColorAttachment ca2 = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    ca2.view = target;
+    ca2.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+    ca2.loadOp = WGPULoadOp_Clear;
+    ca2.storeOp = WGPUStoreOp_Store;
+    ca2.clearValue = (WGPUColor){0.05, 0.05, 0.08, 1.0};
+    WGPURenderPassDescriptor rpd2 = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    rpd2.colorAttachmentCount = 1; rpd2.colorAttachments = &ca2;
+    WGPURenderPassEncoder rp2 = wgpuCommandEncoderBeginRenderPass(enc, &rpd2);
+
+    wgpuRenderPassEncoderSetPipeline(rp2, G.blit_pipe);
+    wgpuRenderPassEncoderSetBindGroup(rp2, 0, G.ui_snap_blit_bg, 0, NULL);
+    wgpuRenderPassEncoderDraw(rp2, 3, 1, 0, 0);
+
+    if (G.glass_cpu.pill_count > 0) {
+        wgpuRenderPassEncoderSetPipeline(rp2, G.glass_lens_pipe);
+        wgpuRenderPassEncoderSetBindGroup(rp2, 0, G.lens_bg, 0, NULL);
+        wgpuRenderPassEncoderDraw(rp2, 6, G.glass_cpu.pill_count, 0, 0);
+    }
+
+    wgpuRenderPassEncoderEnd(rp2);
+    wgpuRenderPassEncoderRelease(rp2);
 }
 
 static uint64_t fnv1a_bytes(uint64_t h, const void* data, size_t len) {

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# One-command build & headless Vulkan verification script for Linux x86_64
+# One-command build & headless Vulkan verification script for Linux x86_64 (Vitro v0.4.1)
+# Vulkan-first default; override with VITRO_BACKEND=vulkan|d3d12|auto or --backend <mode>.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,8 +23,8 @@ fi
 
 cd "${SCRIPT_DIR}"
 blood check
-blood test --engine vm
 blood lint
+blood test --engine vm
 blood build --release -o "${SCRIPT_DIR}/vitro-glasssurface-spike"
 
 export LD_LIBRARY_PATH="${VENDOR_DIR}/lib:${LD_LIBRARY_PATH:-}"

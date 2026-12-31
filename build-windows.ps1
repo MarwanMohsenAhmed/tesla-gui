@@ -1,9 +1,11 @@
-# One-command build & run script for Windows (Ryzen 5 3400G / Vega 11 verdict machine)
-# Downloads wgpu-native v29.0.1.1 (~16.3 MB) once into vendor/wgpu, builds Blood release binary,
-# copies wgpu_native.dll beside the .exe, and runs the spike.
+# One-command build & run script for Windows (Vitro v0.4.1 — Vulkan-first default)
+# Downloads wgpu-native v29.0.1.1 (~16.3 MB) once into vendor/wgpu, builds Blood release binary
+# (vitro-glasssurface-spike.exe in repo root), copies wgpu_native.dll beside the .exe, and runs it.
 param(
     [switch]$NoRun,
-    [switch]$Headless
+    [switch]$Headless,
+    [ValidateSet("auto", "vulkan", "d3d12")]
+    [string]$Backend = "auto"
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,7 +14,7 @@ $WgpuZipUrl  = "https://github.com/gfx-rs/wgpu-native/releases/download/$WgpuVer
 $VendorDir   = Join-Path $PSScriptRoot "vendor\wgpu"
 $ZipPath     = Join-Path $PSScriptRoot "wgpu-windows.zip"
 
-Write-Host "=== vitro Component #1: GlassSurface Spike (Windows Build) ===" -ForegroundColor Cyan
+Write-Host "=== Vitro v0.4.1: Liquid Glass UI (Windows Build, Vulkan-first default) ===" -ForegroundColor Cyan
 
 # 1. Verify Blood 0.0.28 toolchain
 if (-not (Get-Command blood -ErrorAction SilentlyContinue)) {
@@ -34,8 +36,9 @@ if (-not (Test-Path (Join-Path $VendorDir "lib\wgpu_native.dll"))) {
 # 3. Verify & Build Blood release executable
 Push-Location $PSScriptRoot
 try {
-    Write-Host "Running Blood typecheck & unit tests..." -ForegroundColor Cyan
+    Write-Host "Running Blood typecheck, lint & unit tests..." -ForegroundColor Cyan
     blood check
+    blood lint
     blood test --engine vm
 
     Write-Host "Building native Windows release executable..." -ForegroundColor Cyan
@@ -48,9 +51,9 @@ try {
 
     if (-not $NoRun) {
         if ($Headless) {
-            & $OutExe --headless --out snapshots
+            & $OutExe --backend $Backend --headless --out snapshots
         } else {
-            & $OutExe
+            & $OutExe --backend $Backend
         }
     }
 } finally {

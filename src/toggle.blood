@@ -19,6 +19,7 @@ pub struct GlassToggleState {
     pub dragging: bool,
     pub focused: bool,
     pub press_start_x: f32,
+    pub drag_start_norm: f32,
     pub drag_norm: f32,
     pub thumb_spring: vitro_spike.spring.Spring1D,
     pub lens_spring: vitro_spike.spring.Spring1D,
@@ -55,6 +56,7 @@ pub fn toggle_new(
         dragging: false,
         focused: false,
         press_start_x: 0.0,
+        drag_start_norm: init_v,
         drag_norm: init_v,
         thumb_spring: vitro_spike.spring.preset_toggle_slide(init_v),
         lens_spring: vitro_spike.spring.preset_lens_expand(0.0),
@@ -101,7 +103,11 @@ pub fn update_toggle(
     inp: vitro_spike.host.VitroInput,
     ui_consumed: bool,
     vel_x: f32,
+    mcfg: vitro_spike.meta.MotionLensConfig,
 ) -> (bool, bool) {
+    vitro_spike.spring.retune_response(mut tg.thumb_spring, mcfg.toggle_slide_response, 0.76)
+    vitro_spike.spring.retune_response(mut tg.lens_spring, mcfg.lens_expand_response, mcfg.lens_expand_damping)
+    vitro_spike.spring.retune_response(mut tg.stretch_spring, mcfg.stretch_decay_response, 0.70)
     // Returns (changed, consumed_pointer)
     let hit_pad: f32 = 8.0
     let inside = !ui_consumed &&
@@ -123,7 +129,8 @@ pub fn update_toggle(
             tg.pressed = true
             tg.dragging = false
             tg.press_start_x = inp.mouse_x
-            tg.drag_norm = tg.thumb_spring.value
+            tg.drag_start_norm = clamp_f32(tg.thumb_spring.value, 0.0, 1.0)
+            tg.drag_norm = tg.drag_start_norm
             consumed = true
         }
 
@@ -135,11 +142,11 @@ pub fn update_toggle(
             }
             if tg.dragging {
                 let travel = tg.track_w - tg.track_h
-                let start_pos = if tg.value { travel } else { 0.0 }
+                let start_pos = tg.drag_start_norm * travel
                 let raw_norm = (start_pos + dx) / travel
                 tg.drag_norm = clamp_f32(raw_norm, -0.08, 1.08)
                 vitro_spike.spring.retarget(mut tg.thumb_spring, clamp_f32(tg.drag_norm, 0.0, 1.0))
-                let stretch_target = clamp_f32(abs_f32(vel_x) * 0.00038, 0.0, 0.24)
+                let stretch_target = clamp_f32(abs_f32(vel_x) * 0.00038 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
                 vitro_spike.spring.retarget(mut tg.stretch_spring, stretch_target)
             }
         }
@@ -150,14 +157,9 @@ pub fn update_toggle(
             tg.pressed = false
             tg.dragging = false
             let next_val = if was_dragging {
-                // Velocity-assisted threshold snap (flick right -> ON, flick left -> OFF, else 50% midpoint)
-                if vel_x > 160.0 {
-                    true
-                } else if vel_x < -160.0 {
-                    false
-                } else {
-                    tg.drag_norm >= 0.5
-                }
+                // Momentum-assisted threshold: project drag position by clamped flick impulse (no reversal bias)
+                let projected = tg.drag_norm + clamp_f32(vel_x * 0.0008, -0.35, 0.35)
+                projected >= 0.5
             } else {
                 !tg.value
             }
@@ -206,6 +208,7 @@ pub fn update_toggle(
 pub fn draw_toggle(
     tg: GlassToggleState,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
     label_x: f32,
 ) needs { vitro_spike.host.VitroHost } {
@@ -281,7 +284,7 @@ pub fn draw_toggle(
     let thumb_cy = tg.y + tg.track_h * 0.5
     let lens_amt = clamp_f32(tg.lens_spring.value, 0.0, 1.2)
     // Combine spring-driven stretch with thumb velocity stretch
-    let vel_stretch = clamp_f32(tg.stretch_spring.value + abs_f32(tg.thumb_spring.velocity) * 0.022, 0.0, 0.26)
+    let vel_stretch = clamp_f32(tg.stretch_spring.value + abs_f32(tg.thumb_spring.velocity) * 0.022 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
 
     let pill = vitro_spike.host.VitroGlassPill {
         cx: thumb_cx,
@@ -289,7 +292,7 @@ pub fn draw_toggle(
         half_w: thumb_r + 2.0,
         half_h: thumb_r,
         radius: thumb_r,
-        refraction_strength: glass_cfg.refraction_strength * 1.15,
+        refraction_strength: glass_cfg.refraction_strength * mcfg.lens_refraction_gain,
         bevel_width_px: 11.0,
         blur_mix: 0.14,
         rim_intensity: 1.45,
