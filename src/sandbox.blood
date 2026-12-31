@@ -1,9 +1,13 @@
 namespace vitro_spike.sandbox
 
-// Tesla Sandbox Canvas (v0.8.0)
-// Free-form visual canvas for all 12 Tesla components with drag-and-drop,
-// per-instance selection & ComponentMeta property inspection, stable node IDs,
-// Git-diffable layout.json persistence, and semantic SceneOp validation.
+// Tesla Sandbox Canvas (v0.9.1)
+// Free-form visual canvas for all 12 Tesla components with:
+// - Persistent per-node stateful component pools (live springs, LiquidLens, typing,
+//   Menu popovers/submenus, SearchField expand/suggestions, Toolbar overflow, Sidebar collapse)
+// - Real 8px alignment snap guides + working 4-corner resize handles (NW/NE/SW/SE)
+// - Adaptive ink contrast on Light & 4Q bright backdrops
+// - Font family forwarding to all sandbox components
+// - Tab focus cycling, Esc dismiss/unfocus/deselect, and !preview_mode / !typing hotkey guards
 
 @derive(std.Json)
 pub struct SandboxNode {
@@ -44,16 +48,61 @@ pub struct SandboxRuntime {
     pub drag_offset_x: f32,
     pub drag_offset_y: f32,
     pub drag_moved: bool,
+    pub resizing_id: str,
+    pub resize_handle: i32, // 0=none, 1=NW, 2=NE, 3=SW, 4=SE
+    pub resize_start_mx: f32,
+    pub resize_start_my: f32,
+    pub resize_orig_x: f32,
+    pub resize_orig_y: f32,
+    pub resize_orig_w: f32,
+    pub resize_orig_h: f32,
+    pub snap_x_active: bool,
+    pub snap_x_pos: f32,
+    pub snap_y_active: bool,
+    pub snap_y_pos: f32,
     pub hover_id: str,
+    pub focused_node_id: str,
     pub preview_mode: bool,
     pub dirty: bool,
     pub anim_time: f32,
     pub menu_open_id: str,
     pub search_expanded_id: str,
+    pub prev_mouse_x: f32,
+    pub prev_mouse_y: f32,
+    pub has_prev_mouse: bool,
+    pub vel_x: f32,
+    pub vel_y: f32,
+    // Persistent live per-node component state pools (keyed by node.id)
+    pub buttons: Vec<vitro_spike.button.GlassButtonState>,
+    pub toggles: Vec<vitro_spike.toggle.GlassToggleState>,
+    pub sliders: Vec<vitro_spike.slider.GlassSliderState>,
+    pub segmenteds: Vec<vitro_spike.segmented.SegmentedControlState>,
+    pub tabbars: Vec<vitro_spike.tabbar.GlassTabBarState>,
+    pub textfields: Vec<vitro_spike.textfield.TextFieldState>,
+    pub searchfields: Vec<vitro_spike.searchfield.SearchFieldState>,
+    pub steppers: Vec<vitro_spike.stepper.GlassStepperState>,
+    pub menus: Vec<vitro_spike.menu.MenuState>,
+    pub toolbars: Vec<vitro_spike.toolbar.ToolbarState>,
+    pub sidebars: Vec<vitro_spike.sidebar.NavigationSidebarState>,
 }
 
 fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
     if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+// Adaptive ink contrast: bright backdrops are Light Studio (2) or left half of 4-Quadrant (1)
+pub fn is_bright_backdrop_at(wallpaper_id: i32, node_cx: f32, win_w: f32) -> bool {
+    if wallpaper_id == 2 {
+        return true
+    }
+    if wallpaper_id == 1 && node_cx < win_w * 0.5 {
+        return true
+    }
+    false
 }
 
 pub fn all_component_kinds() -> Vec<str> {
@@ -162,7 +211,7 @@ pub fn make_node_of_kind(id: str, kind: str, x: f32, y: f32) -> SandboxNode {
     } else if kind == "TextField" {
         SandboxNode {
             id: id_c, kind: kind_c, x: x, y: y, w: 248.0, h: 36.0,
-            label: "Liquid Glass v0.8", placeholder: "Enter text...", variant: 0, size: 1, tint_variant: 0,
+            label: "Liquid Glass v0.9", placeholder: "Enter text...", variant: 0, size: 1, tint_variant: 0,
             corner_radius: 12.0, value: 120.0, step: 1.0, min_val: 1.0, max_val: 256.0,
             disabled: false, loading: false, secure_mode: false, show_ticks: false,
         }
@@ -213,8 +262,6 @@ pub fn make_node_of_kind(id: str, kind: str, x: f32, y: f32) -> SandboxNode {
 }
 
 pub fn sandbox_default_doc(win_w: f32, win_h: f32) -> SandboxDocument {
-    // Canvas interior sits cleanly between left sidebar (x=244) and right inspector (x=win_w-314),
-    // below top toolbar (y=64) and above bottom status bar (y=win_h-44).
     let left_x: f32 = 264.0
     let right_x: f32 = win_w - 328.0
     let canvas_w = if right_x - left_x > 420.0 { right_x - left_x } else { 420.0 }
@@ -293,18 +340,59 @@ pub fn sandbox_default_doc(win_w: f32, win_h: f32) -> SandboxDocument {
 }
 
 pub fn sandbox_runtime_new(move doc: SandboxDocument) -> SandboxRuntime {
+    let buttons: Vec<vitro_spike.button.GlassButtonState> = []
+    let toggles: Vec<vitro_spike.toggle.GlassToggleState> = []
+    let sliders: Vec<vitro_spike.slider.GlassSliderState> = []
+    let segmenteds: Vec<vitro_spike.segmented.SegmentedControlState> = []
+    let tabbars: Vec<vitro_spike.tabbar.GlassTabBarState> = []
+    let textfields: Vec<vitro_spike.textfield.TextFieldState> = []
+    let searchfields: Vec<vitro_spike.searchfield.SearchFieldState> = []
+    let steppers: Vec<vitro_spike.stepper.GlassStepperState> = []
+    let menus: Vec<vitro_spike.menu.MenuState> = []
+    let toolbars: Vec<vitro_spike.toolbar.ToolbarState> = []
+    let sidebars: Vec<vitro_spike.sidebar.NavigationSidebarState> = []
+
     SandboxRuntime {
         doc: move doc,
         dragging_id: "",
         drag_offset_x: 0.0,
         drag_offset_y: 0.0,
         drag_moved: false,
+        resizing_id: "",
+        resize_handle: 0,
+        resize_start_mx: 0.0,
+        resize_start_my: 0.0,
+        resize_orig_x: 0.0,
+        resize_orig_y: 0.0,
+        resize_orig_w: 0.0,
+        resize_orig_h: 0.0,
+        snap_x_active: false,
+        snap_x_pos: 0.0,
+        snap_y_active: false,
+        snap_y_pos: 0.0,
         hover_id: "",
+        focused_node_id: "",
         preview_mode: false,
         dirty: false,
         anim_time: 0.0,
         menu_open_id: "",
         search_expanded_id: "",
+        prev_mouse_x: 0.0,
+        prev_mouse_y: 0.0,
+        has_prev_mouse: false,
+        vel_x: 0.0,
+        vel_y: 0.0,
+        buttons: move buttons,
+        toggles: move toggles,
+        sliders: move sliders,
+        segmenteds: move segmenteds,
+        tabbars: move tabbars,
+        textfields: move textfields,
+        searchfields: move searchfields,
+        steppers: move steppers,
+        menus: move menus,
+        toolbars: move toolbars,
+        sidebars: move sidebars,
     }
 }
 
@@ -381,6 +469,107 @@ pub fn move_node(mut doc: SandboxDocument, id: str, nx: f32, ny: f32, min_x: f32
     true
 }
 
+pub fn resize_node(
+    mut doc: SandboxDocument,
+    id: str,
+    nx: f32, ny: f32, nw: f32, nh: f32,
+    min_x: f32, min_y: f32, max_x: f32, max_y: f32,
+) -> bool {
+    let idx = find_node_index(doc, id)
+    if idx < 0 {
+        return false
+    }
+    let u = idx.to_u64()
+    let cw = clamp_f32(nw, 64.0, if max_x - min_x > 64.0 { max_x - min_x } else { 64.0 })
+    let ch = clamp_f32(nh, 28.0, if max_y - min_y > 28.0 { max_y - min_y } else { 28.0 })
+    let cx = clamp_f32(nx, min_x, if max_x - cw > min_x { max_x - cw } else { min_x })
+    let cy = clamp_f32(ny, min_y, if max_y - ch > min_y { max_y - ch } else { min_y })
+    doc.nodes[u].x = cx
+    doc.nodes[u].y = cy
+    doc.nodes[u].w = cw
+    doc.nodes[u].h = ch
+    true
+}
+
+// Compute real 8px alignment snap against canvas center and all sibling node edges/centers
+pub fn compute_snap_move(
+    doc: SandboxDocument,
+    moving_id: str,
+    raw_x: f32, raw_y: f32, nw: f32, nh: f32,
+    canvas_x: f32, canvas_y: f32, canvas_w: f32, canvas_h: f32,
+) -> (f32, f32, bool, f32, bool, f32) {
+    let thresh: f32 = 8.0
+    let best_dx: f32 = thresh + 1.0
+    let snapped_x = raw_x
+    let snap_x_on = false
+    let snap_x_line: f32 = 0.0
+
+    let best_dy: f32 = thresh + 1.0
+    let snapped_y = raw_y
+    let snap_y_on = false
+    let snap_y_line: f32 = 0.0
+
+    // 1. Canvas center alignment
+    let ccx = canvas_x + canvas_w * 0.5
+    let ccy = canvas_y + canvas_h * 0.5
+    let d_ccx = abs_f32((raw_x + nw * 0.5) - ccx)
+    if d_ccx <= thresh && d_ccx < best_dx {
+        best_dx = d_ccx
+        snapped_x = ccx - nw * 0.5
+        snap_x_on = true
+        snap_x_line = ccx
+    }
+    let d_ccy = abs_f32((raw_y + nh * 0.5) - ccy)
+    if d_ccy <= thresh && d_ccy < best_dy {
+        best_dy = d_ccy
+        snapped_y = ccy - nh * 0.5
+        snap_y_on = true
+        snap_y_line = ccy
+    }
+
+    // 2. Sibling edges & centers
+    for i in 0..doc.nodes.len() {
+        let sib = doc.nodes[i]
+        if sib.id == moving_id { continue }
+        let s_l = sib.x
+        let s_r = sib.x + sib.w
+        let s_cx = sib.x + sib.w * 0.5
+        let s_t = sib.y
+        let s_b = sib.y + sib.h
+        let s_cy = sib.y + sib.h * 0.5
+
+        // Left -> sibling left / right
+        let dl1 = abs_f32(raw_x - s_l)
+        if dl1 <= thresh && dl1 < best_dx { best_dx = dl1; snapped_x = s_l; snap_x_on = true; snap_x_line = s_l }
+        let dl2 = abs_f32(raw_x - s_r)
+        if dl2 <= thresh && dl2 < best_dx { best_dx = dl2; snapped_x = s_r; snap_x_on = true; snap_x_line = s_r }
+        // Right -> sibling right / left
+        let dr1 = abs_f32((raw_x + nw) - s_r)
+        if dr1 <= thresh && dr1 < best_dx { best_dx = dr1; snapped_x = s_r - nw; snap_x_on = true; snap_x_line = s_r }
+        let dr2 = abs_f32((raw_x + nw) - s_l)
+        if dr2 <= thresh && dr2 < best_dx { best_dx = dr2; snapped_x = s_l - nw; snap_x_on = true; snap_x_line = s_l }
+        // Center X -> sibling center X
+        let dcx = abs_f32((raw_x + nw * 0.5) - s_cx)
+        if dcx <= thresh && dcx < best_dx { best_dx = dcx; snapped_x = s_cx - nw * 0.5; snap_x_on = true; snap_x_line = s_cx }
+
+        // Top -> sibling top / bottom
+        let dt1 = abs_f32(raw_y - s_t)
+        if dt1 <= thresh && dt1 < best_dy { best_dy = dt1; snapped_y = s_t; snap_y_on = true; snap_y_line = s_t }
+        let dt2 = abs_f32(raw_y - s_b)
+        if dt2 <= thresh && dt2 < best_dy { best_dy = dt2; snapped_y = s_b; snap_y_on = true; snap_y_line = s_b }
+        // Bottom -> sibling bottom / top
+        let db1 = abs_f32((raw_y + nh) - s_b)
+        if db1 <= thresh && db1 < best_dy { best_dy = db1; snapped_y = s_b - nh; snap_y_on = true; snap_y_line = s_b }
+        let db2 = abs_f32((raw_y + nh) - s_t)
+        if db2 <= thresh && db2 < best_dy { best_dy = db2; snapped_y = s_t - nh; snap_y_on = true; snap_y_line = s_t }
+        // Center Y -> sibling center Y
+        let dcy = abs_f32((raw_y + nh * 0.5) - s_cy)
+        if dcy <= thresh && dcy < best_dy { best_dy = dcy; snapped_y = s_cy - nh * 0.5; snap_y_on = true; snap_y_line = s_cy }
+    }
+
+    (snapped_x, snapped_y, snap_x_on, snap_x_line, snap_y_on, snap_y_line)
+}
+
 // Semantic op execution for sandbox nodes — validated via ComponentMeta & ops.blood
 pub fn apply_sandbox_op(mut doc: SandboxDocument, op: vitro_spike.ops.SceneOp) -> Option<vitro_spike.ops.ValidationError> {
     if op.op == "add_node" {
@@ -424,7 +613,6 @@ pub fn apply_sandbox_op(mut doc: SandboxDocument, op: vitro_spike.ops.SceneOp) -
     }
     let u = idx.to_u64()
 
-    // Spatial properties (x, y, w, h)
     if op.prop == "x" {
         doc.nodes[u].x = clamp_f32(op.num_value, 0.0, 3840.0)
         return .None
@@ -451,7 +639,6 @@ pub fn apply_sandbox_op(mut doc: SandboxDocument, op: vitro_spike.ops.SceneOp) -
     }
 
     let v = op.num_value
-    // Shared control-state enum/boolean properties with strict range validation
     if op.prop == "variant" {
         if v < 0.0 || v > 3.0 {
             return .Some(vitro_spike.ops.ValidationError {
@@ -486,7 +673,6 @@ pub fn apply_sandbox_op(mut doc: SandboxDocument, op: vitro_spike.ops.SceneOp) -
         return .None
     }
 
-    // Validate all ComponentMeta properties against the node's exact schema
     let meta = meta_for_kind(doc.nodes[u].kind)
     let v_err = vitro_spike.ops.validate_prop_op(meta, op.clone())
     if v_err is .Some(err) {
@@ -521,7 +707,7 @@ pub fn apply_sandbox_op(mut doc: SandboxDocument, op: vitro_spike.ops.SceneOp) -
     .None
 }
 
-// Git-diffable pretty-printed JSON formatter (2-space indent, deterministic newlines)
+// Git-diffable pretty-printed JSON formatter
 pub fn encode_sandbox_pretty(doc: SandboxDocument) -> str {
     let raw = std.json.encode(doc)
     let out: str = ""
@@ -559,7 +745,6 @@ pub fn encode_sandbox_pretty(doc: SandboxDocument) -> str {
         } else if ch == ":" {
             out = "${out}: "
         } else if ch == " " || ch == "\n" || ch == "\r" || ch == "\t" {
-            // strip extra whitespace outside strings
         } else {
             out = "${out}${ch}"
         }
@@ -603,26 +788,608 @@ fn hit_rect(inp: vitro_spike.host.VitroInput, x: f32, y: f32, w: f32, h: f32) ->
     inp.mouse_x >= x && inp.mouse_x <= x + w && inp.mouse_y >= y && inp.mouse_y <= y + h
 }
 
-// Draw macOS Tahoe selection bounding frame + 4 crisp handles + floating ID badge
-fn draw_selection_chrome(node: SandboxNode, font_family: i32) needs { vitro_spike.host.VitroHost } {
+// Hit-test the 4 corner resize handles (1=NW, 2=NE, 3=SW, 4=SE, 0=none)
+pub fn hit_resize_handle(inp: vitro_spike.host.VitroInput, node: SandboxNode) -> i32 {
+    let pad: f32 = 5.0
+    let fx = node.x - pad
+    let fy = node.y - pad
+    let fw = node.w + pad * 2.0
+    let fh = node.h + pad * 2.0
+    let hs: f32 = 14.0
+    let hh = hs * 0.5
+    if hit_rect(inp, fx - hh, fy - hh, hs, hs) { return 1 }
+    if hit_rect(inp, fx + fw - hh, fy - hh, hs, hs) { return 2 }
+    if hit_rect(inp, fx - hh, fy + fh - hh, hs, hs) { return 3 }
+    if hit_rect(inp, fx + fw - hh, fy + fh - hh, hs, hs) { return 4 }
+    0
+}
+
+// ============================================================================
+// Persistent Live Component State Pool Lookup & Sync
+// ============================================================================
+fn find_btn_idx(rt: SandboxRuntime, id: str) -> i64 {
+    for i in 0..rt.buttons.len() { if rt.buttons[i].id == id { return i.to_i64() } }
+    -1
+}
+fn find_tg_idx(rt: SandboxRuntime, id: str) -> i64 {
+    for i in 0..rt.toggles.len() { if rt.toggles[i].id == id { return i.to_i64() } }
+    -1
+}
+fn find_sl_idx(rt: SandboxRuntime, id: str) -> i64 {
+    for i in 0..rt.sliders.len() { if rt.sliders[i].id == id { return i.to_i64() } }
+    -1
+}
+fn find_seg_idx(rt: SandboxRuntime, id: str) -> i64 {
+    for i in 0..rt.segmenteds.len() { if rt.segmenteds[i].id == id { return i.to_i64() } }
+    -1
+}
+fn find_tb_idx(rt: SandboxRuntime, id: str) -> i64 {
+    for i in 0..rt.tabbars.len() { if rt.tabbars[i].id == id { return i.to_i64() } }
+    -1
+}
+fn find_tf_idx(rt: SandboxRuntime, id: str) -> i64 {
+    for i in 0..rt.textfields.len() { if rt.textfields[i].id == id { return i.to_i64() } }
+    -1
+}
+fn find_sf_idx(rt: SandboxRuntime, id: str) -> i64 {
+    for i in 0..rt.searchfields.len() { if rt.searchfields[i].id == id { return i.to_i64() } }
+    -1
+}
+fn find_st_idx(rt: SandboxRuntime, id: str) -> i64 {
+    for i in 0..rt.steppers.len() { if rt.steppers[i].id == id { return i.to_i64() } }
+    -1
+}
+fn find_menu_idx(rt: SandboxRuntime, id: str) -> i64 {
+    for i in 0..rt.menus.len() { if rt.menus[i].id == id { return i.to_i64() } }
+    -1
+}
+fn find_bar_idx(rt: SandboxRuntime, id: str) -> i64 {
+    for i in 0..rt.toolbars.len() { if rt.toolbars[i].id == id { return i.to_i64() } }
+    -1
+}
+fn find_sb_idx(rt: SandboxRuntime, id: str) -> i64 {
+    for i in 0..rt.sidebars.len() { if rt.sidebars[i].id == id { return i.to_i64() } }
+    -1
+}
+
+pub fn any_text_focused(rt: SandboxRuntime) -> bool {
+    for i in 0..rt.textfields.len() {
+        if rt.textfields[i].focused { return true }
+    }
+    for i in 0..rt.searchfields.len() {
+        if rt.searchfields[i].field.focused || rt.searchfields[i].popover_spring.value > 0.05 { return true }
+    }
+    false
+}
+
+pub fn is_sandbox_animating(rt: SandboxRuntime) -> bool {
+    if rt.dragging_id.len() > 0 || rt.resizing_id.len() > 0 { return true }
+    for i in 0..rt.buttons.len() {
+        let b = rt.buttons[i]
+        if b.pressed || b.cfg.loading ||
+           vitro_spike.spring.is_moving(b.hover_spring) ||
+           vitro_spike.spring.is_moving(b.press_spring) ||
+           vitro_spike.spring.is_moving(b.focus_spring) { return true }
+    }
+    for i in 0..rt.toggles.len() {
+        if vitro_spike.toggle.is_toggle_animating(rt.toggles[i]) { return true }
+    }
+    for i in 0..rt.sliders.len() {
+        if vitro_spike.slider.is_slider_animating(rt.sliders[i]) { return true }
+    }
+    for i in 0..rt.segmenteds.len() {
+        if vitro_spike.segmented.is_segmented_animating(rt.segmenteds[i]) { return true }
+    }
+    for i in 0..rt.tabbars.len() {
+        if vitro_spike.tabbar.is_tabbar_animating(rt.tabbars[i]) { return true }
+    }
+    for i in 0..rt.textfields.len() {
+        if vitro_spike.textfield.is_textfield_animating(rt.textfields[i]) { return true }
+    }
+    for i in 0..rt.searchfields.len() {
+        if vitro_spike.searchfield.is_searchfield_animating(rt.searchfields[i]) { return true }
+    }
+    for i in 0..rt.steppers.len() {
+        if vitro_spike.stepper.is_stepper_animating(rt.steppers[i]) { return true }
+    }
+    for i in 0..rt.menus.len() {
+        if vitro_spike.menu.is_menu_animating(rt.menus[i]) { return true }
+    }
+    for i in 0..rt.toolbars.len() {
+        if vitro_spike.toolbar.is_toolbar_animating(rt.toolbars[i]) { return true }
+    }
+    for i in 0..rt.sidebars.len() {
+        if vitro_spike.sidebar.is_sidebar_animating(rt.sidebars[i]) { return true }
+    }
+    false
+}
+
+fn is_focusable_kind(kind: str) -> bool {
+    kind != "GlassSurface"
+}
+
+fn apply_focus_to_pools(mut rt: SandboxRuntime, target_id: str) {
+    rt.focused_node_id = target_id.clone()
+    for i in 0..rt.buttons.len() { rt.buttons[i].focused = rt.buttons[i].id == target_id }
+    for i in 0..rt.toggles.len() { rt.toggles[i].focused = rt.toggles[i].id == target_id }
+    for i in 0..rt.sliders.len() { rt.sliders[i].focused = rt.sliders[i].id == target_id }
+    for i in 0..rt.segmenteds.len() { rt.segmenteds[i].focused = rt.segmenteds[i].id == target_id }
+    for i in 0..rt.tabbars.len() { rt.tabbars[i].focused = rt.tabbars[i].id == target_id }
+    for i in 0..rt.textfields.len() { rt.textfields[i].focused = rt.textfields[i].id == target_id }
+    for i in 0..rt.searchfields.len() {
+        let is_t = rt.searchfields[i].id == target_id
+        rt.searchfields[i].field.focused = is_t
+        if is_t { rt.searchfields[i].field.focused = true }
+    }
+    for i in 0..rt.steppers.len() { rt.steppers[i].focused = rt.steppers[i].id == target_id }
+    for i in 0..rt.menus.len() { rt.menus[i].focused = rt.menus[i].id == target_id }
+    for i in 0..rt.toolbars.len() { rt.toolbars[i].focused = rt.toolbars[i].id == target_id }
+    for i in 0..rt.sidebars.len() { rt.sidebars[i].focused = rt.sidebars[i].id == target_id }
+}
+
+pub fn cycle_focus(mut rt: SandboxRuntime, reverse: bool) -> str {
+    let focusable: Vec<str> = []
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i]
+        if is_focusable_kind(nd.kind) && !nd.disabled {
+            focusable.push(nd.id.clone())
+        }
+    }
+    if focusable.len() == 0 {
+        return ""
+    }
+    let cur_idx: i64 = -1
+    for i in 0..focusable.len() {
+        if focusable[i] == rt.focused_node_id {
+            cur_idx = i.to_i64()
+            break
+        }
+    }
+    let n = focusable.len().to_i64()
+    let next_idx: i64 = if cur_idx < 0 {
+        if reverse { n - 1 } else { 0 }
+    } else if reverse {
+        (cur_idx + n - 1) % n
+    } else {
+        (cur_idx + 1) % n
+    }
+    let nid = focusable[next_idx.to_u64()].clone()
+    apply_focus_to_pools(mut rt, nid.clone())
+    rt.doc.selected_id = nid.clone()
+    nid
+}
+
+pub fn handle_escape(mut rt: SandboxRuntime) -> bool {
+    // 1. Dismiss any open Menu or Toolbar overflow menu
+    let closed_any = false
+    for i in 0..rt.menus.len() {
+        if rt.menus[i].cfg.open {
+            rt.menus[i].cfg.open = false
+            rt.menus[i].submenu_open = false
+            closed_any = true
+        }
+    }
+    for i in 0..rt.toolbars.len() {
+        if rt.toolbars[i].overflow_menu.cfg.open {
+            rt.toolbars[i].overflow_menu.cfg.open = false
+            closed_any = true
+        }
+    }
+    if closed_any {
+        rt.menu_open_id = ""
+        return true
+    }
+
+    // 2. Unfocus / collapse any active TextField or SearchField
+    let unfocused_text = false
+    for i in 0..rt.textfields.len() {
+        if rt.textfields[i].focused {
+            rt.textfields[i].focused = false
+            unfocused_text = true
+        }
+    }
+    for i in 0..rt.searchfields.len() {
+        if rt.searchfields[i].field.focused || rt.searchfields[i].popover_spring.value > 0.05 {
+            rt.searchfields[i].field.focused = false
+            rt.searchfields[i].popover_spring.target = 0.0
+            unfocused_text = true
+        }
+    }
+    if unfocused_text {
+        rt.focused_node_id = ""
+        rt.search_expanded_id = ""
+        return true
+    }
+
+    // 3. Cancel active drag/resize
+    if rt.dragging_id.len() > 0 || rt.resizing_id.len() > 0 {
+        rt.dragging_id = ""
+        rt.resizing_id = ""
+        rt.resize_handle = 0
+        rt.snap_x_active = false
+        rt.snap_y_active = false
+        return true
+    }
+
+    // 4. Clear focus and deselect node
+    if rt.focused_node_id.len() > 0 || rt.doc.selected_id.len() > 0 {
+        apply_focus_to_pools(mut rt, "")
+        rt.doc.selected_id = ""
+        return true
+    }
+    false
+}
+
+// Synchronize all live component state pools with rt.doc.nodes, font_family, and adaptive ink
+pub fn sync_sandbox_pools(mut rt: SandboxRuntime, font_family: i32, win_w: f32) {
+    // 1. Prune deleted nodes from each pool
+    let next_btns: Vec<vitro_spike.button.GlassButtonState> = []
+    for i in 0..rt.buttons.len() {
+        if find_node_index(rt.doc, rt.buttons[i].id.clone()) >= 0 { next_btns.push(rt.buttons[i].clone()) }
+    }
+    rt.buttons = move next_btns
+
+    let next_tgs: Vec<vitro_spike.toggle.GlassToggleState> = []
+    for i in 0..rt.toggles.len() {
+        if find_node_index(rt.doc, rt.toggles[i].id.clone()) >= 0 { next_tgs.push(rt.toggles[i].clone()) }
+    }
+    rt.toggles = move next_tgs
+
+    let next_sls: Vec<vitro_spike.slider.GlassSliderState> = []
+    for i in 0..rt.sliders.len() {
+        if find_node_index(rt.doc, rt.sliders[i].id.clone()) >= 0 { next_sls.push(rt.sliders[i].clone()) }
+    }
+    rt.sliders = move next_sls
+
+    let next_segs: Vec<vitro_spike.segmented.SegmentedControlState> = []
+    for i in 0..rt.segmenteds.len() {
+        if find_node_index(rt.doc, rt.segmenteds[i].id.clone()) >= 0 { next_segs.push(rt.segmenteds[i].clone()) }
+    }
+    rt.segmenteds = move next_segs
+
+    let next_tbs: Vec<vitro_spike.tabbar.GlassTabBarState> = []
+    for i in 0..rt.tabbars.len() {
+        if find_node_index(rt.doc, rt.tabbars[i].id.clone()) >= 0 { next_tbs.push(rt.tabbars[i].clone()) }
+    }
+    rt.tabbars = move next_tbs
+
+    let next_tfs: Vec<vitro_spike.textfield.TextFieldState> = []
+    for i in 0..rt.textfields.len() {
+        if find_node_index(rt.doc, rt.textfields[i].id.clone()) >= 0 { next_tfs.push(rt.textfields[i].clone()) }
+    }
+    rt.textfields = move next_tfs
+
+    let next_sfs: Vec<vitro_spike.searchfield.SearchFieldState> = []
+    for i in 0..rt.searchfields.len() {
+        if find_node_index(rt.doc, rt.searchfields[i].id.clone()) >= 0 { next_sfs.push(rt.searchfields[i].clone()) }
+    }
+    rt.searchfields = move next_sfs
+
+    let next_sts: Vec<vitro_spike.stepper.GlassStepperState> = []
+    for i in 0..rt.steppers.len() {
+        if find_node_index(rt.doc, rt.steppers[i].id.clone()) >= 0 { next_sts.push(rt.steppers[i].clone()) }
+    }
+    rt.steppers = move next_sts
+
+    let next_ms: Vec<vitro_spike.menu.MenuState> = []
+    for i in 0..rt.menus.len() {
+        if find_node_index(rt.doc, rt.menus[i].id.clone()) >= 0 { next_ms.push(rt.menus[i].clone()) }
+    }
+    rt.menus = move next_ms
+
+    let next_bars: Vec<vitro_spike.toolbar.ToolbarState> = []
+    for i in 0..rt.toolbars.len() {
+        if find_node_index(rt.doc, rt.toolbars[i].id.clone()) >= 0 { next_bars.push(rt.toolbars[i].clone()) }
+    }
+    rt.toolbars = move next_bars
+
+    let next_sbs: Vec<vitro_spike.sidebar.NavigationSidebarState> = []
+    for i in 0..rt.sidebars.len() {
+        if find_node_index(rt.doc, rt.sidebars[i].id.clone()) >= 0 { next_sbs.push(rt.sidebars[i].clone()) }
+    }
+    rt.sidebars = move next_sbs
+
+    // 2. Ensure & sync every node in rt.doc.nodes
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i]
+        let cx = nd.x + nd.w * 0.5
+        let cy = nd.y + nd.h * 0.5
+        let bright = is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w)
+
+        if nd.kind == "GlassButton" {
+            let icon_k: i32 = if nd.variant == 2 { 4 } else if nd.variant == 3 { 3 } else { 1 }
+            let bi = find_btn_idx(rt, nd.id.clone())
+            if bi < 0 {
+                let btn = vitro_spike.button.button_new(
+                    nd.id.clone(), nd.label.clone(), icon_k, cx, cy, nd.w,
+                    nd.variant, nd.size, 0, nd.disabled, nd.loading, 0, 0.0,
+                )
+                btn.font_family = font_family
+                rt.buttons.push(btn)
+            } else {
+                let u = bi.to_u64()
+                rt.buttons[u].label = nd.label.clone()
+                rt.buttons[u].icon_kind = icon_k
+                rt.buttons[u].cx = cx
+                rt.buttons[u].cy = cy
+                rt.buttons[u].width = nd.w
+                rt.buttons[u].pos_spring.x.value = cx
+                rt.buttons[u].pos_spring.y.value = cy
+                rt.buttons[u].pos_spring.x.target = cx
+                rt.buttons[u].pos_spring.y.target = cy
+                rt.buttons[u].cfg.variant = nd.variant
+                rt.buttons[u].cfg.size = nd.size
+                rt.buttons[u].cfg.disabled = nd.disabled
+                rt.buttons[u].cfg.loading = nd.loading
+                rt.buttons[u].font_family = font_family
+            }
+        } else if nd.kind == "GlassToggle" {
+            let ti = find_tg_idx(rt, nd.id.clone())
+            let tx = nd.x + nd.w - 58.0
+            let ty = nd.y + (nd.h - 28.0) * 0.5
+            let want_on = nd.value >= 0.5
+            if ti < 0 {
+                let tg = vitro_spike.toggle.toggle_new(
+                    nd.id.clone(), nd.label.clone(), tx, ty,
+                    want_on, nd.tint_variant, nd.disabled,
+                )
+                tg.font_family = font_family
+                tg.dark_ink = bright
+                rt.toggles.push(tg)
+            } else {
+                let u = ti.to_u64()
+                rt.toggles[u].label = nd.label.clone()
+                rt.toggles[u].x = tx
+                rt.toggles[u].y = ty
+                rt.toggles[u].cfg.tint_variant = nd.tint_variant
+                rt.toggles[u].cfg.disabled = nd.disabled
+                rt.toggles[u].font_family = font_family
+                rt.toggles[u].dark_ink = bright
+                if rt.toggles[u].value != want_on && !rt.toggles[u].dragging {
+                    vitro_spike.toggle.set_toggle_value(mut rt.toggles[u], want_on)
+                }
+            }
+        } else if nd.kind == "GlassSlider" {
+            let si = find_sl_idx(rt, nd.id.clone())
+            let sy = nd.y + 24.0
+            if si < 0 {
+                let sl = vitro_spike.slider.slider_new(
+                    nd.id.clone(), nd.label.clone(), "%",
+                    nd.x, sy, nd.w,
+                    nd.min_val, nd.max_val, nd.step, nd.value,
+                    nd.tint_variant, true, if nd.show_ticks { 5 } else { 0 }, nd.disabled,
+                )
+                sl.font_family = font_family
+                sl.dark_ink = bright
+                rt.sliders.push(sl)
+            } else {
+                let u = si.to_u64()
+                rt.sliders[u].label = nd.label.clone()
+                rt.sliders[u].x = nd.x
+                rt.sliders[u].y = sy
+                rt.sliders[u].width = nd.w
+                rt.sliders[u].cfg.min_val = nd.min_val
+                rt.sliders[u].cfg.max_val = nd.max_val
+                rt.sliders[u].cfg.step = nd.step
+                rt.sliders[u].cfg.tint_variant = nd.tint_variant
+                rt.sliders[u].cfg.disabled = nd.disabled
+                rt.sliders[u].tick_count = if nd.show_ticks { 5 } else { 0 }
+                rt.sliders[u].font_family = font_family
+                rt.sliders[u].dark_ink = bright
+                if abs_f32(rt.sliders[u].cfg.value - nd.value) > 0.05 && !rt.sliders[u].dragging {
+                    vitro_spike.slider.set_slider_value(mut rt.sliders[u], nd.value)
+                }
+            }
+        } else if nd.kind == "SegmentedControl" {
+            let gi = find_seg_idx(rt, nd.id.clone())
+            let sel_i = clamp_f32(nd.value, 0.0, 2.0).to_i32()
+            if gi < 0 {
+                let items: Vec<vitro_spike.segmented.SegmentItem> = []
+                items.push(vitro_spike.segmented.SegmentItem { id: "${nd.id}_0", label: "Ocean",  icon_kind: 1, disabled: false })
+                items.push(vitro_spike.segmented.SegmentItem { id: "${nd.id}_1", label: "Sunset", icon_kind: 2, disabled: false })
+                items.push(vitro_spike.segmented.SegmentItem { id: "${nd.id}_2", label: "Forest", icon_kind: 3, disabled: false })
+                let seg = vitro_spike.segmented.segmented_new(nd.id.clone(), nd.x, nd.y, nd.w, nd.h, move items, sel_i, nd.variant)
+                seg.font_family = font_family
+                rt.segmenteds.push(seg)
+            } else {
+                let u = gi.to_u64()
+                rt.segmenteds[u].x = nd.x
+                rt.segmenteds[u].y = nd.y
+                rt.segmenteds[u].width = nd.w
+                rt.segmenteds[u].height = nd.h
+                rt.segmenteds[u].cfg.tint_variant = nd.variant
+                rt.segmenteds[u].font_family = font_family
+                if rt.segmenteds[u].cfg.selected_index != sel_i && !rt.segmenteds[u].dragging {
+                    let _ = vitro_spike.segmented.set_selected_index(mut rt.segmenteds[u], sel_i)
+                }
+            }
+        } else if nd.kind == "GlassTabBar" {
+            let tbi = find_tb_idx(rt, nd.id.clone())
+            let sel_i = clamp_f32(nd.value, 0.0, 3.0).to_i32()
+            if tbi < 0 {
+                let tabs: Vec<vitro_spike.tabbar.TabItem> = []
+                tabs.push(vitro_spike.tabbar.TabItem { id: "${nd.id}_0", label: "Home",    icon_kind: 1, badge_count: 0 })
+                tabs.push(vitro_spike.tabbar.TabItem { id: "${nd.id}_1", label: "Explore", icon_kind: 2, badge_count: 0 })
+                tabs.push(vitro_spike.tabbar.TabItem { id: "${nd.id}_2", label: "Inbox",   icon_kind: 3, badge_count: 3 })
+                tabs.push(vitro_spike.tabbar.TabItem { id: "${nd.id}_3", label: "Media",   icon_kind: 4, badge_count: 0 })
+                let tb = vitro_spike.tabbar.tabbar_new(nd.id.clone(), nd.x, nd.y, nd.w, nd.h, move tabs, sel_i, nd.variant)
+                tb.font_family = font_family
+                rt.tabbars.push(tb)
+            } else {
+                let u = tbi.to_u64()
+                rt.tabbars[u].x = nd.x
+                rt.tabbars[u].y = nd.y
+                rt.tabbars[u].width = nd.w
+                rt.tabbars[u].height = nd.h
+                rt.tabbars[u].cfg.tint_variant = nd.variant
+                rt.tabbars[u].font_family = font_family
+                if rt.tabbars[u].cfg.selected_index != sel_i && !rt.tabbars[u].dragging {
+                    let _ = vitro_spike.tabbar.set_selected_tab(mut rt.tabbars[u], sel_i)
+                }
+            }
+        } else if nd.kind == "TextField" {
+            let tfi = find_tf_idx(rt, nd.id.clone())
+            if tfi < 0 {
+                // Fix #2: textfield_new expects (..., disabled: bool, secure: bool)
+                let tf = vitro_spike.textfield.textfield_new(
+                    nd.id.clone(), nd.x, nd.y, nd.w, nd.h,
+                    nd.label.clone(), nd.placeholder.clone(), nd.disabled, false,
+                )
+                tf.font_family = font_family
+                rt.textfields.push(tf)
+            } else {
+                let u = tfi.to_u64()
+                vitro_spike.textfield.reposition_textfield(mut rt.textfields[u], nd.x, nd.y, nd.w, nd.h)
+                rt.textfields[u].cfg.placeholder = nd.placeholder.clone()
+                rt.textfields[u].cfg.disabled = nd.disabled
+                rt.textfields[u].cfg.error = false
+                rt.textfields[u].font_family = font_family
+                if !rt.textfields[u].focused && rt.textfields[u].cfg.text != nd.label {
+                    rt.textfields[u].cfg.text = nd.label.clone()
+                    rt.textfields[u].caret = rt.textfields[u].cfg.text.len().to_i32()
+                    rt.textfields[u].sel_anchor = rt.textfields[u].caret
+                }
+            }
+        } else if nd.kind == "SearchField" {
+            let sfi = find_sf_idx(rt, nd.id.clone())
+            let exp_w = clamp_f32(nd.value, nd.w + 36.0, 360.0)
+            if sfi < 0 {
+                let sf = vitro_spike.searchfield.searchfield_new(
+                    nd.id.clone(), nd.x, nd.y, nd.w, exp_w, nd.h,
+                    nd.placeholder.clone(),
+                )
+                sf.field.font_family = font_family
+                rt.searchfields.push(sf)
+            } else {
+                let u = sfi.to_u64()
+                vitro_spike.searchfield.reposition_searchfield(mut rt.searchfields[u], nd.x, nd.y, nd.w, exp_w, nd.h)
+                rt.searchfields[u].field.cfg.placeholder = nd.placeholder.clone()
+                rt.searchfields[u].field.cfg.disabled = nd.disabled
+                rt.searchfields[u].field.font_family = font_family
+            }
+        } else if nd.kind == "GlassStepper" {
+            let sti = find_st_idx(rt, nd.id.clone())
+            let st_x = nd.x + 56.0
+            let st_w = if nd.w - 56.0 > 96.0 { nd.w - 56.0 } else { 96.0 }
+            let step_v = if nd.step > 0.0 { nd.step } else { 1.0 }
+            if sti < 0 {
+                let st = vitro_spike.stepper.stepper_new(
+                    nd.id.clone(), nd.label.clone(), st_x, nd.y, st_w, nd.h,
+                    nd.min_val, nd.max_val, step_v, nd.value, nd.disabled,
+                )
+                st.font_family = font_family
+                st.dark_ink = bright
+                rt.steppers.push(st)
+            } else {
+                let u = sti.to_u64()
+                vitro_spike.stepper.reposition_stepper(mut rt.steppers[u], st_x, nd.y, st_w, nd.h)
+                rt.steppers[u].label = nd.label.clone()
+                rt.steppers[u].cfg.min_val = nd.min_val
+                rt.steppers[u].cfg.max_val = nd.max_val
+                rt.steppers[u].cfg.step = step_v
+                rt.steppers[u].cfg.disabled = nd.disabled
+                rt.steppers[u].font_family = font_family
+                rt.steppers[u].dark_ink = bright
+                if abs_f32(rt.steppers[u].cfg.value - nd.value) > 0.01 && rt.steppers[u].held_side == 0 {
+                    rt.steppers[u].prev_value = rt.steppers[u].cfg.value
+                    rt.steppers[u].cfg.value = clamp_f32(nd.value, nd.min_val, nd.max_val)
+                }
+            }
+        } else if nd.kind == "Menu" {
+            let mi = find_menu_idx(rt, nd.id.clone())
+            let pop_w = clamp_f32(nd.value, 160.0, 280.0)
+            if mi < 0 {
+                let items: Vec<vitro_spike.menu.MenuItem> = []
+                items.push(vitro_spike.menu.menu_item("m_new",  "New Item",   "+", "Cmd+N", false, false, false, false))
+                items.push(vitro_spike.menu.menu_item("m_dup",  "Duplicate",  "#", "Cmd+D", false, false, false, false))
+                items.push(vitro_spike.menu.menu_item("m_exp",  "Export PNG", ">", "",      false, true,  true,  false))
+                items.push(vitro_spike.menu.menu_item("m_del",  "Delete",     "-", "Del",   false, false, true,  false))
+                let ms = vitro_spike.menu.menu_new(nd.id.clone(), nd.label.clone(), nd.x, nd.y, nd.w, nd.h, pop_w, move items)
+                ms.submenu_items.clear()
+                ms.submenu_items.push(vitro_spike.menu.menu_item("sub_1x", "PNG (1x)", "", "Cmd+E", true,  false, false, false))
+                ms.submenu_items.push(vitro_spike.menu.menu_item("sub_2x", "PNG (2x)", "", "",      false, false, false, false))
+                ms.font_family = font_family
+                rt.menus.push(ms)
+            } else {
+                let u = mi.to_u64()
+                vitro_spike.menu.reposition_menu(mut rt.menus[u], nd.x, nd.y, nd.w, nd.h)
+                rt.menus[u].trigger_label = nd.label.clone()
+                rt.menus[u].cfg.popover_width = pop_w
+                rt.menus[u].font_family = font_family
+            }
+        } else if nd.kind == "Toolbar" {
+            let bi = find_bar_idx(rt, nd.id.clone())
+            if bi < 0 {
+                let items: Vec<vitro_spike.toolbar.ToolbarItem> = []
+                items.push(vitro_spike.toolbar.toolbar_item("t_sel", "Select", "V", "V", false, false))
+                items.push(vitro_spike.toolbar.toolbar_item("t_add", "Add",    "+", "A", false, false))
+                items.push(vitro_spike.toolbar.toolbar_item("t_dup", "Clone",  "D", "D", false, false))
+                items.push(vitro_spike.toolbar.toolbar_item("t_shr", "Share",  "^", "",  false, false))
+                items.push(vitro_spike.toolbar.toolbar_item("t_exp", "Export", ">", "",  false, false))
+                let tb = vitro_spike.toolbar.toolbar_new(nd.id.clone(), nd.x, nd.y, nd.w, nd.h, move items)
+                tb.font_family = font_family
+                tb.overflow_menu.font_family = font_family
+                rt.toolbars.push(tb)
+            } else {
+                let u = bi.to_u64()
+                vitro_spike.toolbar.reposition_toolbar(mut rt.toolbars[u], nd.x, nd.y, nd.w, nd.h)
+                rt.toolbars[u].font_family = font_family
+                rt.toolbars[u].overflow_menu.font_family = font_family
+            }
+        } else if nd.kind == "NavigationSidebar" {
+            let sbi = find_sb_idx(rt, nd.id.clone())
+            let want_col = nd.value >= 0.5
+            if sbi < 0 {
+                let items: Vec<vitro_spike.sidebar.SidebarItem> = []
+                items.push(vitro_spike.sidebar.sidebar_item("s_home", "Overview",   "*", "WORKSPACE", 0))
+                items.push(vitro_spike.sidebar.sidebar_item("s_comp", "Components", "=", "",          12))
+                items.push(vitro_spike.sidebar.sidebar_item("s_tok",  "Tokens",     "#", "SYSTEM",    0))
+                let sb = vitro_spike.sidebar.sidebar_new(nd.id.clone(), nd.x, nd.y, nd.h, nd.w, 54.0, move items)
+                sb.font_family = font_family
+                if want_col {
+                    sb.cfg.collapsed = true
+                    sb.collapse_spring.value = 1.0
+                    sb.collapse_spring.target = 1.0
+                    sb.width_spring.value = 54.0
+                    sb.width_spring.target = 54.0
+                }
+                rt.sidebars.push(sb)
+            } else {
+                let u = sbi.to_u64()
+                vitro_spike.sidebar.reposition_sidebar(mut rt.sidebars[u], nd.x, nd.y, nd.h)
+                rt.sidebars[u].cfg.expanded_width = nd.w
+                rt.sidebars[u].font_family = font_family
+                if rt.sidebars[u].cfg.collapsed != want_col {
+                    rt.sidebars[u].cfg.collapsed = want_col
+                    vitro_spike.spring.retarget(mut rt.sidebars[u].collapse_spring, if want_col { 1.0 } else { 0.0 })
+                    vitro_spike.spring.retarget(mut rt.sidebars[u].width_spring, if want_col { rt.sidebars[u].cfg.rail_width } else { rt.sidebars[u].cfg.expanded_width })
+                }
+            }
+        }
+    }
+}
+
+// Draw macOS Tahoe selection bounding frame + 4 interactive resize handles + floating ID badge
+fn draw_selection_chrome(node: SandboxNode, font_family: i32, active_handle: i32) needs { vitro_spike.host.VitroHost } {
     let pad: f32 = 5.0
     let fx = node.x - pad
     let fy = node.y - pad
     let fw = node.w + pad * 2.0
     let fh = node.h + pad * 2.0
 
-    // Crisp Apple-blue focus frame
     push_rect(fx, fy, fw, fh, 10.0, 0.22, 0.62, 1.0, 0.05, 1.5, 0.34, 0.76, 1.0, 0.92)
 
-    // 4 corner handles
-    let hs: f32 = 7.0
+    let hs: f32 = 8.0
     let hh = hs * 0.5
-    push_rect(fx - hh, fy - hh, hs, hs, 3.5, 0.98, 0.99, 1.0, 0.98, 1.2, 0.18, 0.56, 0.98, 0.95)
-    push_rect(fx + fw - hh, fy - hh, hs, hs, 3.5, 0.98, 0.99, 1.0, 0.98, 1.2, 0.18, 0.56, 0.98, 0.95)
-    push_rect(fx - hh, fy + fh - hh, hs, hs, 3.5, 0.98, 0.99, 1.0, 0.98, 1.2, 0.18, 0.56, 0.98, 0.95)
-    push_rect(fx + fw - hh, fy + fh - hh, hs, hs, 3.5, 0.98, 0.99, 1.0, 0.98, 1.2, 0.18, 0.56, 0.98, 0.95)
+    let h1_a = active_handle == 1
+    push_rect(fx - hh, fy - hh, hs, hs, 4.0, if h1_a { 0.24 } else { 0.98 }, if h1_a { 0.72 } else { 0.99 }, 1.00, 0.98, 1.2, 0.14, 0.52, 0.98, 0.96)
+    let h2_a = active_handle == 2
+    push_rect(fx + fw - hh, fy - hh, hs, hs, 4.0, if h2_a { 0.24 } else { 0.98 }, if h2_a { 0.72 } else { 0.99 }, 1.00, 0.98, 1.2, 0.14, 0.52, 0.98, 0.96)
+    let h3_a = active_handle == 3
+    push_rect(fx - hh, fy + fh - hh, hs, hs, 4.0, if h3_a { 0.24 } else { 0.98 }, if h3_a { 0.72 } else { 0.99 }, 1.00, 0.98, 1.2, 0.14, 0.52, 0.98, 0.96)
+    let h4_a = active_handle == 4
+    push_rect(fx + fw - hh, fy + fh - hh, hs, hs, 4.0, if h4_a { 0.24 } else { 0.98 }, if h4_a { 0.72 } else { 0.99 }, 1.00, 0.98, 1.2, 0.14, 0.52, 0.98, 0.96)
 
-    // Floating node ID badge tucked above top-left corner
     let badge = "${node.id}  ${kind_short_label(node.kind)}"
     let bw = vitro_spike.font_metrics.measure_text_width_for(font_family, 0.98, badge) + 14.0
     let bh: f32 = 19.0
@@ -633,137 +1400,104 @@ fn draw_selection_chrome(node: SandboxNode, font_family: i32) needs { vitro_spik
     vitro_spike.host.draw_text(bx + 7.0, by + (bh - cap) * 0.5, 0.98, badge, 1.0, 1.0, 1.0, 0.98)
 }
 
-// Render a single SandboxNode using its authentic Tesla component renderer + shared GlassMaterial
-fn draw_sandbox_node(
-    node: SandboxNode,
+// Draw live cyan snap alignment guide lines spanning the canvas while dragging/resizing
+fn draw_snap_guides(rt: SandboxRuntime, canvas_x: f32, canvas_y: f32, canvas_w: f32, canvas_h: f32) needs { vitro_spike.host.VitroHost } {
+    if rt.snap_x_active {
+        push_rect(rt.snap_x_pos - 0.75, canvas_y + 4.0, 1.5, canvas_h - 8.0, 0.0, 0.24, 0.84, 1.0, 0.88, 0.0, 0.0, 0.0, 0.0, 0.0)
+    }
+    if rt.snap_y_active {
+        push_rect(canvas_x + 4.0, rt.snap_y_pos - 0.75, canvas_w - 8.0, 1.5, 0.0, 0.24, 0.84, 1.0, 0.88, 0.0, 0.0, 0.0, 0.0, 0.0)
+    }
+}
+
+fn draw_live_node(
+    rt: SandboxRuntime,
+    nd: SandboxNode,
     cfg: vitro_spike.meta.GlassSurfaceConfig,
     mcfg: vitro_spike.meta.MotionLensConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
     selected: bool,
     hovered: bool,
     font_family: i32,
-    anim_t: f32,
+    win_w: f32,
 ) needs { vitro_spike.host.VitroHost } {
-    vitro_spike.meta.register_node(mut reg, node.id.clone(), node.kind.clone(), node.x, node.y, node.w, node.h)
-    let cx = node.x + node.w * 0.5
-    let cy = node.y + node.h * 0.5
-    let hov: f32 = if hovered { 0.85 } else { 0.0 }
-    let foc: f32 = if selected { 0.45 } else { 0.0 }
+    let cx = nd.x + nd.w * 0.5
+    let cy = nd.y + nd.h * 0.5
 
-    if node.kind == "GlassSurface" {
-        let preset = if node.variant == 1 { vitro_spike.material.MATERIAL_CLEAR } else { vitro_spike.material.MATERIAL_REGULAR }
+    if nd.kind == "GlassSurface" {
+        vitro_spike.meta.register_node(mut reg, nd.id.clone(), nd.kind.clone(), nd.x, nd.y, nd.w, nd.h)
+        let preset = if nd.variant == 1 { vitro_spike.material.MATERIAL_CLEAR } else { vitro_spike.material.MATERIAL_REGULAR }
         let local_cfg = cfg
-        local_cfg.refraction_strength = clamp_f32(node.value, 0.0, 64.0)
+        local_cfg.refraction_strength = clamp_f32(nd.value, 0.0, 64.0)
+        let hov: f32 = if hovered { 0.85 } else { 0.0 }
+        let foc: f32 = if selected { 0.45 } else { 0.0 }
         let tokens = vitro_spike.material.resolve_material(preset, local_cfg, mcfg.lens_refraction_gain, 0.0, hov, foc)
         let pill = vitro_spike.material.build_pill(
-            tokens, cx, cy, node.w * 0.5, node.h * 0.5, node.corner_radius,
-            0.0, hov, foc, 0.0, if selected { 1 } else { 0 }, if node.disabled { 1 } else { 0 },
+            tokens, cx, cy, nd.w * 0.5, nd.h * 0.5, nd.corner_radius,
+            0.0, hov, foc, 0.0, if selected { 1 } else { 0 }, if nd.disabled { 1 } else { 0 },
         )
         vitro_spike.host.VitroHost.push_pill(pill)
+        let bright = is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w)
+        let tr: f32 = if bright { 0.10 } else { 0.98 }
+        let tg: f32 = if bright { 0.13 } else { 0.99 }
+        let tb: f32 = if bright { 0.18 } else { 1.00 }
+        let sr: f32 = if bright { 0.24 } else { 0.82 }
+        let sg: f32 = if bright { 0.30 } else { 0.90 }
+        let sb: f32 = if bright { 0.40 } else { 1.00 }
         let cap = vitro_spike.font_metrics.text_cap_height_for(font_family, 1.35)
-        let tw = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.35, node.label)
-        vitro_spike.host.draw_text(cx - tw * 0.5, cy - cap * 0.5 - 6.0, 1.35, node.label, 0.98, 0.99, 1.0, 0.96)
-        let sub = if node.variant == 1 { "Clear Glass" } else { "Regular Glass" }
+        let tw = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.35, nd.label)
+        vitro_spike.host.draw_text(cx - tw * 0.5, cy - cap * 0.5 - 6.0, 1.35, nd.label, tr, tg, tb, 0.96)
+        let sub = if nd.variant == 1 { "Clear Glass" } else { "Regular Glass" }
         let sw = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.02, sub)
-        vitro_spike.host.draw_text(cx - sw * 0.5, cy + 8.0, 1.02, sub, 0.82, 0.90, 1.0, 0.78)
-    } else if node.kind == "GlassButton" {
-        let icon_k: i32 = if node.variant == 2 { 4 } else if node.variant == 3 { 3 } else { 1 }
-        let btn = vitro_spike.button.button_new(
-            node.id.clone(), node.label.clone(), icon_k, cx, cy, node.w,
-            node.variant, node.size, 0, node.disabled, node.loading, 0, 0.0,
-        )
-        btn.hover_spring.value = hov
-        btn.focus_spring.value = foc
-        btn.loading_phase = if node.loading { anim_t * 5.0 } else { 0.0 }
-        vitro_spike.button.draw_button(btn, cfg, mcfg, mut reg, 1920.0)
-    } else if node.kind == "GlassToggle" {
-        let tg = vitro_spike.toggle.toggle_new(
-            node.id.clone(), node.label.clone(),
-            node.x + node.w - 58.0, node.y + (node.h - 30.0) * 0.5,
-            node.value >= 0.5, node.tint_variant, node.disabled,
-        )
-        tg.hover_spring.value = hov
-        tg.focus_spring.value = foc
-        vitro_spike.toggle.draw_toggle(tg, cfg, mcfg, mut reg, node.x + 6.0)
-    } else if node.kind == "GlassSlider" {
-        let sl = vitro_spike.slider.slider_new(
-            node.id.clone(), node.label.clone(), "%",
-            node.x, node.y + 18.0, node.w,
-            node.min_val, node.max_val, node.step, node.value,
-            node.tint_variant, node.show_ticks, 5, node.disabled,
-        )
-        sl.hover_spring.value = hov
-        sl.focus_spring.value = foc
-        vitro_spike.slider.draw_slider(sl, cfg, mcfg, mut reg)
-    } else if node.kind == "SegmentedControl" {
-        let items: Vec<vitro_spike.segmented.SegmentItem> = []
-        items.push(vitro_spike.segmented.SegmentItem { id: "${node.id}_0", label: "Ocean",  icon_kind: 1, disabled: false })
-        items.push(vitro_spike.segmented.SegmentItem { id: "${node.id}_1", label: "Sunset", icon_kind: 2, disabled: false })
-        items.push(vitro_spike.segmented.SegmentItem { id: "${node.id}_2", label: "Forest", icon_kind: 3, disabled: false })
-        let sel_i = clamp_f32(node.value, 0.0, 2.0).to_i32()
-        let seg = vitro_spike.segmented.segmented_new(node.id.clone(), node.x, node.y, node.w, node.h, move items, sel_i, node.variant)
-        vitro_spike.segmented.draw_segmented(seg, cfg, mcfg, mut reg)
-    } else if node.kind == "GlassTabBar" {
-        let tabs: Vec<vitro_spike.tabbar.TabItem> = []
-        tabs.push(vitro_spike.tabbar.TabItem { id: "${node.id}_0", label: "Home",    icon_kind: 1, badge_count: 0 })
-        tabs.push(vitro_spike.tabbar.TabItem { id: "${node.id}_1", label: "Explore", icon_kind: 2, badge_count: 0 })
-        tabs.push(vitro_spike.tabbar.TabItem { id: "${node.id}_2", label: "Inbox",   icon_kind: 3, badge_count: 3 })
-        tabs.push(vitro_spike.tabbar.TabItem { id: "${node.id}_3", label: "Media",   icon_kind: 4, badge_count: 0 })
-        let sel_i = clamp_f32(node.value, 0.0, 3.0).to_i32()
-        let tb = vitro_spike.tabbar.tabbar_new(node.id.clone(), node.x, node.y, node.w, node.h, move tabs, sel_i, node.variant)
-        vitro_spike.tabbar.draw_tabbar(tb, cfg, mcfg, mut reg)
-    } else if node.kind == "TextField" {
-        let tf = vitro_spike.textfield.textfield_new(
-            node.id.clone(), node.x, node.y, node.w, node.h,
-            node.label.clone(), node.placeholder.clone(), node.secure_mode, node.disabled,
-        )
-        tf.hover_spring.value = hov
-        tf.focus_spring.value = foc
-        vitro_spike.textfield.draw_textfield(tf, cfg, mut reg)
-    } else if node.kind == "SearchField" {
-        let sf = vitro_spike.searchfield.searchfield_new(
-            node.id.clone(), node.x, node.y, node.w, clamp_f32(node.value, node.w, 360.0), node.h,
-            node.placeholder.clone(),
-        )
-                sf.field.hover_spring.value = hov
-        vitro_spike.searchfield.draw_searchfield(sf, cfg, mut reg)
-    } else if node.kind == "GlassStepper" {
-        // Glass stepper capsule (stepper_render draws the inline label to the left)
-        let st_x = node.x + 56.0
-        let st_w = if node.w - 56.0 > 96.0 { node.w - 56.0 } else { 96.0 }
-        let st = vitro_spike.stepper.stepper_new(
-            node.id.clone(), node.label.clone(), st_x, node.y, st_w, node.h,
-            node.min_val, node.max_val, if node.step > 0.0 { node.step } else { 1.0 },
-            node.value, node.disabled,
-        )
-        vitro_spike.stepper.draw_stepper(st, cfg, mut reg)
-    } else if node.kind == "Menu" {
-        let items: Vec<vitro_spike.menu.MenuItem> = []
-        items.push(vitro_spike.menu.menu_item("m_new", "New Item", "+", "Cmd+N", false, false, false, false))
-        items.push(vitro_spike.menu.menu_item("m_dup", "Duplicate", "#", "Cmd+D", false, false, false, false))
-        items.push(vitro_spike.menu.menu_item("m_del", "Delete", "-", "Del", false, false, true, false))
-        let ms = vitro_spike.menu.menu_new(node.id.clone(), node.label.clone(), node.x, node.y, node.w, node.h, clamp_f32(node.value, 160.0, 280.0), move items)
-        vitro_spike.menu.draw_menu(ms, cfg, mut reg)
-    } else if node.kind == "Toolbar" {
-        let items: Vec<vitro_spike.toolbar.ToolbarItem> = []
-        items.push(vitro_spike.toolbar.toolbar_item("t_sel", "Select", "V", "V", false, false))
-        items.push(vitro_spike.toolbar.toolbar_item("t_add", "Add", "+", "A", false, false))
-        items.push(vitro_spike.toolbar.toolbar_item("t_dup", "Clone", "D", "D", false, false))
-        items.push(vitro_spike.toolbar.toolbar_item("t_shr", "Share", "^", "", true, false))
-        let tb = vitro_spike.toolbar.toolbar_new(node.id.clone(), node.x, node.y, node.w, node.h, move items)
-        vitro_spike.toolbar.draw_toolbar(tb, cfg, mut reg)
-    } else if node.kind == "NavigationSidebar" {
-        let items: Vec<vitro_spike.sidebar.SidebarItem> = []
-        items.push(vitro_spike.sidebar.sidebar_item("s_home", "Overview", "*", "WORKSPACE", 0))
-        items.push(vitro_spike.sidebar.sidebar_item("s_comp", "Components", "=", "", 12))
-        items.push(vitro_spike.sidebar.sidebar_item("s_tok", "Tokens", "#", "SYSTEM", 0))
-        let sb = vitro_spike.sidebar.sidebar_new(node.id.clone(), node.x, node.y, node.h, node.w, 54.0, move items)
-        if node.value >= 0.5 {
-            sb.collapse_spring.value = 1.0
-            sb.width_spring.value = 54.0
-        }
-        vitro_spike.sidebar.draw_sidebar(sb, cfg, mut reg)
+        vitro_spike.host.draw_text(cx - sw * 0.5, cy + 8.0, 1.02, sub, sr, sg, sb, 0.82)
+    } else if nd.kind == "GlassButton" {
+        let bi = find_btn_idx(rt, nd.id.clone())
+        if bi >= 0 { vitro_spike.button.draw_button(rt.buttons[bi.to_u64()], cfg, mcfg, mut reg, win_w) }
+    } else if nd.kind == "GlassToggle" {
+        let ti = find_tg_idx(rt, nd.id.clone())
+        if ti >= 0 { vitro_spike.toggle.draw_toggle(rt.toggles[ti.to_u64()], cfg, mcfg, mut reg, nd.x + 6.0) }
+    } else if nd.kind == "GlassSlider" {
+        let si = find_sl_idx(rt, nd.id.clone())
+        if si >= 0 { vitro_spike.slider.draw_slider(rt.sliders[si.to_u64()], cfg, mcfg, mut reg) }
+    } else if nd.kind == "SegmentedControl" {
+        let gi = find_seg_idx(rt, nd.id.clone())
+        if gi >= 0 { vitro_spike.segmented.draw_segmented(rt.segmenteds[gi.to_u64()], cfg, mcfg, mut reg) }
+    } else if nd.kind == "GlassTabBar" {
+        let tbi = find_tb_idx(rt, nd.id.clone())
+        if tbi >= 0 { vitro_spike.tabbar.draw_tabbar(rt.tabbars[tbi.to_u64()], cfg, mcfg, mut reg) }
+    } else if nd.kind == "TextField" {
+        let tfi = find_tf_idx(rt, nd.id.clone())
+        if tfi >= 0 { vitro_spike.textfield.draw_textfield(rt.textfields[tfi.to_u64()], cfg, mut reg) }
+    } else if nd.kind == "SearchField" {
+        let sfi = find_sf_idx(rt, nd.id.clone())
+        if sfi >= 0 { vitro_spike.searchfield.draw_searchfield(rt.searchfields[sfi.to_u64()], cfg, mut reg) }
+    } else if nd.kind == "GlassStepper" {
+        let sti = find_st_idx(rt, nd.id.clone())
+        if sti >= 0 { vitro_spike.stepper.draw_stepper(rt.steppers[sti.to_u64()], cfg, mut reg) }
+    } else if nd.kind == "Menu" {
+        let mi = find_menu_idx(rt, nd.id.clone())
+        if mi >= 0 { vitro_spike.menu.draw_menu(rt.menus[mi.to_u64()], cfg, mut reg) }
+    } else if nd.kind == "Toolbar" {
+        let bi = find_bar_idx(rt, nd.id.clone())
+        if bi >= 0 { vitro_spike.toolbar.draw_toolbar(rt.toolbars[bi.to_u64()], cfg, mut reg) }
+    } else if nd.kind == "NavigationSidebar" {
+        let sbi = find_sb_idx(rt, nd.id.clone())
+        if sbi >= 0 { vitro_spike.sidebar.draw_sidebar(rt.sidebars[sbi.to_u64()], cfg, mut reg) }
     }
+}
+
+fn has_open_popover(rt: SandboxRuntime, nd: SandboxNode) -> bool {
+    if nd.kind == "Menu" {
+        let mi = find_menu_idx(rt, nd.id.clone())
+        if mi >= 0 { return rt.menus[mi.to_u64()].cfg.open || rt.menus[mi.to_u64()].open_spring.value > 0.04 }
+    } else if nd.kind == "Toolbar" {
+        let bi = find_bar_idx(rt, nd.id.clone())
+        if bi >= 0 { return rt.toolbars[bi.to_u64()].overflow_menu.cfg.open || rt.toolbars[bi.to_u64()].overflow_menu.open_spring.value > 0.04 }
+    } else if nd.kind == "SearchField" {
+        let sfi = find_sf_idx(rt, nd.id.clone())
+        if sfi >= 0 { return rt.searchfields[sfi.to_u64()].popover_spring.value > 0.04 }
+    }
+    false
 }
 
 pub fn update_and_draw_sandbox(
@@ -779,15 +1513,52 @@ pub fn update_and_draw_sandbox(
     canvas_h: f32,
     font_family: i32,
 ) -> (bool, str) needs { vitro_spike.host.VitroHost } {
-    rt.anim_time += inp.dt_sec
+    let win_w = inp.window_width.to_f32()
+    let dt = if inp.dt_sec > 0.0005 { inp.dt_sec } else { 0.016 }
+    rt.anim_time += dt
+
+    // Compute smooth pointer velocity (px/sec) for LiquidLens stretch & toggle/slider flick
+    if rt.has_prev_mouse {
+        let raw_vx = clamp_f32((inp.mouse_x - rt.prev_mouse_x) / dt, -2600.0, 2600.0)
+        let raw_vy = clamp_f32((inp.mouse_y - rt.prev_mouse_y) / dt, -2600.0, 2600.0)
+        rt.vel_x = rt.vel_x * 0.45 + raw_vx * 0.55
+        rt.vel_y = rt.vel_y * 0.45 + raw_vy * 0.55
+    } else {
+        rt.vel_x = 0.0
+        rt.vel_y = 0.0
+        rt.has_prev_mouse = true
+    }
+    rt.prev_mouse_x = inp.mouse_x
+    rt.prev_mouse_y = inp.mouse_y
+
+    // Sync live component state pools with rt.doc.nodes, font_family, and adaptive ink
+    sync_sandbox_pools(mut rt, font_family, win_w)
+
     let consumed = false
     let toast: str = ""
+    rt.snap_x_active = false
+    rt.snap_y_active = false
+
+    // Keyboard: Tab focus cycling & Esc dismiss/unfocus/deselect
+    if !ui_consumed && inp.key_tab != 0 {
+        let fid = cycle_focus(mut rt, inp.key_shift != 0)
+        if fid.len() > 0 {
+            reg.selected_id = fid.clone()
+            consumed = true
+            toast = "Focused ${fid}"
+        }
+    }
+    if !ui_consumed && inp.key_escape != 0 {
+        if handle_escape(mut rt) {
+            consumed = true
+            toast = "Dismissed"
+        }
+    }
 
     // Hover detection (top-most node wins)
     rt.hover_id = ""
     if !ui_consumed {
-        let n = rt.doc.nodes.len()
-        let k = n
+        let k = rt.doc.nodes.len()
         while k > 0 {
             k -= 1
             let nd = rt.doc.nodes[k]
@@ -798,119 +1569,482 @@ pub fn update_and_draw_sandbox(
         }
     }
 
-    // Mouse down: select & start dragging (Design mode) or direct interact (Preview mode)
-    if !ui_consumed && inp.mouse_just_pressed != 0 && hit_rect(inp, canvas_x, canvas_y, canvas_w, canvas_h) {
-        if rt.hover_id.len() > 0 {
-            let idx = find_node_index(rt.doc, rt.hover_id.clone())
-            if idx >= 0 {
-                let u = idx.to_u64()
-                rt.doc.selected_id = rt.doc.nodes[u].id.clone()
-                reg.selected_id = rt.doc.selected_id.clone()
-                consumed = true
+    if rt.preview_mode {
+        // ====================================================================
+        // PREVIEW MODE: Full live stateful interaction for all 11 widgets
+        // ====================================================================
+        rt.dragging_id = ""
+        rt.resizing_id = ""
+        rt.resize_handle = 0
 
-                if rt.preview_mode {
-                    // Direct component interaction in Preview mode
-                    let kd = rt.doc.nodes[u].kind
-                    if kd == "GlassToggle" && !rt.doc.nodes[u].disabled {
-                        let nv: f32 = if rt.doc.nodes[u].value >= 0.5 { 0.0 } else { 1.0 }
-                        let _ = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
-                            op: "set_prop", node_id: rt.doc.nodes[u].id.clone(), prop: "value", num_value: nv, str_value: "",
-                        })
+        let local_consumed = ui_consumed || consumed
+        let clip_in = if inp.key_paste != 0 { vitro_spike.host.get_clipboard_text() } else { "" }
+
+        // Pass 1: Open popovers get first crack at pointer/key input so clicks don't bleed behind them
+        for i in 0..rt.menus.len() {
+            if rt.menus[i].cfg.open {
+                let (ch, c) = vitro_spike.menu.update_menu(mut rt.menus[i], inp, local_consumed)
+                if c { local_consumed = true; consumed = true }
+                if ch && rt.menus[i].just_activated {
+                    toast = "Menu: ${rt.menus[i].activated_id}"
+                }
+            }
+        }
+        for i in 0..rt.toolbars.len() {
+            if rt.toolbars[i].overflow_menu.cfg.open {
+                let (ch, c) = vitro_spike.toolbar.update_toolbar(mut rt.toolbars[i], inp, local_consumed)
+                if c { local_consumed = true; consumed = true }
+                if ch && rt.toolbars[i].just_triggered_id.len() > 0 {
+                    toast = "Toolbar: ${rt.toolbars[i].just_triggered_id}"
+                }
+            }
+        }
+        for i in 0..rt.searchfields.len() {
+            if rt.searchfields[i].field.focused || rt.searchfields[i].popover_spring.value > 0.05 {
+                let (ch, c, clip_out) = vitro_spike.searchfield.update_searchfield_with_clipboard(mut rt.searchfields[i], inp, local_consumed, clip_in.clone())
+                if clip_out.len() > 0 { vitro_spike.host.set_clipboard_text(clip_out) }
+                if c {
+                    local_consumed = true
+                    consumed = true
+                    if inp.mouse_just_pressed != 0 {
+                        rt.doc.selected_id = rt.searchfields[i].id.clone()
+                        rt.focused_node_id = rt.searchfields[i].id.clone()
+                    }
+                }
+                if ch {
+                    let ni = find_node_index(rt.doc, rt.searchfields[i].id.clone())
+                    if ni >= 0 { rt.doc.nodes[ni.to_u64()].label = rt.searchfields[i].field.cfg.text.clone() }
+                    rt.dirty = true
+                    if rt.searchfields[i].just_submitted {
+                        toast = "Search: ${rt.searchfields[i].submitted_query}"
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Update all remaining nodes in reverse z-order (top-most first)
+        let k = rt.doc.nodes.len()
+        while k > 0 {
+            k -= 1
+            let nd_id = rt.doc.nodes[k].id.clone()
+            let nd_kind = rt.doc.nodes[k].kind.clone()
+
+            if nd_kind == "GlassButton" {
+                let bi = find_btn_idx(rt, nd_id.clone())
+                if bi >= 0 {
+                    let u = bi.to_u64()
+                    let (clicked, c) = vitro_spike.button.update_button(mut rt.buttons[u], inp, local_consumed, rt.vel_x, rt.vel_y, mcfg)
+                    if c {
+                        local_consumed = true
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd_id.clone()
+                            rt.focused_node_id = nd_id.clone()
+                        }
+                    }
+                    if clicked {
+                        toast = "Clicked ${rt.buttons[u].label} (#${rt.buttons[u].click_count})"
+                    }
+                }
+            } else if nd_kind == "GlassToggle" {
+                let ti = find_tg_idx(rt, nd_id.clone())
+                if ti >= 0 {
+                    let u = ti.to_u64()
+                    let (ch, c) = vitro_spike.toggle.update_toggle(mut rt.toggles[u], inp, local_consumed, rt.vel_x, mcfg)
+                    if c {
+                        local_consumed = true
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd_id.clone()
+                            rt.focused_node_id = nd_id.clone()
+                        }
+                    }
+                    if ch {
+                        let nv: f32 = if rt.toggles[u].value { 1.0 } else { 0.0 }
+                        rt.doc.nodes[k].value = nv
                         rt.dirty = true
-                        toast = "${rt.doc.nodes[u].id}: ${if nv >= 0.5 { "ON" } else { "OFF" }}"
-                    } else if kd == "SegmentedControl" {
-                        let rel = clamp_f32((inp.mouse_x - rt.doc.nodes[u].x) / rt.doc.nodes[u].w, 0.0, 0.999)
-                        let seg_i = (rel * 3.0).to_i32().to_f32()
-                        let _ = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
-                            op: "set_prop", node_id: rt.doc.nodes[u].id.clone(), prop: "selected_index", num_value: seg_i, str_value: "",
-                        })
-                        rt.dirty = true
-                    } else if kd == "GlassTabBar" {
-                        let rel = clamp_f32((inp.mouse_x - rt.doc.nodes[u].x) / rt.doc.nodes[u].w, 0.0, 0.999)
-                        let tab_i = (rel * 4.0).to_i32().to_f32()
-                        let _ = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
-                            op: "set_prop", node_id: rt.doc.nodes[u].id.clone(), prop: "selected_index", num_value: tab_i, str_value: "",
-                        })
-                        rt.dirty = true
-                    } else if kd == "GlassSlider" && !rt.doc.nodes[u].disabled {
-                        let rel = clamp_f32((inp.mouse_x - rt.doc.nodes[u].x) / rt.doc.nodes[u].w, 0.0, 1.0)
-                        let nv = rt.doc.nodes[u].min_val + rel * (rt.doc.nodes[u].max_val - rt.doc.nodes[u].min_val)
-                        let _ = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
-                            op: "set_prop", node_id: rt.doc.nodes[u].id.clone(), prop: "value", num_value: nv, str_value: "",
-                        })
-                        rt.dirty = true
-                    } else if kd == "GlassStepper" && !rt.doc.nodes[u].disabled {
-                        let mid = rt.doc.nodes[u].x + 56.0 + (rt.doc.nodes[u].w - 56.0) * 0.5
-                        let step = if rt.doc.nodes[u].step > 0.0 { rt.doc.nodes[u].step } else { 1.0 }
-                        let nv = clamp_f32(rt.doc.nodes[u].value + (if inp.mouse_x >= mid { step } else { 0.0 - step }), rt.doc.nodes[u].min_val, rt.doc.nodes[u].max_val)
-                        let _ = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
-                            op: "set_prop", node_id: rt.doc.nodes[u].id.clone(), prop: "value", num_value: nv, str_value: "",
-                        })
+                        toast = "${nd_id}: ${if rt.toggles[u].value { "ON" } else { "OFF" }}"
+                    }
+                }
+            } else if nd_kind == "GlassSlider" {
+                let si = find_sl_idx(rt, nd_id.clone())
+                if si >= 0 {
+                    let u = si.to_u64()
+                    let (ch, c) = vitro_spike.slider.update_slider(mut rt.sliders[u], inp, local_consumed, rt.vel_x, mcfg)
+                    if c {
+                        local_consumed = true
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd_id.clone()
+                            rt.focused_node_id = nd_id.clone()
+                        }
+                    }
+                    if ch {
+                        rt.doc.nodes[k].value = rt.sliders[u].cfg.value
                         rt.dirty = true
                     }
+                }
+            } else if nd_kind == "SegmentedControl" {
+                let gi = find_seg_idx(rt, nd_id.clone())
+                if gi >= 0 {
+                    let u = gi.to_u64()
+                    let (ch, c) = vitro_spike.segmented.update_segmented(mut rt.segmenteds[u], inp, local_consumed, rt.vel_x, mcfg)
+                    if c {
+                        local_consumed = true
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd_id.clone()
+                            rt.focused_node_id = nd_id.clone()
+                        }
+                    }
+                    if ch {
+                        rt.doc.nodes[k].value = rt.segmenteds[u].cfg.selected_index.to_f32()
+                        rt.dirty = true
+                    }
+                }
+            } else if nd_kind == "GlassTabBar" {
+                let tbi = find_tb_idx(rt, nd_id.clone())
+                if tbi >= 0 {
+                    let u = tbi.to_u64()
+                    let (ch, c) = vitro_spike.tabbar.update_tabbar(mut rt.tabbars[u], inp, local_consumed, rt.vel_x, mcfg)
+                    if c {
+                        local_consumed = true
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd_id.clone()
+                            rt.focused_node_id = nd_id.clone()
+                        }
+                    }
+                    if ch {
+                        rt.doc.nodes[k].value = rt.tabbars[u].cfg.selected_index.to_f32()
+                        rt.dirty = true
+                    }
+                }
+            } else if nd_kind == "TextField" {
+                let tfi = find_tf_idx(rt, nd_id.clone())
+                if tfi >= 0 {
+                    let u = tfi.to_u64()
+                    let (ch, c, clip_out) = vitro_spike.textfield.update_textfield_with_clipboard(mut rt.textfields[u], inp, local_consumed, clip_in.clone())
+                    if clip_out.len() > 0 { vitro_spike.host.set_clipboard_text(clip_out) }
+                    if c {
+                        local_consumed = true
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd_id.clone()
+                            rt.focused_node_id = nd_id.clone()
+                        }
+                    }
+                    if ch {
+                        rt.doc.nodes[k].label = rt.textfields[u].cfg.text.clone()
+                        rt.dirty = true
+                    }
+                }
+            } else if nd_kind == "SearchField" {
+                let sfi = find_sf_idx(rt, nd_id.clone())
+                if sfi >= 0 {
+                    let u = sfi.to_u64()
+                    if !rt.searchfields[u].field.focused {
+                        let (ch, c, clip_out) = vitro_spike.searchfield.update_searchfield_with_clipboard(mut rt.searchfields[u], inp, local_consumed, clip_in.clone())
+                        if clip_out.len() > 0 { vitro_spike.host.set_clipboard_text(clip_out) }
+                        if c {
+                            local_consumed = true
+                            consumed = true
+                            if inp.mouse_just_pressed != 0 {
+                                rt.doc.selected_id = nd_id.clone()
+                                rt.focused_node_id = nd_id.clone()
+                            }
+                        }
+                        if ch {
+                            rt.doc.nodes[k].label = rt.searchfields[u].field.cfg.text.clone()
+                            rt.dirty = true
+                            if rt.searchfields[u].just_submitted {
+                                toast = "Search: ${rt.searchfields[u].submitted_query}"
+                            }
+                        }
+                    }
+                }
+            } else if nd_kind == "GlassStepper" {
+                let sti = find_st_idx(rt, nd_id.clone())
+                if sti >= 0 {
+                    let u = sti.to_u64()
+                    let (ch, c) = vitro_spike.stepper.update_stepper(mut rt.steppers[u], inp, local_consumed)
+                    if c {
+                        local_consumed = true
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd_id.clone()
+                            rt.focused_node_id = nd_id.clone()
+                        }
+                    }
+                    if ch {
+                        rt.doc.nodes[k].value = rt.steppers[u].cfg.value
+                        rt.dirty = true
+                    }
+                }
+            } else if nd_kind == "Menu" {
+                let mi = find_menu_idx(rt, nd_id.clone())
+                if mi >= 0 {
+                    let u = mi.to_u64()
+                    if !rt.menus[u].cfg.open {
+                        let (ch, c) = vitro_spike.menu.update_menu(mut rt.menus[u], inp, local_consumed)
+                        if c {
+                            local_consumed = true
+                            consumed = true
+                            if inp.mouse_just_pressed != 0 {
+                                rt.doc.selected_id = nd_id.clone()
+                                rt.focused_node_id = nd_id.clone()
+                            }
+                        }
+                        if ch && rt.menus[u].just_activated {
+                            toast = "Menu: ${rt.menus[u].activated_id}"
+                        }
+                    }
+                }
+            } else if nd_kind == "Toolbar" {
+                let bi = find_bar_idx(rt, nd_id.clone())
+                if bi >= 0 {
+                    let u = bi.to_u64()
+                    if !rt.toolbars[u].overflow_menu.cfg.open {
+                        let (ch, c) = vitro_spike.toolbar.update_toolbar(mut rt.toolbars[u], inp, local_consumed)
+                        if c {
+                            local_consumed = true
+                            consumed = true
+                            if inp.mouse_just_pressed != 0 {
+                                rt.doc.selected_id = nd_id.clone()
+                                rt.focused_node_id = nd_id.clone()
+                            }
+                        }
+                        if ch && rt.toolbars[u].just_triggered_id.len() > 0 {
+                            toast = "Toolbar: ${rt.toolbars[u].just_triggered_id}"
+                        }
+                    }
+                }
+            } else if nd_kind == "NavigationSidebar" {
+                let sbi = find_sb_idx(rt, nd_id.clone())
+                if sbi >= 0 {
+                    let u = sbi.to_u64()
+                    let (ch, c) = vitro_spike.sidebar.update_sidebar(mut rt.sidebars[u], inp, local_consumed)
+                    if c {
+                        local_consumed = true
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd_id.clone()
+                            rt.focused_node_id = nd_id.clone()
+                        }
+                    }
+                    if ch {
+                        rt.doc.nodes[k].value = if rt.sidebars[u].cfg.collapsed { 1.0 } else { 0.0 }
+                        rt.dirty = true
+                        if rt.sidebars[u].just_selected_id.len() > 0 {
+                            toast = "Sidebar: ${rt.sidebars[u].just_selected_id}"
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        // ====================================================================
+        // DESIGN MODE: Select, 4-Corner Resize, Free Drag + 8px Snap Guides
+        // ====================================================================
+        // Smoothly step springs on passive widgets so Inspector edits animate instead of snapping
+        let idle_inp = vitro_spike.host.empty_input()
+        idle_inp.dt_sec = dt
+        idle_inp.window_width = inp.window_width
+        idle_inp.window_height = inp.window_height
+        for i in 0..rt.buttons.len() {
+            let _ = vitro_spike.button.update_button(mut rt.buttons[i], idle_inp, true, 0.0, 0.0, mcfg)
+        }
+        for i in 0..rt.toggles.len() {
+            let _ = vitro_spike.toggle.update_toggle(mut rt.toggles[i], idle_inp, true, 0.0, mcfg)
+        }
+        for i in 0..rt.sliders.len() {
+            let _ = vitro_spike.slider.update_slider(mut rt.sliders[i], idle_inp, true, 0.0, mcfg)
+        }
+        for i in 0..rt.segmenteds.len() {
+            let _ = vitro_spike.segmented.update_segmented(mut rt.segmenteds[i], idle_inp, true, 0.0, mcfg)
+        }
+        for i in 0..rt.tabbars.len() {
+            let _ = vitro_spike.tabbar.update_tabbar(mut rt.tabbars[i], idle_inp, true, 0.0, mcfg)
+        }
+        for i in 0..rt.steppers.len() {
+            let _ = vitro_spike.stepper.update_stepper(mut rt.steppers[i], idle_inp, true)
+        }
+        for i in 0..rt.sidebars.len() {
+            let _ = vitro_spike.sidebar.update_sidebar(mut rt.sidebars[i], idle_inp, true)
+        }
+
+        // Mouse down: first check 4 corner resize handles of selected node, then node drag/select
+        if !ui_consumed && inp.mouse_just_pressed != 0 && hit_rect(inp, canvas_x - 10.0, canvas_y - 10.0, canvas_w + 20.0, canvas_h + 20.0) {
+            let started_resize = false
+            if rt.doc.selected_id.len() > 0 {
+                let sidx = find_node_index(rt.doc, rt.doc.selected_id.clone())
+                if sidx >= 0 {
+                    let snd = rt.doc.nodes[sidx.to_u64()]
+                    let hid = hit_resize_handle(inp, snd)
+                    if hid > 0 {
+                        rt.resizing_id = snd.id.clone()
+                        rt.resize_handle = hid
+                        rt.resize_start_mx = inp.mouse_x
+                        rt.resize_start_my = inp.mouse_y
+                        rt.resize_orig_x = snd.x
+                        rt.resize_orig_y = snd.y
+                        rt.resize_orig_w = snd.w
+                        rt.resize_orig_h = snd.h
+                        started_resize = true
+                        consumed = true
+                    }
+                }
+            }
+
+            if !started_resize && hit_rect(inp, canvas_x, canvas_y, canvas_w, canvas_h) {
+                if rt.hover_id.len() > 0 {
+                    let idx = find_node_index(rt.doc, rt.hover_id.clone())
+                    if idx >= 0 {
+                        let u = idx.to_u64()
+                        rt.doc.selected_id = rt.doc.nodes[u].id.clone()
+                        reg.selected_id = rt.doc.selected_id.clone()
+                        rt.dragging_id = rt.doc.nodes[u].id.clone()
+                        rt.drag_offset_x = inp.mouse_x - rt.doc.nodes[u].x
+                        rt.drag_offset_y = inp.mouse_y - rt.doc.nodes[u].y
+                        rt.drag_moved = false
+                        consumed = true
+                    }
                 } else {
-                    // Design mode: start free drag
-                    rt.dragging_id = rt.doc.nodes[u].id.clone()
-                    rt.drag_offset_x = inp.mouse_x - rt.doc.nodes[u].x
-                    rt.drag_offset_y = inp.mouse_y - rt.doc.nodes[u].y
-                    rt.drag_moved = false
+                    // Clicking empty canvas deselects
+                    rt.doc.selected_id = ""
+                    reg.selected_id = ""
+                    apply_focus_to_pools(mut rt, "")
+                }
+            }
+        }
+
+        // Active corner resize update
+        if rt.resizing_id.len() > 0 && inp.mouse_down != 0 {
+            let dmx = inp.mouse_x - rt.resize_start_mx
+            let dmy = inp.mouse_y - rt.resize_start_my
+            let nx = rt.resize_orig_x
+            let ny = rt.resize_orig_y
+            let nw = rt.resize_orig_w
+            let nh = rt.resize_orig_h
+            let min_w: f32 = 64.0
+            let min_h: f32 = 28.0
+
+            if rt.resize_handle == 1 { // NW
+                nw = clamp_f32(rt.resize_orig_w - dmx, min_w, canvas_w - 16.0)
+                nh = clamp_f32(rt.resize_orig_h - dmy, min_h, canvas_h - 16.0)
+                nx = rt.resize_orig_x + (rt.resize_orig_w - nw)
+                ny = rt.resize_orig_y + (rt.resize_orig_h - nh)
+            } else if rt.resize_handle == 2 { // NE
+                nw = clamp_f32(rt.resize_orig_w + dmx, min_w, canvas_w - 16.0)
+                nh = clamp_f32(rt.resize_orig_h - dmy, min_h, canvas_h - 16.0)
+                ny = rt.resize_orig_y + (rt.resize_orig_h - nh)
+            } else if rt.resize_handle == 3 { // SW
+                nw = clamp_f32(rt.resize_orig_w - dmx, min_w, canvas_w - 16.0)
+                nh = clamp_f32(rt.resize_orig_h + dmy, min_h, canvas_h - 16.0)
+                nx = rt.resize_orig_x + (rt.resize_orig_w - nw)
+            } else if rt.resize_handle == 4 { // SE
+                nw = clamp_f32(rt.resize_orig_w + dmx, min_w, canvas_w - 16.0)
+                nh = clamp_f32(rt.resize_orig_h + dmy, min_h, canvas_h - 16.0)
+            }
+
+            if resize_node(mut rt.doc, rt.resizing_id.clone(), nx, ny, nw, nh, canvas_x + 8.0, canvas_y + 8.0, canvas_x + canvas_w - 8.0, canvas_y + canvas_h - 8.0) {
+                rt.dirty = true
+                consumed = true
+            }
+        }
+
+        // Active drag update with real 8px snap guides
+        if rt.dragging_id.len() > 0 && inp.mouse_down != 0 {
+            let idx = find_node_index(rt.doc, rt.dragging_id.clone())
+            if idx >= 0 {
+                let nd = rt.doc.nodes[idx.to_u64()].clone()
+                let raw_x = inp.mouse_x - rt.drag_offset_x
+                let raw_y = inp.mouse_y - rt.drag_offset_y
+                let (sx, sy, gx_on, gx_pos, gy_on, gy_pos) = compute_snap_move(
+                    rt.doc, rt.dragging_id.clone(), raw_x, raw_y, nd.w, nd.h,
+                    canvas_x, canvas_y, canvas_w, canvas_h,
+                )
+                rt.snap_x_active = gx_on
+                rt.snap_x_pos = gx_pos
+                rt.snap_y_active = gy_on
+                rt.snap_y_pos = gy_pos
+                if move_node(mut rt.doc, rt.dragging_id.clone(), sx, sy, canvas_x + 8.0, canvas_y + 8.0, canvas_x + canvas_w - 8.0, canvas_y + canvas_h - 8.0) {
+                    if abs_f32(sx - nd.x) > 0.1 || abs_f32(sy - nd.y) > 0.1 {
+                        rt.drag_moved = true
+                    }
+                    rt.dirty = true
+                    consumed = true
+                }
+            }
+        }
+
+        if inp.mouse_just_released != 0 || inp.mouse_down == 0 {
+            if rt.resizing_id.len() > 0 {
+                toast = "Resized ${rt.resizing_id}"
+            } else if rt.dragging_id.len() > 0 && rt.drag_moved {
+                toast = "Moved ${rt.dragging_id}"
+            }
+            rt.dragging_id = ""
+            rt.drag_moved = false
+            rt.resizing_id = ""
+            rt.resize_handle = 0
+        }
+
+        // Fix #7: Gate Delete and Ctrl+D strictly on !preview_mode && !any_text_focused
+        if !ui_consumed && !rt.preview_mode && !any_text_focused(rt) && rt.doc.selected_id.len() > 0 {
+            if inp.key_delete != 0 {
+                let dead = rt.doc.selected_id.clone()
+                let err = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
+                    op: "delete_node", node_id: dead.clone(), prop: "", num_value: 0.0, str_value: "",
+                })
+                if err is .None {
+                    rt.dirty = true
+                    consumed = true
+                    toast = "Deleted ${dead}"
+                }
+            } else if inp.key_duplicate != 0 {
+                let src_id = rt.doc.selected_id.clone()
+                let nid = duplicate_node(mut rt.doc, src_id)
+                if nid.len() > 0 {
+                    rt.dirty = true
+                    consumed = true
+                    toast = "Duplicated -> ${nid}"
                 }
             }
         }
     }
 
-    // Active drag update
-    if rt.dragging_id.len() > 0 && inp.mouse_down != 0 {
-        let nx = inp.mouse_x - rt.drag_offset_x
-        let ny = inp.mouse_y - rt.drag_offset_y
-        if move_node(mut rt.doc, rt.dragging_id.clone(), nx, ny, canvas_x + 8.0, canvas_y + 8.0, canvas_x + canvas_w - 8.0, canvas_y + canvas_h - 8.0) {
-            rt.drag_moved = true
-            rt.dirty = true
-            consumed = true
-        }
-    }
-    if inp.mouse_just_released != 0 || inp.mouse_down == 0 {
-        if rt.dragging_id.len() > 0 && rt.drag_moved {
-            toast = "Moved ${rt.dragging_id}"
-        }
-        rt.dragging_id = ""
-        rt.drag_moved = false
-    }
+    // Re-sync pools after drag/resize/delete/duplicate so drawn geometry is 100% up to date this frame!
+    sync_sandbox_pools(mut rt, font_family, win_w)
 
-    // Keyboard shortcuts when canvas is active (Delete, Ctrl+D duplicate)
-    if !ui_consumed && rt.doc.selected_id.len() > 0 {
-        if inp.key_delete != 0 {
-            let dead = rt.doc.selected_id.clone()
-            let err = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
-                op: "delete_node", node_id: dead.clone(), prop: "", num_value: 0.0, str_value: "",
-            })
-            if err is .None {
-                rt.dirty = true
-                toast = "Deleted ${dead}"
-            }
-        } else if inp.key_duplicate != 0 {
-            let src_id = rt.doc.selected_id.clone()
-            let nid = duplicate_node(mut rt.doc, src_id)
-            if nid.len() > 0 {
-                rt.dirty = true
-                toast = "Duplicated -> ${nid}"
-            }
-        }
-    }
-
-    // Draw all sandbox nodes
+    // Draw all non-popover sandbox nodes first
     for i in 0..rt.doc.nodes.len() {
         let nd = rt.doc.nodes[i]
-        let is_sel = nd.id == rt.doc.selected_id
-        let is_hov = nd.id == rt.hover_id
-        draw_sandbox_node(nd, cfg, mcfg, mut reg, is_sel, is_hov, font_family, rt.anim_time)
+        if !has_open_popover(rt, nd) {
+            let is_sel = nd.id == rt.doc.selected_id
+            let is_hov = nd.id == rt.hover_id
+            draw_live_node(rt, nd, cfg, mcfg, mut reg, is_sel, is_hov, font_family, win_w)
+        }
     }
 
-    // Draw selection chrome over the selected node in Design mode
-    if !rt.preview_mode && rt.doc.selected_id.len() > 0 {
-        let idx = find_node_index(rt.doc, rt.doc.selected_id.clone())
-        if idx >= 0 {
-            draw_selection_chrome(rt.doc.nodes[idx.to_u64()], font_family)
+    // Draw open popover nodes (Menu / Toolbar overflow / SearchField suggestions) on top
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i]
+        if has_open_popover(rt, nd) {
+            let is_sel = nd.id == rt.doc.selected_id
+            let is_hov = nd.id == rt.hover_id
+            draw_live_node(rt, nd, cfg, mcfg, mut reg, is_sel, is_hov, font_family, win_w)
+        }
+    }
+
+    // Draw live snap alignment guides & selection chrome in Design mode
+    if !rt.preview_mode {
+        draw_snap_guides(rt, canvas_x, canvas_y, canvas_w, canvas_h)
+        if rt.doc.selected_id.len() > 0 {
+            let idx = find_node_index(rt.doc, rt.doc.selected_id.clone())
+            if idx >= 0 {
+                draw_selection_chrome(rt.doc.nodes[idx.to_u64()], font_family, rt.resize_handle)
+            }
         }
     }
 

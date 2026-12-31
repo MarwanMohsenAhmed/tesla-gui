@@ -1451,3 +1451,346 @@ test "wallpaper_crossfade_and_static_idle_timer_gate" {
     assert ev_rot == 2
     assert mgr.rotate_elapsed == 0.0
 }
+
+// ============================================================================
+// v0.9.1 Brief 18 Review Fixes + End-to-End Windows Sandbox Interaction Tests
+// ============================================================================
+
+test "v091_e2e_sandbox_add_select_drag_snap_resize_delete" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let start_n = doc.nodes.len()
+
+    // 1. Add node via Palette API -> immediately selected
+    let nid = vitro_spike.sandbox.add_node(mut doc, "GlassButton", 500.0, 200.0)
+    assert doc.nodes.len() == start_n + 1
+    assert doc.selected_id == nid
+
+    // 2. Drag + 8px alignment snap guide against sibling btn_1
+    let b_idx = vitro_spike.sandbox.find_node_index(doc, "btn_1")
+    assert b_idx >= 0
+    let bx = doc.nodes[b_idx.to_u64()].x
+    let n_idx = vitro_spike.sandbox.find_node_index(doc, nid.clone())
+    assert n_idx >= 0
+    let nw = doc.nodes[n_idx.to_u64()].w
+    let nh = doc.nodes[n_idx.to_u64()].h
+    let (sx, sy, snap_x, gx, _snap_y, _gy) = vitro_spike.sandbox.compute_snap_move(
+        doc, nid.clone(), bx + 1.0, 210.0, nw, nh, 240.0, 72.0, 1340.0, 960.0,
+    )
+    assert snap_x
+    assert sx == bx
+    assert gx == bx
+    assert vitro_spike.sandbox.move_node(mut doc, nid.clone(), sx, sy, 248.0, 80.0, 1572.0, 1024.0)
+    let n_idx2 = vitro_spike.sandbox.find_node_index(doc, nid.clone())
+    assert doc.nodes[n_idx2.to_u64()].x == bx
+
+    // 3. Working 4-corner resize handles (hit SE handle == 4, resize larger, clamp to min)
+    let nd_before = doc.nodes[n_idx2.to_u64()].clone()
+    let hit_inp = vitro_spike.host.empty_input()
+    hit_inp.mouse_x = nd_before.x + nd_before.w + 4.0
+    hit_inp.mouse_y = nd_before.y + nd_before.h + 4.0
+    let h = vitro_spike.sandbox.hit_resize_handle(hit_inp, nd_before.clone())
+    assert h == 4
+    let resized = vitro_spike.sandbox.resize_node(
+        mut doc, nid.clone(),
+        nd_before.x, nd_before.y, nd_before.w + 60.0, nd_before.h + 16.0,
+        248.0, 80.0, 1572.0, 1024.0,
+    )
+    assert resized
+    let nd_after = doc.nodes[n_idx2.to_u64()].clone()
+    assert nd_after.w > nd_before.w + 50.0
+    assert nd_after.h > nd_before.h + 10.0
+
+    // 4. Duplicate & Delete
+    let dup = vitro_spike.sandbox.duplicate_node(mut doc, nid.clone())
+    assert dup.len() > 0 && doc.nodes.len() == start_n + 2
+    assert vitro_spike.sandbox.delete_node(mut doc, dup)
+    assert vitro_spike.sandbox.delete_node(mut doc, nid)
+    assert doc.nodes.len() == start_n
+}
+
+test "v091_stateful_pools_persist_and_animate_smoothly" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+    assert rt.buttons.len() >= 1
+    assert rt.toggles.len() >= 1
+    assert rt.sliders.len() >= 1
+
+    // Press & drag slider across 6 frames -> spring animates smoothly AND LiquidLens activates!
+    let sl = rt.sliders[0]
+    let sx = sl.x
+    let sy = sl.y
+    let sw = sl.width
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.mouse_x = sx + sw * 0.80
+    inp.mouse_y = sy
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (_, _) = vitro_spike.slider.update_slider(mut rt.sliders[0], inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    for _f in 0..8 {
+        let (_, _) = vitro_spike.slider.update_slider(mut rt.sliders[0], inp, false, 0.0, mcfg)
+    }
+    // Persistent pool retains live spring & active LiquidLens across sync_sandbox_pools!
+    assert rt.sliders[0].lens_spring.value > 0.35
+    let v_after = rt.sliders[0].cfg.value
+    assert v_after > 70.0
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+    assert rt.sliders[0].lens_spring.value > 0.35
+}
+
+test "v091_preview_all_11_widgets_live_interactive" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    // Ensure Toolbar and NavigationSidebar are also in the doc
+    let _ = vitro_spike.sandbox.add_node(mut doc, "Toolbar", 400.0, 620.0)
+    let _ = vitro_spike.sandbox.add_node(mut doc, "NavigationSidebar", 820.0, 420.0)
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+
+    // 1. GlassButton click
+    let bx = rt.buttons[0].cx
+    let by = rt.buttons[0].cy
+    inp.mouse_x = bx
+    inp.mouse_y = by
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (_, _) = vitro_spike.button.update_button(mut rt.buttons[0], inp, false, 0.0, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (btn_act, _) = vitro_spike.button.update_button(mut rt.buttons[0], inp, false, 0.0, 0.0, mcfg)
+    assert btn_act
+
+    // 2. GlassToggle click flips state
+    let t_before = rt.toggles[0].cfg.value
+    inp.mouse_x = rt.toggles[0].x + 20.0
+    inp.mouse_y = rt.toggles[0].y + 14.0
+    inp.mouse_just_released = 0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.toggle.update_toggle(mut rt.toggles[0], inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let _ = vitro_spike.toggle.update_toggle(mut rt.toggles[0], inp, false, 0.0, mcfg)
+    assert rt.toggles[0].cfg.value != t_before
+
+    // 3. SegmentedControl press + release switches segment
+    let seg_before = rt.segmenteds[0].cfg.selected_index
+    let target_seg_x = rt.segmenteds[0].x + rt.segmenteds[0].width * 0.85
+    inp.mouse_x = target_seg_x
+    inp.mouse_y = rt.segmenteds[0].y + 16.0
+    inp.mouse_just_released = 0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (_, _) = vitro_spike.segmented.update_segmented(mut rt.segmenteds[0], inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (_, _) = vitro_spike.segmented.update_segmented(mut rt.segmenteds[0], inp, false, 0.0, mcfg)
+    assert rt.segmenteds[0].cfg.selected_index != seg_before
+
+    // 4. GlassTabBar press + release switches tab
+    let tab_before = rt.tabbars[0].cfg.selected_index
+    inp.mouse_x = rt.tabbars[0].x + rt.tabbars[0].width * 0.85
+    inp.mouse_y = rt.tabbars[0].y + 20.0
+    inp.mouse_just_released = 0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (_, _) = vitro_spike.tabbar.update_tabbar(mut rt.tabbars[0], inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (_, _) = vitro_spike.tabbar.update_tabbar(mut rt.tabbars[0], inp, false, 0.0, mcfg)
+    assert rt.tabbars[0].cfg.selected_index != tab_before
+
+    // 5. TextField focus + live typing
+    let tf_inp = vitro_spike.host.empty_input()
+    tf_inp.dt_sec = 0.0166667
+    tf_inp.mouse_x = rt.textfields[0].x + 24.0
+    tf_inp.mouse_y = rt.textfields[0].y + 16.0
+    tf_inp.mouse_down = 1
+    tf_inp.mouse_just_pressed = 1
+    let (_, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut rt.textfields[0], tf_inp, false, "")
+    assert rt.textfields[0].focused
+    tf_inp.mouse_down = 0
+    tf_inp.mouse_just_pressed = 0
+    tf_inp.char_count = 1
+    tf_inp.char_0 = 65 // 'A'
+    let (tf_chg, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut rt.textfields[0], tf_inp, false, "")
+    assert tf_chg && rt.textfields[0].cfg.text.contains("A")
+
+    // 6. SearchField focus + expand + live typing
+    let sf_inp = vitro_spike.host.empty_input()
+    sf_inp.dt_sec = 0.0166667
+    sf_inp.mouse_x = rt.searchfields[0].field.x + 24.0
+    sf_inp.mouse_y = rt.searchfields[0].field.y + 16.0
+    sf_inp.mouse_down = 1
+    sf_inp.mouse_just_pressed = 1
+    let (_, _, _) = vitro_spike.searchfield.update_searchfield_with_clipboard(mut rt.searchfields[0], sf_inp, false, "")
+    assert rt.searchfields[0].field.focused
+    sf_inp.mouse_down = 0
+    sf_inp.mouse_just_pressed = 0
+    sf_inp.char_count = 1
+    sf_inp.char_0 = 122 // 'z'
+    let (sf_chg, _, _) = vitro_spike.searchfield.update_searchfield_with_clipboard(mut rt.searchfields[0], sf_inp, false, "")
+    assert sf_chg && rt.searchfields[0].field.cfg.text.contains("z")
+
+    // 7. GlassStepper increment
+    let st_before = rt.steppers[0].cfg.value
+    let st_inp = vitro_spike.host.empty_input()
+    st_inp.dt_sec = 0.0166667
+    st_inp.mouse_x = rt.steppers[0].x + rt.steppers[0].width - 14.0
+    st_inp.mouse_y = rt.steppers[0].y + 14.0
+    st_inp.mouse_down = 1
+    st_inp.mouse_just_pressed = 1
+    let (st_chg, _) = vitro_spike.stepper.update_stepper(mut rt.steppers[0], st_inp, false)
+    assert st_chg && rt.steppers[0].cfg.value > st_before
+
+    // 8. Menu open popover + submenu
+    let m_inp = vitro_spike.host.empty_input()
+    m_inp.dt_sec = 0.0166667
+    m_inp.mouse_x = rt.menus[0].trigger_x + 24.0
+    m_inp.mouse_y = rt.menus[0].trigger_y + 16.0
+    m_inp.mouse_down = 1
+    m_inp.mouse_just_pressed = 1
+    let (_, m_cons) = vitro_spike.menu.update_menu(mut rt.menus[0], m_inp, false)
+    assert m_cons && rt.menus[0].cfg.open
+
+    // 9. Toolbar narrow overflow into overflow_menu
+    vitro_spike.toolbar.reposition_toolbar(mut rt.toolbars[0], rt.toolbars[0].x, rt.toolbars[0].y, 210.0, rt.toolbars[0].height)
+    let tb_inp = vitro_spike.host.empty_input()
+    tb_inp.dt_sec = 0.0166667
+    let (_, _) = vitro_spike.toolbar.update_toolbar(mut rt.toolbars[0], tb_inp, false)
+    assert rt.toolbars[0].overflow_menu.items.len() > 0
+
+    // 10. NavigationSidebar collapse toggle
+    let sb_inp = vitro_spike.host.empty_input()
+    sb_inp.dt_sec = 0.0166667
+    sb_inp.mouse_x = rt.sidebars[0].x + rt.sidebars[0].width_spring.value - 16.0
+    sb_inp.mouse_y = rt.sidebars[0].y + 18.0
+    sb_inp.mouse_down = 1
+    sb_inp.mouse_just_pressed = 1
+    let (sb_chg, _) = vitro_spike.sidebar.update_sidebar(mut rt.sidebars[0], sb_inp, false)
+    assert sb_chg && rt.sidebars[0].cfg.collapsed
+}
+
+test "v091_textfield_disabled_arg_not_swapped" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let id_dis = vitro_spike.sandbox.add_node(mut doc, "TextField", 400.0, 400.0)
+    let i1 = vitro_spike.sandbox.find_node_index(doc, id_dis.clone())
+    doc.nodes[i1.to_u64()].disabled = true
+    doc.nodes[i1.to_u64()].secure_mode = false
+
+    let id_sec = vitro_spike.sandbox.add_node(mut doc, "TextField", 400.0, 460.0)
+    let i2 = vitro_spike.sandbox.find_node_index(doc, id_sec.clone())
+    doc.nodes[i2.to_u64()].disabled = false
+    doc.nodes[i2.to_u64()].secure_mode = true
+
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+
+    let found_dis = false
+    let found_sec = false
+    for i in 0..rt.textfields.len() {
+        if rt.textfields[i].id == id_dis {
+            assert rt.textfields[i].cfg.disabled
+            assert !rt.textfields[i].cfg.error
+            found_dis = true
+        }
+        if rt.textfields[i].id == id_sec {
+            assert !rt.textfields[i].cfg.disabled
+            assert !rt.textfields[i].cfg.error
+            found_sec = true
+        }
+    }
+    assert found_dis && found_sec
+}
+
+test "v091_adaptive_ink_contrast_light_and_4q" {
+    // Light backdrop (2) is bright everywhere
+    assert vitro_spike.sandbox.is_bright_backdrop_at(2, 300.0, 1920.0)
+    assert vitro_spike.sandbox.is_bright_backdrop_at(2, 1400.0, 1920.0)
+    // 4Q backdrop (1) is bright on left half (< win_w * 0.5) and dark on right half
+    assert vitro_spike.sandbox.is_bright_backdrop_at(1, 500.0, 1920.0)
+    assert !vitro_spike.sandbox.is_bright_backdrop_at(1, 1300.0, 1920.0)
+    // Dark (3), Dusk (0), Photo (4) are dark
+    assert !vitro_spike.sandbox.is_bright_backdrop_at(3, 500.0, 1920.0)
+    assert !vitro_spike.sandbox.is_bright_backdrop_at(0, 500.0, 1920.0)
+    assert !vitro_spike.sandbox.is_bright_backdrop_at(4, 500.0, 1920.0)
+
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    doc.wallpaper_id = 2
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+    assert rt.toggles[0].dark_ink
+    assert rt.sliders[0].dark_ink
+    assert rt.steppers[0].dark_ink
+
+    rt.doc.wallpaper_id = 3
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+    assert !rt.toggles[0].dark_ink
+    assert !rt.sliders[0].dark_ink
+    assert !rt.steppers[0].dark_ink
+}
+
+test "v091_font_family_forwarded_to_all_sandbox_pools" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let _ = vitro_spike.sandbox.add_node(mut doc, "Toolbar", 400.0, 620.0)
+    let _ = vitro_spike.sandbox.add_node(mut doc, "NavigationSidebar", 820.0, 420.0)
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 1, 1920.0)
+
+    assert rt.buttons[0].font_family == 1
+    assert rt.toggles[0].font_family == 1
+    assert rt.sliders[0].font_family == 1
+    assert rt.segmenteds[0].font_family == 1
+    assert rt.tabbars[0].font_family == 1
+    assert rt.textfields[0].font_family == 1
+    assert rt.searchfields[0].field.font_family == 1
+    assert rt.steppers[0].font_family == 1
+    assert rt.menus[0].font_family == 1
+    assert rt.toolbars[0].font_family == 1
+    assert rt.toolbars[0].overflow_menu.font_family == 1
+    assert rt.sidebars[0].font_family == 1
+}
+
+test "v091_tab_focus_cycle_esc_dismiss_and_typing_guards" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+
+    // Tab focus cycle forward and reverse
+    let f1 = vitro_spike.sandbox.cycle_focus(mut rt, false)
+    let f2 = vitro_spike.sandbox.cycle_focus(mut rt, false)
+    assert f1.len() > 0 && f2.len() > 0 && f1 != f2
+    let f_back = vitro_spike.sandbox.cycle_focus(mut rt, true)
+    assert f_back == f1
+
+    // Focus TextField -> any_text_focused == true (gates Delete / Ctrl+D / S screenshot)
+    rt.textfields[0].focused = true
+    assert vitro_spike.sandbox.any_text_focused(rt)
+
+    // Open Menu -> first Esc closes Menu ONLY, leaving TextField focused
+    rt.menus[0].cfg.open = true
+    assert vitro_spike.sandbox.handle_escape(mut rt)
+    assert !rt.menus[0].cfg.open
+    assert rt.textfields[0].focused
+
+    // Second Esc blurs TextField
+    assert vitro_spike.sandbox.handle_escape(mut rt)
+    assert !rt.textfields[0].focused
+    assert !vitro_spike.sandbox.any_text_focused(rt)
+
+    // Third Esc deselects in Design mode
+    rt.preview_mode = false
+    rt.doc.selected_id = "btn_1"
+    assert vitro_spike.sandbox.handle_escape(mut rt)
+    assert rt.doc.selected_id == ""
+}

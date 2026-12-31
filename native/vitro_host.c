@@ -497,8 +497,13 @@ static LRESULT CALLBACK vitro_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             G.pending_input.mouse_down = 0;
             G.pending_input.mouse_just_released = 1;
             return 0;
-        case WM_KILLFOCUS:
         case WM_CAPTURECHANGED:
+            if ((HWND)lp != hwnd && G.pending_input.mouse_down) {
+                G.pending_input.mouse_down = 0;
+                G.pending_input.mouse_just_released = 1;
+            }
+            return 0;
+        case WM_KILLFOCUS:
             if (G.pending_input.mouse_down) {
                 G.pending_input.mouse_down = 0;
                 G.pending_input.mouse_just_released = 1;
@@ -580,10 +585,23 @@ static int init_win32_window(int32_t w, int32_t h) {
     RECT rc = {0, 0, w, h};
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
     G.hwnd = CreateWindowExA(0, wc.lpszClassName,
-        "Tesla / Vitro v0.8.0 - Liquid Glass Sandbox Studio",
+        "Tesla / Vitro v0.9.1 - Liquid Glass Sandbox Studio",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
         NULL, NULL, G.hinst, NULL);
+    if (G.hwnd) {
+        RECT cr = {0};
+        if (GetClientRect(G.hwnd, &cr)) {
+            int cw = cr.right - cr.left;
+            int ch = cr.bottom - cr.top;
+            if (cw > 64 && ch > 64) {
+                G.width = cw;
+                G.height = ch;
+                G.pending_input.window_width = cw;
+                G.pending_input.window_height = ch;
+            }
+        }
+    }
     return G.hwnd ? 0 : -1;
 }
 #endif
@@ -704,7 +722,7 @@ static void create_render_targets(void) {
     uint32_t hw = (w / 2 > 1) ? w / 2 : 1, hh = (h / 2 > 1) ? h / 2 : 1;
     uint32_t qw = (w / 4 > 1) ? w / 4 : 1, qh = (h / 4 > 1) ? h / 4 : 1;
 
-    G.scene_tex = make_rt_tex(w, h, WGPUTextureFormat_RGBA8Unorm, WGPUTextureUsage_CopySrc);
+    G.scene_tex = make_rt_tex(w, h, G.surface_format, WGPUTextureUsage_CopySrc);
     G.half_tex  = make_rt_tex(hw, hh, WGPUTextureFormat_RGBA8Unorm, 0);
     G.qtr_tex   = make_rt_tex(qw, qh, WGPUTextureFormat_RGBA8Unorm, 0);
     G.blur_tex  = make_rt_tex(hw, hh, WGPUTextureFormat_RGBA8Unorm, 0);
@@ -1052,7 +1070,7 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     WGPUShaderModule m_glass  = make_shader(WGSL_GLASS_INSTANCED);
     WGPUShaderModule m_ui     = make_shader(WGSL_UI_RECT_INSTANCED);
 
-    G.scene_pipe      = make_pipeline(m_scene,  "vs_main",      "fs_main",      G.scene_bgl,  WGPUTextureFormat_RGBA8Unorm, 0);
+    G.scene_pipe      = make_pipeline(m_scene,  "vs_main",      "fs_main",      G.scene_bgl,  G.surface_format, 0);
     G.kawase_pipe     = make_pipeline(m_kawase, "vs_main",      "fs_main",      G.kawase_bgl, WGPUTextureFormat_RGBA8Unorm, 0);
     G.blit_pipe       = make_pipeline(m_blit,   "vs_main",      "fs_main",      G.blit_bgl,   G.surface_format, 0);
     G.glass_inst_pipe = make_pipeline(m_glass,  "vs_instanced", "fs_instanced", G.glass_bgl,  G.surface_format, 1);
@@ -1179,6 +1197,19 @@ void vitro_host_poll_input(VitroInput* out_input) {
     if (dt > 0.05) dt = 0.05;
     G.pending_input.dt_sec = (float)dt;
 
+    if (G.pending_input.mouse_just_pressed || G.pending_input.mouse_just_released ||
+        G.pending_input.char_count > 0 || G.pending_input.key_delete ||
+        G.pending_input.key_duplicate || G.pending_input.key_tab ||
+        G.pending_input.key_escape || G.pending_input.key_enter ||
+        G.pending_input.key_backspace || G.pending_input.key_left ||
+        G.pending_input.key_right || G.pending_input.key_up ||
+        G.pending_input.key_down || G.pending_input.key_activate ||
+        G.pending_input.key_save || G.pending_input.key_undo ||
+        G.pending_input.key_redo || G.pending_input.key_copy ||
+        G.pending_input.key_paste || G.pending_input.key_cut ||
+        G.pending_input.key_select_all) {
+        G.settled_presents = 0;
+    }
     if (G.pending_input.resized) {
         create_render_targets();
     }
@@ -1695,8 +1726,7 @@ static void run_composite_pass_ex(
     if (any_lens_active && !use_scissor) { ensure_ui_snap_target(); }
     WGPUTextureView base_target = (any_lens_active && !use_scissor && G.ui_snap_view) ? G.ui_snap_view : target;
 
-    int use_copy_blit = (G.surface_format == WGPUTextureFormat_RGBA8Unorm &&
-                         base_target == G.offscreen_view && G.scene_tex && G.offscreen_tex);
+    int use_copy_blit = (base_target == G.offscreen_view && G.scene_tex && G.offscreen_tex);
     if (use_copy_blit) {
         WGPUTexelCopyTextureInfo src_t = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
         src_t.texture = G.scene_tex;
@@ -1999,8 +2029,7 @@ static void profile_passes_internal(
             double t0 = now_sec();
             WGPUCommandEncoderDescriptor ced = WGPU_COMMAND_ENCODER_DESCRIPTOR_INIT;
             WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(G.device, &ced);
-            int use_copy_blit = (stage == 0 && G.surface_format == WGPUTextureFormat_RGBA8Unorm &&
-                                 G.scene_tex && G.offscreen_tex);
+            int use_copy_blit = (stage == 0 && G.scene_tex && G.offscreen_tex);
             if (use_copy_blit) {
                 WGPUTexelCopyTextureInfo src_t = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
                 src_t.texture = G.scene_tex;

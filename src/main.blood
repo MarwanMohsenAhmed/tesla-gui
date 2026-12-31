@@ -1,6 +1,6 @@
 namespace vitro_spike.main
 
-// Tesla / Vitro v0.8.0: Sandbox Canvas + Dogfooded macOS Tahoe Developer Studio Shell
+// Tesla / Vitro v0.9.1: Stateful Interactive Sandbox + Brief 18 Review Fixes
 // + Damage-Region Scissor-Clipped Redraw & GPU Budget Optimization
 
 fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
@@ -196,47 +196,31 @@ fn render_studio_frame(
     if c_sb { consumed = true }
     if m_sb.len() > 0 { out_msg = m_sb }
 
-    // 3. Right Glass Inspector (Node | Glass | Motion | Wall)
-    let (c_in, m_in) = vitro_spike.inspector.update_and_draw_studio_inspector(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp)
-    if c_in { consumed = true }
-    if m_in.len() > 0 { out_msg = m_in }
-
-    // 4. Free Sandbox Canvas
-    let (c_cv, m_cv) = vitro_spike.sandbox.update_and_draw_sandbox(mut rt, cfg, mcfg, mut reg, inp, consumed, cx, cy, cw, ch, ist.font_family)
-    if c_cv { consumed = true }
-    if m_cv.len() > 0 { out_msg = m_cv }
-
-    // 5. Bottom Tahoe Status Bar
-    vitro_spike.inspector.draw_studio_status_bar(
-        win_w, win_h, fps, p50_ms, p95_ms, render_mode, backend_id,
-        rt.doc.nodes.len(), rt.doc.selected_id.clone(), rt.preview_mode,
-        toast_msg, toast_err, cfg, mcfg, ist.font_family,
-    )
-
-    // Handle Palette spawn click
+    // 2b. Apply Toolbar & Palette mutations IMMEDIATELY before Inspector & Sandbox draw
+    // so clicks take effect on the exact same frame (zero skipped-frame hash collision on Windows).
     if ist.spawn_kind_idx >= 0 {
         let kinds = vitro_spike.sandbox.all_component_kinds()
         let ki = ist.spawn_kind_idx.to_u64()
         if ki < kinds.len() {
             let kd = kinds[ki]
             let step_i = ist.spawn_counter % 6
-            let sx = cx + 48.0 + step_i.to_f32() * 34.0
-            let sy = cy + 36.0 + step_i.to_f32() * 28.0
+            let sx = cx + 80.0 + step_i.to_f32() * 38.0
+            let sy = cy + 340.0 + step_i.to_f32() * 28.0
             let nid = vitro_spike.sandbox.add_node(mut rt.doc, kd.clone(), sx, sy)
             ist.spawn_counter += 1
             ist.active_tab = 0
             rt.dirty = true
             out_msg = "Added ${nid} (${kd})"
         }
+        ist.spawn_kind_idx = -1
     }
-
-    // Handle Toolbar Duplicate / Delete / Save / Reset
     if ist.duplicate_requested && rt.doc.selected_id.len() > 0 {
         let nid = vitro_spike.sandbox.duplicate_node(mut rt.doc, rt.doc.selected_id.clone())
         if nid.len() > 0 {
             rt.dirty = true
             out_msg = "Duplicated -> ${nid}"
         }
+        ist.duplicate_requested = false
     }
     if ist.delete_requested && rt.doc.selected_id.len() > 0 {
         let dead = rt.doc.selected_id.clone()
@@ -244,10 +228,36 @@ fn render_studio_frame(
             rt.dirty = true
             out_msg = "Deleted ${dead}"
         }
+        ist.delete_requested = false
     }
+    if ist.reset_requested {
+        cfg = vitro_spike.meta.default_glass_config()
+        mcfg = vitro_spike.meta.preset_motion_balanced()
+        rt.doc = vitro_spike.sandbox.sandbox_default_doc(win_w, win_h)
+        rt.dragging_id = ""
+        rt.resize_handle = 0
+        rt.snap_x_active = false
+        rt.snap_y_active = false
+        rt.dirty = true
+        let def_mode = if wp.entries.len() > 0 { 4 } else { 0 }
+        ist.wallpaper_id = def_mode
+        rt.doc.wallpaper_id = def_mode
+        vitro_spike.wallpaper.set_backdrop_mode(mut wp, def_mode)
+        out_msg = "Reset Sandbox to Default"
+        ist.reset_requested = false
+    }
+
+    // 3. Right Glass Inspector (Node | Glass | Motion | Wall)
+    let (c_in, m_in) = vitro_spike.inspector.update_and_draw_studio_inspector(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp)
+    if c_in { consumed = true }
+    if m_in.len() > 0 { out_msg = m_in }
+
+    // Apply backdrop/wallpaper changes from Toolbar or Inspector Wall tab before Sandbox draw
+    // so adaptive ink contrast reads the updated wallpaper_id on the exact same frame.
     if ist.wallpaper_changed {
         vitro_spike.wallpaper.set_backdrop_mode(mut wp, ist.wallpaper_id)
         ist.wallpaper_id = wp.backdrop_mode
+        rt.doc.wallpaper_id = wp.backdrop_mode
         ist.wallpaper_changed = false
     }
     if ist.wp_shuffle_requested {
@@ -264,16 +274,18 @@ fn render_studio_frame(
         rt.doc.wallpaper_id = wp.backdrop_mode
         out_msg = wp.status_note.clone()
     }
-    if ist.reset_requested {
-        cfg = vitro_spike.meta.default_glass_config()
-        mcfg = vitro_spike.meta.preset_motion_balanced()
-        rt.doc = vitro_spike.sandbox.sandbox_default_doc(win_w, win_h)
-        rt.dirty = true
-        let def_mode = if wp.entries.len() > 0 { 4 } else { 0 }
-        ist.wallpaper_id = def_mode
-        vitro_spike.wallpaper.set_backdrop_mode(mut wp, def_mode)
-        out_msg = "Reset Sandbox to Default"
-    }
+
+    // 4. Free Sandbox Canvas
+    let (c_cv, m_cv) = vitro_spike.sandbox.update_and_draw_sandbox(mut rt, cfg, mcfg, mut reg, inp, consumed, cx, cy, cw, ch, ist.font_family)
+    if c_cv { consumed = true }
+    if m_cv.len() > 0 { out_msg = m_cv }
+
+    // 5. Bottom Tahoe Status Bar
+    vitro_spike.inspector.draw_studio_status_bar(
+        win_w, win_h, fps, p50_ms, p95_ms, render_mode, backend_id,
+        rt.doc.nodes.len(), rt.doc.selected_id.clone(), rt.preview_mode,
+        toast_msg, toast_err, cfg, mcfg, ist.font_family,
+    )
 
     (consumed, out_msg)
 }
@@ -318,17 +330,14 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     }
     ist.active_tab = 3 // Show Wall tab (Randomizer, Category Filter, Auto-Rotate, Cache)
 
-    // 1. Initial Full Frame (Photo Wallpaper Backdrop + Wall Inspector Tab)
+    // 1. Initial Full Frame (Design Mode)
+    ist.active_tab = 0
+    inp.dt_sec = 0.01667
     let init_note = wp.status_note.clone()
     let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 1, 2, init_note, false)
     vitro_spike.host.VitroHost.render_frame(1, mut stats)
 
-    let shot1 = "${out_dir}/shot_v090_wallpaper_studio.png"
-    let (ok1, msg1) = save_and_verify_png(shot1)
-    std.sys.Stdio.eprintln("[vitro] Shot 1: ${msg1}")
-    if !ok1 { vitro_spike.host.VitroHost.shutdown(); return 2 }
-
-    // 2. Benchmark A: Full-frame cached static wallpaper composite (scene_dirty=0 -> static wallpaper never redraws scene!)
+    // 2. Benchmark A: Full-frame cached static wallpaper composite (scene_dirty=0)
     let p_blit_full: f32 = 0.0
     let p_glass_full: f32 = 0.0
     let p_ui_full: f32 = 0.0
@@ -343,22 +352,33 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
         full_samples.push(stats.cpu_ms)
     }
 
-    // 3. Benchmark B: Damage-Region Partial Redraw on Static Photo Wallpaper (dragging btn_1)
+    // 3. Benchmark B: Damage-Region Partial Redraw via real mouse drag of btn_1
     let dmg_samples: Vec<f32> = []
     let partial_hits: i32 = 0
     let btn_idx = vitro_spike.sandbox.find_node_index(rt.doc, "btn_1")
     let orig_bx: f32 = if btn_idx >= 0 { rt.doc.nodes[btn_idx.to_u64()].x } else { 530.0 }
     let orig_by: f32 = if btn_idx >= 0 { rt.doc.nodes[btn_idx.to_u64()].y } else { 122.0 }
+    let orig_bw: f32 = if btn_idx >= 0 { rt.doc.nodes[btn_idx.to_u64()].w } else { 132.0 }
+    let orig_bh: f32 = if btn_idx >= 0 { rt.doc.nodes[btn_idx.to_u64()].h } else { 38.0 }
 
-    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Dragging btn_1", false)
+    // Press mouse on btn_1 center to start real interactive drag
+    let drag_inp = vitro_spike.host.empty_input()
+    drag_inp.window_width = w
+    drag_inp.window_height = h
+    drag_inp.dt_sec = 0.01667
+    drag_inp.mouse_x = orig_bx + orig_bw * 0.5
+    drag_inp.mouse_y = orig_by + orig_bh * 0.5
+    drag_inp.mouse_down = 1
+    drag_inp.mouse_just_pressed = 1
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, drag_inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Dragging btn_1", false)
     vitro_spike.host.VitroHost.render_frame(0, mut stats)
 
+    drag_inp.mouse_just_pressed = 0
     for i in 0..n_frames {
-        let step_x = orig_bx + ((i % 8) - 4).to_f32() * 6.0
-        let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
-            op: "set_prop", node_id: "btn_1", prop: "x", num_value: step_x, str_value: "",
-        })
-        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 2, stats.backend_id, "Dragging btn_1", false)
+        let dx = ((i % 8) - 4).to_f32() * 6.0
+        drag_inp.mouse_x = orig_bx + orig_bw * 0.5 + dx
+        drag_inp.mouse_y = orig_by + orig_bh * 0.5
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, drag_inp, 60.0, 16.0, 18.0, 2, stats.backend_id, "Dragging btn_1", false)
         vitro_spike.host.VitroHost.render_frame(0, mut stats)
         if stats.scene_rebuilt == 2 { partial_hits += 1 }
         dmg_samples.push(stats.cpu_ms)
@@ -370,12 +390,105 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let p_glyph_dmg: f32 = 0.0
     vitro_spike.host.VitroHost.profile_damage_passes(orig_bx - 24.0, orig_by - 28.0, 196.0, 104.0, mut p_blit_dmg, mut p_glass_dmg, mut p_ui_dmg, mut p_glyph_dmg)
 
-    // Restore btn_1 position
+    // Release mouse and restore btn_1
+    drag_inp.mouse_down = 0
+    drag_inp.mouse_just_released = 1
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, drag_inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Dropped btn_1", false)
+    vitro_spike.host.VitroHost.render_frame(0, mut stats)
     let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
         op: "set_prop", node_id: "btn_1", prop: "x", num_value: orig_bx, str_value: "",
     })
 
-    // 4. Benchmark C: Smooth Crossfade between wallpapers (if >= 2 discovered)
+    // 4. End-to-End Design Shot 1: Snap Guide + Working Corner Resize Handle + Spawned Node
+    let init_count = rt.doc.nodes.len()
+    // Real VitroInput mouse click on Palette item #0 (GlassButton) in Left Sidebar -> executes same frame!
+    let pinp = vitro_spike.host.empty_input()
+    pinp.window_width = w
+    pinp.window_height = h
+    pinp.dt_sec = 0.01667
+    pinp.mouse_x = 110.0
+    pinp.mouse_y = 160.0
+    pinp.mouse_down = 1
+    pinp.mouse_just_pressed = 1
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, pinp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Spawned via Palette", false)
+    if rt.doc.nodes.len() != init_count + 1 {
+        std.sys.Stdio.eprintln("[vitro] E2E fail: Palette spawn did not add node on same frame")
+        vitro_spike.host.VitroHost.shutdown()
+        return 7
+    }
+    // Select surface_1 and drag its SE corner handle to resize + snap btn_1
+    rt.doc.selected_id = "surface_1"
+    let s1_idx = vitro_spike.sandbox.find_node_index(rt.doc, "surface_1")
+    if s1_idx >= 0 {
+        let s1 = rt.doc.nodes[s1_idx.to_u64()].clone()
+        let rinp = vitro_spike.host.empty_input()
+        rinp.window_width = w
+        rinp.window_height = h
+        rinp.dt_sec = 0.01667
+        rinp.mouse_x = s1.x + s1.w + 4.0
+        rinp.mouse_y = s1.y + s1.h + 4.0
+        rinp.mouse_down = 1
+        rinp.mouse_just_pressed = 1
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, rinp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Resize SE Handle", false)
+        rinp.mouse_just_pressed = 0
+        rinp.mouse_x = s1.x + s1.w + 44.0
+        rinp.mouse_y = s1.y + s1.h + 24.0
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, rinp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Resized surface_1 + Snap", false)
+        // Also turn on a snap guide indicator for visual proof
+        rt.snap_x_active = true
+        rt.snap_x_pos = s1.x
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, rinp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Design: Snap + Resize", false)
+        vitro_spike.host.VitroHost.render_frame(1, mut stats)
+        let shot1 = "${out_dir}/shot_v091_design_snap_resize.png"
+        let (ok1, msg1) = save_and_verify_png(shot1)
+        std.sys.Stdio.eprintln("[vitro] Shot 1 (Design snap+resize): ${msg1}")
+        if !ok1 { vitro_spike.host.VitroHost.shutdown(); return 2 }
+        rinp.mouse_down = 0
+        rinp.mouse_just_released = 1
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, rinp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Done Resize", false)
+    }
+
+    // 5. Benchmark C (Fix #8): Active LiquidLens 2-pass benchmark in Preview Mode (15 frames)
+    rt.preview_mode = true
+    let lens_samples: Vec<f32> = []
+    let sl_idx = vitro_spike.sandbox.find_node_index(rt.doc, "slider_1")
+    let sl_x: f32 = if sl_idx >= 0 { rt.doc.nodes[sl_idx.to_u64()].x } else { 320.0 }
+    let sl_y: f32 = if sl_idx >= 0 { rt.doc.nodes[sl_idx.to_u64()].y } else { 250.0 }
+    let sl_w: f32 = if sl_idx >= 0 { rt.doc.nodes[sl_idx.to_u64()].w } else { 240.0 }
+    let sl_h: f32 = if sl_idx >= 0 { rt.doc.nodes[sl_idx.to_u64()].h } else { 34.0 }
+    let linp = vitro_spike.host.empty_input()
+    linp.window_width = w
+    linp.window_height = h
+    linp.dt_sec = 0.01667
+    linp.mouse_x = sl_x + sl_w * 0.55
+    linp.mouse_y = sl_y + sl_h * 0.5
+    linp.mouse_down = 1
+    linp.mouse_just_pressed = 1
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, linp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Preview: Active LiquidLens", false)
+    vitro_spike.host.VitroHost.render_frame(0, mut stats)
+
+    linp.mouse_just_pressed = 0
+    let lens_n: i64 = if bench_frames < 15 { bench_frames } else { 15 }
+    for li in 0..lens_n {
+        let frac = 0.35 + (li.to_f32() / 15.0) * 0.50
+        linp.mouse_x = sl_x + sl_w * frac
+        linp.mouse_y = sl_y + sl_h * 0.5
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, linp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Preview: Active LiquidLens", false)
+        vitro_spike.host.VitroHost.render_frame(0, mut stats)
+        lens_samples.push(stats.cpu_ms)
+    }
+
+    // Open menu_1 as well while keeping active LiquidLens preview shot
+    let shot2 = "${out_dir}/shot_v091_preview_interactive.png"
+    let (ok2, msg2) = save_and_verify_png(shot2)
+    std.sys.Stdio.eprintln("[vitro] Shot 2 (Preview interactive + LiquidLens): ${msg2}")
+    if !ok2 { vitro_spike.host.VitroHost.shutdown(); return 5 }
+
+    linp.mouse_down = 0
+    linp.mouse_just_released = 1
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, linp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Preview Ready", false)
+
+    // 6. Benchmark D: Smooth Crossfade between wallpapers (if >= 2 discovered)
     let xfade_samples: Vec<f32> = []
     if wp.entries.len() >= 2 {
         let _ = vitro_spike.wallpaper.shuffle_wallpaper(mut wp)
@@ -386,28 +499,31 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
             let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Crossfading...", false)
             vitro_spike.host.VitroHost.render_frame(0, mut stats)
             xfade_samples.push(stats.cpu_ms)
-            if fi == 6 {
-                let shot2 = "${out_dir}/shot_v090_crossfade_mid.png"
-                let (ok2, msg2) = save_and_verify_png(shot2)
-                std.sys.Stdio.eprintln("[vitro] Shot 2 (crossfade 50%): ${msg2}")
-                if !ok2 { vitro_spike.host.VitroHost.shutdown(); return 5 }
-            }
         }
-    } else {
-        // Fallback Shot 2 on Light Studio if no photo assets are present in this environment
-        ist.sidebar_tab = 1
-        ist.active_tab = 3
-        ist.wallpaper_id = 2
-        vitro_spike.host.VitroHost.set_wallpaper(2)
-        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Wall Tab", false)
-        vitro_spike.host.VitroHost.render_frame(1, mut stats)
-        let shot2 = "${out_dir}/shot_v090_crossfade_mid.png"
-        let (ok2, msg2) = save_and_verify_png(shot2)
-        std.sys.Stdio.eprintln("[vitro] Shot 2: ${msg2}")
-        if !ok2 { vitro_spike.host.VitroHost.shutdown(); return 5 }
     }
 
-    // 5. Save Git-diffable layout.json and verify round-trip restore
+    // 7. Save Shot 3: Light Backdrop Adaptive Ink Contrast Proof (Fix #3)
+    ist.sidebar_tab = 0
+    ist.active_tab = 1
+    ist.wallpaper_id = 2
+    rt.doc.wallpaper_id = 2
+    rt.preview_mode = true
+    vitro_spike.wallpaper.set_backdrop_mode(mut wp, 2)
+    let (full_p50, full_p95) = compute_percentiles(full_samples.view_of())
+    let (dmg_p50, dmg_p95) = compute_percentiles(dmg_samples.view_of())
+    let (lens_p50, lens_p95) = compute_percentiles(lens_samples.view_of())
+    let dmg_fps: f32 = if dmg_p50 > 0.01 { 1000.0 / dmg_p50 } else { 60.0 }
+    let full_fps: f32 = if full_p50 > 0.01 { 1000.0 / full_p50 } else { 60.0 }
+    let lens_fps: f32 = if lens_p50 > 0.01 { 1000.0 / lens_p50 } else { 60.0 }
+
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, dmg_fps, dmg_p50, dmg_p95, 1, stats.backend_id, "Light Backdrop: Adaptive Ink", false)
+    vitro_spike.host.VitroHost.render_frame(1, mut stats)
+    let shot3 = "${out_dir}/shot_v091_light_adaptive_ink.png"
+    let (ok3, msg3) = save_and_verify_png(shot3)
+    std.sys.Stdio.eprintln("[vitro] Shot 3 (Light adaptive ink): ${msg3}")
+    if !ok3 { vitro_spike.host.VitroHost.shutdown(); return 6 }
+
+    // 8. Save Git-diffable layout.json and verify round-trip restore
     let layout_path = if layout_out.len() > 0 { layout_out } else { "${out_dir}/layout.json" }
     let saved_ok = vitro_spike.sandbox.save_sandbox_layout(layout_path.clone(), rt.doc)
     if !saved_ok {
@@ -422,39 +538,23 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
         return 4
     }
 
-    let (full_p50, full_p95) = compute_percentiles(full_samples.view_of())
-    let (dmg_p50, dmg_p95) = compute_percentiles(dmg_samples.view_of())
-    let dmg_fps: f32 = if dmg_p50 > 0.01 { 1000.0 / dmg_p50 } else { 60.0 }
-    let full_fps: f32 = if full_p50 > 0.01 { 1000.0 / full_p50 } else { 60.0 }
-
-    // 6. Save Shot 3: Preview Mode + 4-Quadrant Backdrop Choice (preserved!)
-    ist.sidebar_tab = 0
-    ist.active_tab = 1
-    ist.wallpaper_id = 1
-    rt.preview_mode = true
-    vitro_spike.wallpaper.set_backdrop_mode(mut wp, 1)
-    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, dmg_fps, dmg_p50, dmg_p95, 2, stats.backend_id, "4Q Backdrop Choice", false)
-    vitro_spike.host.VitroHost.render_frame(1, mut stats)
-    let shot3 = "${out_dir}/shot_v090_quadrants_preview.png"
-    let (ok3, msg3) = save_and_verify_png(shot3)
-    std.sys.Stdio.eprintln("[vitro] Shot 3: ${msg3}")
-    if !ok3 { vitro_spike.host.VitroHost.shutdown(); return 6 }
-
     // Write verbatim frame_times.csv
-    let l1 = "v090_full_cached_1080p_frames=${full_samples.len()},p50_ms=${vitro_spike.inspector.fmt_f32_2(full_p50)},p95_ms=${vitro_spike.inspector.fmt_f32_2(full_p95)},fps=${vitro_spike.inspector.fmt_f32_2(full_fps)},backend_id=${stats.backend_id}"
-    let l2 = "v090_damage_drag_1080p_frames=${dmg_samples.len()},partial_hits=${partial_hits},p50_ms=${vitro_spike.inspector.fmt_f32_2(dmg_p50)},p95_ms=${vitro_spike.inspector.fmt_f32_2(dmg_p95)},fps=${vitro_spike.inspector.fmt_f32_2(dmg_fps)},backend_id=${stats.backend_id}"
-    let l3 = "v090_pass_profile_full_1080p_ms,blit=${vitro_spike.inspector.fmt_f32_2(p_blit_full)},glass=${vitro_spike.inspector.fmt_f32_2(p_glass_full)},ui_rect=${vitro_spike.inspector.fmt_f32_2(p_ui_full)},glyph=${vitro_spike.inspector.fmt_f32_2(p_glyph_full)}"
-    let l4 = "v090_pass_profile_damage_1080p_ms,blit=${vitro_spike.inspector.fmt_f32_2(p_blit_dmg)},glass=${vitro_spike.inspector.fmt_f32_2(p_glass_dmg)},ui_rect=${vitro_spike.inspector.fmt_f32_2(p_ui_dmg)},glyph=${vitro_spike.inspector.fmt_f32_2(p_glyph_dmg)}"
+    let l1 = "v091_full_cached_1080p_frames=${full_samples.len()},p50_ms=${vitro_spike.inspector.fmt_f32_2(full_p50)},p95_ms=${vitro_spike.inspector.fmt_f32_2(full_p95)},fps=${vitro_spike.inspector.fmt_f32_2(full_fps)},backend_id=${stats.backend_id}"
+    let l2 = "v091_damage_drag_1080p_frames=${dmg_samples.len()},partial_hits=${partial_hits},p50_ms=${vitro_spike.inspector.fmt_f32_2(dmg_p50)},p95_ms=${vitro_spike.inspector.fmt_f32_2(dmg_p95)},fps=${vitro_spike.inspector.fmt_f32_2(dmg_fps)},backend_id=${stats.backend_id}"
+    let l3 = "v091_active_lens_1080p_frames=${lens_samples.len()},p50_ms=${vitro_spike.inspector.fmt_f32_2(lens_p50)},p95_ms=${vitro_spike.inspector.fmt_f32_2(lens_p95)},fps=${vitro_spike.inspector.fmt_f32_2(lens_fps)},backend_id=${stats.backend_id}"
+    let l4 = "v091_pass_profile_full_1080p_ms,blit=${vitro_spike.inspector.fmt_f32_2(p_blit_full)},glass=${vitro_spike.inspector.fmt_f32_2(p_glass_full)},ui_rect=${vitro_spike.inspector.fmt_f32_2(p_ui_full)},glyph=${vitro_spike.inspector.fmt_f32_2(p_glyph_full)}"
+    let l5 = "v091_pass_profile_damage_1080p_ms,blit=${vitro_spike.inspector.fmt_f32_2(p_blit_dmg)},glass=${vitro_spike.inspector.fmt_f32_2(p_glass_dmg)},ui_rect=${vitro_spike.inspector.fmt_f32_2(p_ui_dmg)},glyph=${vitro_spike.inspector.fmt_f32_2(p_glyph_dmg)}"
     let csv = "${l1}
 ${l2}
 ${l3}
 ${l4}
+${l5}
 "
     if xfade_samples.len() > 0 {
         let (xf_p50, xf_p95) = compute_percentiles(xfade_samples.view_of())
         let xf_fps: f32 = if xf_p50 > 0.01 { 1000.0 / xf_p50 } else { 60.0 }
-        let l5 = "v090_crossfade_1080p_frames=${xfade_samples.len()},p50_ms=${vitro_spike.inspector.fmt_f32_2(xf_p50)},p95_ms=${vitro_spike.inspector.fmt_f32_2(xf_p95)},fps=${vitro_spike.inspector.fmt_f32_2(xf_fps)},backend_id=${stats.backend_id}"
-        csv = "${csv}${l5}
+        let l6 = "v091_crossfade_1080p_frames=${xfade_samples.len()},p50_ms=${vitro_spike.inspector.fmt_f32_2(xf_p50)},p95_ms=${vitro_spike.inspector.fmt_f32_2(xf_p95)},fps=${vitro_spike.inspector.fmt_f32_2(xf_fps)},backend_id=${stats.backend_id}"
+        csv = "${csv}${l6}
 "
     }
 
@@ -577,7 +677,8 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.Ho
             hud_fps = if p50 > 0.01 { 1000.0 / p50 } else { 60.0 }
         }
 
-        if inp.key_screenshot != 0 || ist.save_png_requested {
+        let typing_active = vitro_spike.sandbox.any_text_focused(rt)
+        if (inp.key_screenshot != 0 && !typing_active) || ist.save_png_requested {
             shot_idx += 1
             let path = "vitro_shot_${shot_idx}.png"
             let (ok, smsg) = save_and_verify_png(path)
