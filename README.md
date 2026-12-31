@@ -1,8 +1,8 @@
-# Vitro (`tesla-gui`) — v0.4.2 Liquid Glass UI in Blood
+# Vitro (`tesla-gui`) — v0.5.0 Liquid Glass UI in Blood
 
 Native Liquid Glass UI components built in **Blood (`0.0.28`)** + thin C/WebGPU (`wgpu-native v29.0.1.1`) host, using an Instanced Bounding-Box renderer and FNV-1a damage tracking for true `<1%` idle GPU load.
 
-## Components & Features (v0.4.2)
+## Components & Features (v0.5.0)
 1. **`GlassSurface` (`src/meta.blood`, `native/shaders.h`)**:
    - Four-quadrant stress backdrop with Dual-Kawase blur, 5-tap luminance probe, chromatic dispersion, and `Regular` / `Clear` variants.
 2. **`GlassButton` (`src/button.blood`)**:
@@ -41,3 +41,10 @@ blood test --engine vm
 blood build --release -o ./vitro-glasssurface-spike
 LD_LIBRARY_PATH="$PWD/vendor/wgpu/lib" ./vitro-glasssurface-spike --headless --out snapshots
 ```
+
+## v0.5.0 — SegmentedControl + GlassTabBar
+
+- **Component #5: `SegmentedControl` (`src/segmented.blood`)**: iOS-style 2–5 segment glass picker with icon+label, disabled segment support, tint switching (`Ocean`, `Sunset`, `Forest`, `Locked`), spring-driven sliding glass capsule (`response = 0.24 s`, `damping_ratio = 0.72`), velocity stretch, and real-refraction `LiquidLens` magnification (`ui_snap_view`) during drag/slide. Supports direct drag, click-to-jump, and `Tab` + `Left`/`Right` keyboard navigation.
+- **Component #6: `GlassTabBar` (`src/tabbar.blood`)**: Floating bottom glass capsule bar with 4–5 tabs (`Home`, `Explore`, `Inbox` badge 3, `Media` badge 12, `Profile`), icon+label+badge rendering, vibrant active highlight, and a `LiquidLens` active droplet (`response = 0.28 s`, `damping_ratio = 0.74`) with organic smooth-min necking (`smin_poly` in `fs_lens`, `response = 0.20 s`, `damping_ratio = 0.76`) while dragging across tabs. Dragging previews selection live (`Preview: <Tab>`) and release commits `selected_index`.
+- **Editor Readiness**: `ComponentMeta` schemas (`vitro.segmented_control`, `vitro.glass_tabbar`), startup invariant validation across all 7 schemas, 55 registered `SceneRegistry` nodes in `snapshots/layout.json`, and 19/19 unit tests passing.
+- **Performance**: 22 instanced glass/lens pills at 1080p headless `llvmpipe` (`p50 = 36.44 ms`, `p95 = 37.89 ms`, `27.45 FPS`); zero fullscreen SDF loops and `< 1%` idle GPU skip preserved.

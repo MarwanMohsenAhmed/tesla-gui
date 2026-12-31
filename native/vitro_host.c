@@ -350,7 +350,7 @@ static int init_win32_window(int32_t w, int32_t h) {
     RECT rc = {0, 0, w, h};
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
     G.hwnd = CreateWindowExA(0, wc.lpszClassName,
-        "vitro v0.4.2 - Liquid Glass UI (Freedom Modes + Real-Refraction LiquidLens)",
+        "vitro v0.5.0 - Liquid Glass UI (Freedom Modes + Real-Refraction LiquidLens)",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
         NULL, NULL, G.hinst, NULL);

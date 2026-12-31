@@ -9,7 +9,7 @@ extern "C" {
 
 #define VITRO_MAX_PILLS 32
 #define VITRO_MAX_UI_RECTS 256
-#define VITRO_MAX_GLYPHS 1536
+#define VITRO_MAX_GLYPHS 2048
 
 typedef struct VitroInput {
     float mouse_x;

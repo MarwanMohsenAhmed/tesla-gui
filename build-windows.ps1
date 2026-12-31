@@ -1,4 +1,4 @@
-# One-command build & run script for Windows (Vitro v0.4.2 — Vulkan-first default)
+# One-command build & run script for Windows (Vitro v0.5.0 — Vulkan-first default)
 # Downloads wgpu-native v29.0.1.1 (~16.3 MB) once into vendor/wgpu, builds Blood release binary
 # (vitro-glasssurface-spike.exe in repo root), copies wgpu_native.dll beside the .exe, and runs it.
 param(
@@ -14,7 +14,7 @@ $WgpuZipUrl  = "https://github.com/gfx-rs/wgpu-native/releases/download/$WgpuVer
 $VendorDir   = Join-Path $PSScriptRoot "vendor\wgpu"
 $ZipPath     = Join-Path $PSScriptRoot "wgpu-windows.zip"
 
-Write-Host "=== Vitro v0.4.2: Liquid Glass UI (Windows Build, Vulkan-first default) ===" -ForegroundColor Cyan
+Write-Host "=== Vitro v0.5.0: Liquid Glass UI (Windows Build, Vulkan-first default) ===" -ForegroundColor Cyan
 
 # 1. Verify Blood 0.0.28 toolchain
 if (-not (Get-Command blood -ErrorAction SilentlyContinue)) {

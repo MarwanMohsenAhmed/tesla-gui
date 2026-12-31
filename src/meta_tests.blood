@@ -434,3 +434,121 @@ test "v042_stack_v_and_1col_grid_clear_of_720p_showcase" {
         assert left_edge > 780.0 && right_edge < 970.0
     }
 }
+
+test "v050_segmented_control_meta_ops_and_disabled_skip" {
+    let smeta = vitro_spike.meta.segmented_control_meta()
+    assert smeta.id == "vitro.segmented_control"
+    assert smeta.props.len() == 2
+    let ok_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "seg_tint", prop: "selected_index", num_value: 2.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(smeta, ok_op) is .None
+    let bad_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "seg_tint", prop: "selected_index", num_value: 7.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(smeta, bad_op) is .Some(_)
+
+    let items: Vec<vitro_spike.segmented.SegmentItem> = []
+    items.push(vitro_spike.segmented.SegmentItem { id: "s0", label: "Ocean",  icon_kind: 1, disabled: false })
+    items.push(vitro_spike.segmented.SegmentItem { id: "s1", label: "Sunset", icon_kind: 2, disabled: false })
+    items.push(vitro_spike.segmented.SegmentItem { id: "s2", label: "Locked", icon_kind: 4, disabled: true  })
+    items.push(vitro_spike.segmented.SegmentItem { id: "s3", label: "Forest", icon_kind: 3, disabled: false })
+    let sc = vitro_spike.segmented.segmented_new("seg_test", 100.0, 200.0, 400.0, 40.0, move items, 0, 0)
+
+    // Programmatic selection rejects disabled segment
+    assert !vitro_spike.segmented.set_selected_index(mut sc, 2)
+    assert sc.cfg.selected_index == 0
+
+    // Keyboard Right from 1 skips disabled index 2 and lands on 3
+    assert vitro_spike.segmented.set_selected_index(mut sc, 1)
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    sc.focused = true
+    inp.key_right = 1
+    let (ch, _) = vitro_spike.segmented.update_segmented(mut sc, inp, false, 0.0, mcfg)
+    assert ch && sc.cfg.selected_index == 3
+    assert vitro_spike.segmented.is_segmented_animating(sc)
+}
+
+test "v050_segmented_control_drag_lens_and_motion_preset" {
+    let items: Vec<vitro_spike.segmented.SegmentItem> = []
+    items.push(vitro_spike.segmented.SegmentItem { id: "s0", label: "A", icon_kind: 1, disabled: false })
+    items.push(vitro_spike.segmented.SegmentItem { id: "s1", label: "B", icon_kind: 2, disabled: false })
+    items.push(vitro_spike.segmented.SegmentItem { id: "s2", label: "C", icon_kind: 3, disabled: false })
+    let sc = vitro_spike.segmented.segmented_new("seg_drag", 100.0, 200.0, 300.0, 40.0, move items, 0, 0)
+    let express = vitro_spike.meta.preset_motion_expressive()
+
+    // Press inside segment 0 and drag across to segment 2
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.mouse_x = 150.0
+    inp.mouse_y = 220.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.segmented.update_segmented(mut sc, inp, false, 0.0, express)
+    assert sc.pressed
+
+    inp.mouse_just_pressed = 0
+    inp.mouse_x = 345.0
+    for _ in 0..8 {
+        let _ = vitro_spike.segmented.update_segmented(mut sc, inp, false, 400.0, express)
+    }
+    assert sc.dragging
+    assert sc.lens_spring.value > 0.35
+
+    // Release commits slot 2
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (ch, _) = vitro_spike.segmented.update_segmented(mut sc, inp, false, 100.0, express)
+    assert ch && sc.cfg.selected_index == 2
+}
+
+test "v050_tabbar_meta_ops_drag_preview_commit_and_necking" {
+    let tmeta = vitro_spike.meta.glass_tabbar_meta()
+    assert tmeta.id == "vitro.glass_tabbar"
+    assert tmeta.props.len() == 2
+    let ok_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tabbar_main", prop: "selected_index", num_value: 3.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(tmeta, ok_op) is .None
+    let bad_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tabbar_main", prop: "selected_index", num_value: 9.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(tmeta, bad_op) is .Some(_)
+
+    let tabs: Vec<vitro_spike.tabbar.TabItem> = []
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t0", label: "Home",    icon_kind: 1, badge_count: 0 })
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t1", label: "Explore", icon_kind: 2, badge_count: 0 })
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t2", label: "Inbox",   icon_kind: 3, badge_count: 3 })
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t3", label: "Media",   icon_kind: 4, badge_count: 12 })
+    let tb = vitro_spike.tabbar.tabbar_new("tb_test", 100.0, 600.0, 400.0, 56.0, move tabs, 0, 0)
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+
+    // Press at tab 0 and drag midway toward tab 2
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.mouse_x = 150.0
+    inp.mouse_y = 628.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    assert tb.pressed
+
+    // Drag to x=350 (tab 2) — previews index 2 WITHOUT committing selected_index yet, and engages neck_spring
+    inp.mouse_just_pressed = 0
+    inp.mouse_x = 340.0
+    for _ in 0..8 {
+        let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 320.0, mcfg)
+    }
+    assert tb.dragging
+    assert tb.preview_index == 2
+    assert tb.cfg.selected_index == 0
+    assert tb.neck_spring.value > 5.0
+    assert tb.lens_spring.value > 0.35
+
+    // Release commits preview_index -> selected_index == 2
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (ch, _) = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    assert ch && tb.cfg.selected_index == 2
+
+    // Keyboard Right advances to tab 3
+    inp.mouse_just_released = 0
+    tb.focused = true
+    inp.key_right = 1
+    let (kch, _) = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    assert kch && tb.cfg.selected_index == 3
+}
