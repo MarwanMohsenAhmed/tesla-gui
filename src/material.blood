@@ -1270,3 +1270,71 @@ pub fn adaptive_divider_rgba(env: GlassAppearanceEnv) -> (f32, f32, f32, f32) {
         (1.00, 1.00, 1.00, a)
     }
 }
+
+// --- Ship Round 4 Stage 2: Lifted LiquidLens Micro-Shadow & Contrast-Safe Active Accent Ink ---
+
+// Subtle floating lift shadow under an elevated LiquidLens selection capsule or tab droplet.
+// Emits ZERO rects at rest (lens_blend <= 0.02) or when disabled to preserve <1% idle GPU.
+pub fn push_lens_lift_shadow(
+    cx: f32,
+    cy: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    lens_blend: f32,
+    disabled: bool,
+    env: GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    if disabled || lens_blend <= 0.02 {
+        return
+    }
+    let lb = clamp_f32(lens_blend, 0.0, 1.0)
+    let luma_scale: f32 = if is_light_backdrop(env) { 0.85 } else { 1.15 }
+    let spread = 1.0 + lb * 2.2
+    let dy = 1.2 + lb * 2.6
+    let alpha = clamp_f32((0.05 + lb * 0.10) * luma_scale, 0.0, 0.22)
+    if alpha <= 0.005 {
+        return
+    }
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: cx - w * 0.5 - spread,
+        y: cy - h * 0.5 + dy - spread * 0.35,
+        w: w + spread * 2.0,
+        h: h + spread * 1.1,
+        radius: radius + spread,
+        r: 0.01, g: 0.02, b: 0.05, a: alpha,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+// Contrast-safe active foreground accent RGB for SegmentedControl & GlassTabBar.
+// Under Increase Contrast snaps to pure high-contrast ink; otherwise blends semantic tint
+// into adaptive foreground ink while maintaining strong readability on both light & dark backdrops.
+pub fn adaptive_active_accent_rgb(
+    tint_r: f32,
+    tint_g: f32,
+    tint_b: f32,
+    env: GlassAppearanceEnv,
+) -> (f32, f32, f32) {
+    let (pri_r, pri_g, pri_b) = adaptive_foreground_rgb(false, env)
+    if env.increase_contrast {
+        return (pri_r, pri_g, pri_b)
+    }
+    let tr = clamp_f32(tint_r, 0.0, 1.0)
+    let tg = clamp_f32(tint_g, 0.0, 1.0)
+    let tb = clamp_f32(tint_b, 0.0, 1.0)
+    if is_light_backdrop(env) {
+        // Deepen semantic accent slightly on bright frosted capsules for WCAG >=4.5:1 legibility
+        let ar = pri_r * 0.58 + (tr * 0.62) * 0.42
+        let ag = pri_g * 0.58 + (tg * 0.62) * 0.42
+        let ab = pri_b * 0.58 + (tb * 0.76) * 0.42
+        (clamp_f32(ar, 0.0, 1.0), clamp_f32(ag, 0.0, 1.0), clamp_f32(ab, 0.0, 1.0))
+    } else {
+        // Luminous tinted white on dark smoked glass
+        let ar = pri_r * 0.80 + (0.35 + tr * 0.65) * 0.20
+        let ag = pri_g * 0.80 + (0.35 + tg * 0.65) * 0.20
+        let ab = pri_b * 0.80 + (0.35 + tb * 0.65) * 0.20
+        (clamp_f32(ar, 0.0, 1.0), clamp_f32(ag, 0.0, 1.0), clamp_f32(ab, 0.0, 1.0))
+    }
+}
