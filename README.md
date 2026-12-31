@@ -1,50 +1,41 @@
-# vitro — Liquid Glass GUI for Blood (v0.2.1: Instanced Bounding-Box Renderer + Draggable Water-Droplet Merge/Split)
+# Vitro (`tesla-gui`) — v0.3.0 Liquid Glass UI Spike in Blood
 
-Native Liquid Glass UI engine for the [Blood](https://github.com/blood-lang/blood) programming language, targeting **Windows (Vulkan default / D3D12 optional)** and **Linux (Vulkan)**, inspired by Apple's Liquid Glass design language.
+Native Liquid Glass UI components built in **Blood (`0.0.28`)** + thin C/WebGPU (`wgpu-native v29.0.1.1`) host.
 
-## What's New in v0.2.1 (Urgent Perf + Droplet Merge/Split Fix Round)
+## Implemented Components (v0.3.0)
+1. **GlassSurface (`P0`)**: Dual-Kawase cached backdrop blur (`T_scene` + `T_blur`), SDF refraction, chromatic dispersion, Fresnel rim specular, draggable 2D spring physics.
+2. **GlassButton (`P1`)**: 4 variants (Regular, Clear, Prominent, Destructive), 3 sizes (S/M/L), 3 layouts, disabled/loading states, plus **4 individually draggable water-droplet buttons** (`Capture`, `Tune`, `Magic`, `Pulse`) with live smooth-min liquid bridge (`k` up to `96.0`), horizontal/vertical split, and X-sorted magnetic spring reflow.
+3. **GlassToggle (`P1`, LiquidLens)**: iOS-style switch; crisp solid/subtle thumb at rest, morphs into a translucent **LiquidLens** during press/drag (refraction up, velocity-driven squash/stretch), drag-to-toggle with 50% threshold + velocity flick snap, click to toggle, keyboard `[Tab]` focus + `[Space]`/`[Enter]`, disabled state, tinted ON track, `ComponentMeta` + semantic op + `layout.json` node.
+4. **GlassSlider (`P1`, LiquidLens)**: Tinted track with fill + tick marks; solid thumb at rest, translucent **LiquidLens** overlay (`group_id == 2`) while dragging over track & ticks, optional floating value bubble, continuous & stepped (`min/max/step`), keyboard `[Left]`/`[Right]` arrow stepping, disabled state, `ComponentMeta` + semantic op + `layout.json` node.
 
-- **Fix 1 — Instanced Bounding-Box Renderer (`native/shaders.h`, `native/vitro_host.c`):**
-  - Replaced fullscreen per-pixel loops over all pills, rects, and glyphs with a single consolidated composite pass:
-    1. `WGSL_SCENE_BLIT` — copies cached `T_scene` in 1 triangle.
-    2. `WGSL_GLASS_INSTANCED` (`vs_instanced` / `fs_instanced`) — 1 tight instanced quad per standalone glass surface (zero loop in fragment shader).
-    3. `WGSL_GLASS_INSTANCED` (`vs_group` / `fs_group`) — 1 tight union bounding-box quad covering only the joinable water-droplet group.
-    4. `WGSL_UI_RECT_INSTANCED` (`vs_rect` / `fs_rect`) — 1 instanced quad per UI rect (zero loop).
-    5. `WGSL_UI_RECT_INSTANCED` (`vs_glyph` / `fs_glyph`) — 1 instanced quad per glyph (zero loop, eliminating ~400M per-frame loop iterations on 720p/1080p).
-  - **Default Backend on Windows:** Restored to **Vulkan first** (`auto` -> Vulkan, with D3D12 fallback); pass `--backend d3d12` or `VITRO_BACKEND=d3d12` for side-by-side D3D12 benchmarking.
-- **Fix 2 — Draggable Water-Droplet Merge & Split (`src/button.blood`, `src/main.blood`):**
-  - Top 4 joinable `GlassButton`s (`Capture`, `Tune`, `Magic`, `Pulse`) are individually draggable with Apple `DragFollow` `Spring2D` physics and velocity continuity (zero teleporting).
-  - Pull a button away to watch the smooth-min (`smin_poly`) liquid neck stretch organically with zero internal seam, then snap cleanly into a standalone glass pill when pulled past `88 px`.
-  - Release near siblings (`<= 78 px`) to magnetically spring-merge back into the container row (auto-reordering by X).
+## Architecture & Performance
+- **Instanced Bounding-Box Renderer (Zero Fullscreen Loops)**: 1 consolidated `run_composite_pass` (Blit `T_scene` -> Instanced Glass Quads -> Tight Union BBox Smooth-Min Group -> Instanced UI Rects -> Instanced Glyphs -> Instanced LiquidLens Overlay Thumbs).
+- **Partial UI Storage Buffer Upload**: Uploads only active rects + active glyphs per frame.
+- **Damage Tracking & True Zero-GPU Idle**: 64-bit FNV-1a scene hash across all pills/rects/glyphs; after 3 identical settled presents (`settled_presents >= 3`, triple-buffer safe), submits **0 GPU passes / 0 uploads / 0 presents** and sleeps via `MsgWaitForMultipleObjects(..., 50ms, QS_ALLINPUT)` on Windows (<1 ms wake-up, `dt` clamped to `1/60s` on wake).
+- **Backend Default**: Vulkan first on Windows & Linux (`--backend vulkan` / `--backend d3d12` / `VITRO_BACKEND=d3d12`), linear `BGRA8Unorm`/`RGBA8Unorm` surface format preference (no double-gamma), `SetProcessDPIAware()` on Windows.
 
-## Build & Run
-
-**Pinned Toolchain:** `blood 0.0.28` (`#de7e0ab5`).
-**External Download:** `wgpu-native v29.0.1.1` (`wgpu-windows-x86_64-msvc-release.zip` = **16.3 MB**).
+## Build & Run (Windows / Linux)
+Place `wgpu-native` v29.0.1.1 headers & library in `vendor/wgpu/` (not tracked in repo zip).
 
 ### Windows (PowerShell)
 ```powershell
-.\build-windows.ps1
-.\target\vitro_spike.exe                     # Default: auto (Vulkan first on Windows)
-.\target\vitro_spike.exe --backend vulkan    # Explicit Vulkan
-.\target\vitro_spike.exe --backend d3d12     # Explicit Direct3D 12 (for A/B comparison)
-.\target\vitro_spike.exe --headless --out snapshots
+blood build --release -o vitro_spike.exe
+.\vitro_spike.exe                  # Vulkan default (auto)
+.\vitro_spike.exe --backend d3d12  # D3D12 A/B comparison
 ```
 
-### Linux (Headless Vulkan Verification)
+### Linux (Headless Verification & Unit Tests)
 ```bash
-./build-linux.sh
-LD_LIBRARY_PATH="$PWD/vendor/wgpu/lib" ./target/vitro_spike --headless --out snapshots --dump-layout snapshots/layout.json
+blood check
+blood test --engine vm
+blood build --release -o vitro_spike
+LD_LIBRARY_PATH="$PWD/vendor/wgpu/lib" ./vitro_spike --headless --out snapshots
 ```
 
-### Controls
-- **Drag top 4 buttons (`Capture`, `Tune`, `Magic`, `Pulse`):** Stretch liquid droplet neck, split apart, or merge back together.
-- **Click any button / drag bottom `LIQUID GLASS` pill / adjust Inspector sliders.**
-- **`[Tab]`:** Focus ring cycling | **`[Space]`/`[Enter]`:** Press focused button | **`[L]`:** Toggle spinner | **`[R]`:** Regular/Clear | **`[0]`:** Reset & re-dock droplets | **`[S]`:** Save verified PNG.
-
-## Damage Tracking & Zero-GPU Idle Mode (v0.2.1)
-- **Scene-Hash Damage Tracking (`native/vitro_host.c`)**: Every interactive frame computes a 64-bit FNV-1a hash over all active glass pills, UI rects, and glyphs. Once both swapchain backbuffers have presented an identical static state (`settled_presents >= 2`), `vitro_host_render_frame` submits **zero** WebGPU buffer writes, **zero** command encoders, and **zero** `wgpuSurfacePresent` calls, sleeping on Windows via `MsgWaitForMultipleObjects(..., 50ms, QS_ALLINPUT)` for <1 ms wake-up on any mouse, keyboard, resize, or `WM_PAINT` event.
-- **Static-Scene Ready**: The `Sync [L]` loading spinner starts paused (`loading = false`) in interactive mode so the scene settles to `IDLE (0 GPU)` within ~2 frames of inactivity. Click `Sync [L]` or press `L` to toggle continuous animation on/off.
-- **Measured Linux `llvmpipe` 1080p Speedup (29 cached frames, 12 pills)**:
-  - Before (v0.2.0 fullscreen per-pixel loops): `p50 = 7467.88 ms`, `p95 = 7703.84 ms` (`0.13 FPS`)
-  - After (v0.2.1 instanced bounding-box + union group quad): `p50 = 28.06 ms`, `p95 = 31.28 ms` (`35.64 FPS`) — **266x faster** on the exact same software rasterizer.
+## Controls
+- **Drag top 4 buttons (`Capture`, `Tune`, `Magic`, `Pulse`)**: Stretch water-droplet liquid neck, split standalone, or release near siblings to spring-merge back.
+- **Click/Drag Settings Toggles & Sliders**: Live LiquidLens morph + velocity squash/stretch + value bubble.
+- **`[Tab]`**: Cycle keyboard focus across buttons, toggles, and sliders (`[Space]`/`[Enter]` activates buttons & toggles; `[Left]`/`[Right]` steps focused slider).
+- **`[L]` or click `Sync [L]`**: Toggle continuous spinner ON/OFF (starts OFF so static idle hits `<1%` GPU).
+- **`[S]` or Save PNG**: Capture & CRC32-verify PNG screenshot.
+- **`[0]`**: Reset glass parameters, re-dock droplets, and reset toggles/sliders.

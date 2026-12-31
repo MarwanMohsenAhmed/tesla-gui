@@ -1,0 +1,345 @@
+namespace vitro_spike.slider
+
+// Component #4: GlassSlider (v0.3.0 — LiquidLens Proof)
+// Track with tinted fill + optional tick marks; thumb is crisp solid/subtle at rest
+// and morphs into a translucent magnifying LiquidLens while dragging/pressed, with
+// velocity-driven squash/stretch, optional floating value bubble, min/max/step, and arrow keys.
+
+pub struct GlassSliderState {
+    pub id: str,
+    pub label: str,
+    pub unit: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub cfg: vitro_spike.meta.GlassSliderConfig,
+    pub tick_count: i32,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub dragging: bool,
+    pub focused: bool,
+    pub thumb_spring: vitro_spike.spring.Spring1D,
+    pub lens_spring: vitro_spike.spring.Spring1D,
+    pub stretch_spring: vitro_spike.spring.Spring1D,
+    pub bubble_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+pub fn snap_value(val: f32, min_v: f32, max_v: f32, step: f32) -> f32 {
+    let clamped = clamp_f32(val, min_v, max_v)
+    if step <= 0.0001 {
+        return clamped
+    }
+    let steps = ((clamped - min_v) / step + 0.5).to_i64()
+    clamp_f32(min_v + steps.to_f32() * step, min_v, max_v)
+}
+
+pub fn value_to_norm(val: f32, min_v: f32, max_v: f32) -> f32 {
+    let span = max_v - min_v
+    if span <= 0.0001 { return 0.0 }
+    clamp_f32((val - min_v) / span, 0.0, 1.0)
+}
+
+pub fn slider_new(
+    id: str,
+    label: str,
+    unit: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    min_val: f32,
+    max_val: f32,
+    step: f32,
+    initial_val: f32,
+    tint_variant: i32,
+    show_bubble: bool,
+    tick_count: i32,
+    disabled: bool,
+) -> GlassSliderState {
+    let cfg = vitro_spike.meta.default_slider_config()
+    cfg.min_val = min_val
+    cfg.max_val = max_val
+    cfg.step = step
+    cfg.value = snap_value(initial_val, min_val, max_val, step)
+    cfg.tint_variant = tint_variant
+    cfg.show_bubble = show_bubble
+    cfg.disabled = disabled
+    let init_norm = value_to_norm(cfg.value, min_val, max_val)
+    GlassSliderState {
+        id: id.clone(),
+        label: label.clone(),
+        unit: unit.clone(),
+        x: x,
+        y: y,
+        width: width,
+        cfg: cfg,
+        tick_count: tick_count,
+        hovered: false,
+        pressed: false,
+        dragging: false,
+        focused: false,
+        thumb_spring: vitro_spike.spring.preset_slider_thumb(init_norm),
+        lens_spring: vitro_spike.spring.preset_lens_expand(0.0),
+        stretch_spring: vitro_spike.spring.preset_stretch_decay(0.0),
+        bubble_spring: vitro_spike.spring.preset_hover_lift(0.0),
+        hover_spring: vitro_spike.spring.preset_hover_lift(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+    }
+}
+
+fn slider_tint_rgb(variant: i32) -> (f32, f32, f32) {
+    match variant {
+        1 => (1.00, 0.64, 0.14), // Brightness Amber/Gold
+        2 => (0.20, 0.82, 0.48), // Eco Green
+        3 => (0.72, 0.38, 1.00), // Accent Purple
+        _ => (0.16, 0.58, 1.00), // Volume Apple Blue
+    }
+}
+
+pub fn set_slider_value(mut sl: GlassSliderState, new_val: f32) {
+    sl.cfg.value = snap_value(new_val, sl.cfg.min_val, sl.cfg.max_val, sl.cfg.step)
+    let n = value_to_norm(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val)
+    vitro_spike.spring.retarget(mut sl.thumb_spring, n)
+}
+
+pub fn is_slider_animating(sl: GlassSliderState) -> bool {
+    if sl.pressed || sl.dragging { return true }
+    vitro_spike.spring.is_moving(sl.thumb_spring) ||
+    vitro_spike.spring.is_moving(sl.lens_spring) ||
+    vitro_spike.spring.is_moving(sl.stretch_spring) ||
+    vitro_spike.spring.is_moving(sl.bubble_spring) ||
+    vitro_spike.spring.is_moving(sl.hover_spring) ||
+    vitro_spike.spring.is_moving(sl.focus_spring)
+}
+
+pub fn update_slider(
+    mut sl: GlassSliderState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    vel_x: f32,
+) -> (bool, bool) {
+    // Returns (changed, consumed_pointer)
+    let hit_y_pad: f32 = 16.0
+    let inside = !ui_consumed &&
+        inp.mouse_x >= sl.x - 14.0 && inp.mouse_x <= sl.x + sl.width + 14.0 &&
+        inp.mouse_y >= sl.y - hit_y_pad && inp.mouse_y <= sl.y + hit_y_pad
+
+    let changed = false
+    let consumed = false
+
+    if sl.cfg.disabled {
+        sl.hovered = false
+        sl.pressed = false
+        sl.dragging = false
+        sl.focused = false
+    } else {
+        sl.hovered = inside || sl.dragging
+
+        if inside && inp.mouse_just_pressed != 0 {
+            sl.pressed = true
+            sl.dragging = true
+            consumed = true
+            let raw_t = clamp_f32((inp.mouse_x - sl.x) / sl.width, 0.0, 1.0)
+            let raw_v = sl.cfg.min_val + raw_t * (sl.cfg.max_val - sl.cfg.min_val)
+            let snapped = snap_value(raw_v, sl.cfg.min_val, sl.cfg.max_val, sl.cfg.step)
+            if abs_f32(snapped - sl.cfg.value) > 0.0001 {
+                sl.cfg.value = snapped
+                changed = true
+            }
+            let target_n = value_to_norm(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val)
+            vitro_spike.spring.retarget(mut sl.thumb_spring, target_n)
+        }
+
+        if sl.dragging && inp.mouse_down != 0 {
+            consumed = true
+            let raw_t = clamp_f32((inp.mouse_x - sl.x) / sl.width, 0.0, 1.0)
+            let raw_v = sl.cfg.min_val + raw_t * (sl.cfg.max_val - sl.cfg.min_val)
+            let snapped = snap_value(raw_v, sl.cfg.min_val, sl.cfg.max_val, sl.cfg.step)
+            if abs_f32(snapped - sl.cfg.value) > 0.0001 {
+                sl.cfg.value = snapped
+                changed = true
+            }
+            let target_n = value_to_norm(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val)
+            vitro_spike.spring.retarget(mut sl.thumb_spring, target_n)
+            let stretch_t = clamp_f32(abs_f32(vel_x) * 0.00034, 0.0, 0.25)
+            vitro_spike.spring.retarget(mut sl.stretch_spring, stretch_t)
+        }
+
+        if sl.dragging && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+            consumed = true
+            sl.pressed = false
+            sl.dragging = false
+            let target_n = value_to_norm(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val)
+            let norm_vel = clamp_f32(vel_x / (sl.width * 2.2), -3.5, 3.5)
+            vitro_spike.spring.retarget_with_velocity(mut sl.thumb_spring, target_n, norm_vel)
+            vitro_spike.spring.retarget(mut sl.stretch_spring, 0.0)
+        }
+
+        if sl.focused && (inp.key_left != 0 || inp.key_right != 0) {
+            let delta = if sl.cfg.step > 0.0001 { sl.cfg.step } else { (sl.cfg.max_val - sl.cfg.min_val) * 0.05 }
+            let dir: f32 = if inp.key_right != 0 { 1.0 } else { -1.0 }
+            let next_v = snap_value(sl.cfg.value + dir * delta, sl.cfg.min_val, sl.cfg.max_val, sl.cfg.step)
+            if abs_f32(next_v - sl.cfg.value) > 0.0001 {
+                sl.cfg.value = next_v
+                changed = true
+                let target_n = value_to_norm(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val)
+                vitro_spike.spring.retarget(mut sl.thumb_spring, target_n)
+                vitro_spike.spring.retarget_with_velocity(mut sl.lens_spring, 0.0, 5.2)
+            }
+        }
+    }
+
+    let target_lens: f32 = if (sl.pressed || sl.dragging) && !sl.cfg.disabled { 1.0 } else { 0.0 }
+    let target_bubble: f32 = if sl.cfg.show_bubble && (sl.dragging || sl.focused) && !sl.cfg.disabled { 1.0 } else { 0.0 }
+    let target_hover: f32 = if sl.hovered && !sl.cfg.disabled { 1.0 } else { 0.0 }
+    let target_focus: f32 = if sl.focused && !sl.cfg.disabled { 1.0 } else { 0.0 }
+    if !sl.dragging {
+        vitro_spike.spring.retarget(mut sl.stretch_spring, 0.0)
+    }
+
+    vitro_spike.spring.retarget(mut sl.lens_spring, target_lens)
+    vitro_spike.spring.retarget(mut sl.bubble_spring, target_bubble)
+    vitro_spike.spring.retarget(mut sl.hover_spring, target_hover)
+    vitro_spike.spring.retarget(mut sl.focus_spring, target_focus)
+
+    vitro_spike.spring.step(mut sl.thumb_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sl.lens_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sl.stretch_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sl.bubble_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sl.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sl.focus_spring, inp.dt_sec)
+
+    (changed, consumed)
+}
+
+pub fn draw_slider(
+    sl: GlassSliderState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let t = clamp_f32(sl.thumb_spring.value, 0.0, 1.0)
+    let (fr, fg, fb) = slider_tint_rgb(sl.cfg.tint_variant)
+    let track_h: f32 = 8.0
+    let ty = sl.y - track_h * 0.5
+    let alpha_mul: f32 = if sl.cfg.disabled { 0.42 } else { 1.0 }
+
+    // 1. Label + live numeric value above track
+    let val_i = (sl.cfg.value + 0.5).to_i64()
+    vitro_spike.host.draw_text(sl.x, sl.y - 24.0, 1.45, sl.label, 0.94, 0.96, 1.0, 0.92 * alpha_mul)
+    let val_str = "${val_i}${sl.unit}"
+    let val_w = val_str.len().to_f32() * 6.0 * 1.40
+    vitro_spike.host.draw_text(sl.x + sl.width - val_w, sl.y - 24.0, 1.40, val_str, fr, fg, fb, 0.98 * alpha_mul)
+
+    // 2. Background track
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: sl.x,
+        y: ty,
+        w: sl.width,
+        h: track_h,
+        radius: 4.0,
+        r: 0.18, g: 0.21, b: 0.28, a: 0.78 * alpha_mul,
+        border_px: 1.0, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.18 * alpha_mul,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    // 3. Colored fill bar
+    let fill_w = clamp_f32(sl.width * t, 4.0, sl.width)
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: sl.x,
+        y: ty,
+        w: fill_w,
+        h: track_h,
+        radius: 4.0,
+        r: fr, g: fg, b: fb, a: 0.94 * alpha_mul,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    // 4. Tick marks along track (clearly visible underneath the LiquidLens dome!)
+    if sl.tick_count >= 2 {
+        let tc = sl.tick_count
+        for k in 0..tc {
+            let frac = k.to_f32() / (tc - 1).to_f32()
+            let tk_x = sl.x + frac * sl.width - 1.0
+            let passed = frac <= t + 0.005
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: tk_x,
+                y: sl.y - 5.5,
+                w: 2.2,
+                h: 11.0,
+                radius: 1.0,
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: (if passed { 0.85 } else { 0.36 }) * alpha_mul,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    let thumb_cx = sl.x + sl.width * t
+
+    // 5. Optional floating value bubble above thumb while dragging or focused
+    let bub = clamp_f32(sl.bubble_spring.value, 0.0, 1.0)
+    if sl.cfg.show_bubble && bub > 0.06 {
+        let bw: f32 = 48.0
+        let bh: f32 = 22.0
+        let bx = clamp_f32(thumb_cx - bw * 0.5, sl.x - 8.0, sl.x + sl.width - bw + 8.0)
+        let by = sl.y - 44.0 - bub * 6.0
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bx,
+            y: by,
+            w: bw,
+            h: bh,
+            radius: 11.0,
+            r: 0.06, g: 0.08, b: 0.14, a: 0.90 * bub,
+            border_px: 1.1, br: fr, bg: fg, bb: fb, ba: 0.85 * bub,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let btxt_w = val_str.len().to_f32() * 6.0 * 1.25
+        vitro_spike.host.draw_text(bx + (bw - btxt_w) * 0.5, by + 6.0, 1.25, val_str, 0.98, 0.99, 1.0, bub)
+    }
+
+    // 6. LiquidLens Thumb (group_id = 2: drawn ON TOP of track & ticks in Step 6!)
+    let lens_amt = clamp_f32(sl.lens_spring.value, 0.0, 1.2)
+    let vel_stretch = clamp_f32(sl.stretch_spring.value + abs_f32(sl.thumb_spring.velocity) * 0.025, 0.0, 0.26)
+    let pill = vitro_spike.host.VitroGlassPill {
+        cx: thumb_cx,
+        cy: sl.y,
+        half_w: 15.0,
+        half_h: 11.0,
+        radius: 11.0,
+        refraction_strength: glass_cfg.refraction_strength * 1.25,
+        bevel_width_px: 12.0,
+        blur_mix: 0.10,
+        rim_intensity: 1.50,
+        dispersion: glass_cfg.dispersion * 1.25,
+        tint_alpha: 0.16,
+        clarity: 0.90,
+        press_amount: lens_amt,
+        hover_amount: sl.hover_spring.value,
+        focus_amount: sl.focus_spring.value,
+        loading_phase: 0.0,
+        tint_r: 0.98,
+        tint_g: 0.99,
+        tint_b: 1.00,
+        smooth_min_k: vel_stretch,
+        variant: 0,
+        selected: if reg.selected_id == sl.id { 1 } else { 0 },
+        disabled: if sl.cfg.disabled { 1 } else { 0 },
+        group_id: 2,
+    }
+    vitro_spike.host.VitroHost.push_pill(pill)
+
+    vitro_spike.meta.register_node(mut reg, sl.id, "GlassSlider", sl.x, sl.y - 14.0, sl.width, 28.0)
+}

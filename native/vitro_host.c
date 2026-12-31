@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stddef.h>
 
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
@@ -223,7 +224,7 @@ typedef struct VitroState {
     WGPUBuffer glass_ubo, ui_sbo;
 
     WGPURenderPipeline scene_pipe, kawase_pipe, blit_pipe;
-    WGPURenderPipeline glass_inst_pipe, glass_grp_pipe;
+    WGPURenderPipeline glass_inst_pipe, glass_grp_pipe, glass_lens_pipe;
     WGPURenderPipeline ui_rect_pipe, ui_glyph_pipe;
 
     WGPUBindGroupLayout scene_bgl, kawase_bgl, blit_bgl, glass_bgl, ui_bgl;
@@ -236,6 +237,7 @@ typedef struct VitroState {
     uint64_t last_frame_hash;
     uint32_t settled_presents;
     int32_t force_redraw;
+    int32_t last_frame_skipped;
 
 #ifdef _WIN32
     HWND hwnd;
@@ -322,6 +324,8 @@ static LRESULT CALLBACK vitro_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 }
                 if (wp == VK_ESCAPE) G.pending_input.should_close = 1;
             }
+            if (wp == VK_LEFT) G.pending_input.key_left = 1;
+            if (wp == VK_RIGHT) G.pending_input.key_right = 1;
             return 0;
         }
         case WM_KEYUP:
@@ -556,6 +560,9 @@ static WGPURenderPipeline make_pipeline(
 
 int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     memset(&G, 0, sizeof(G));
+#ifdef _WIN32
+    SetProcessDPIAware();
+#endif
     G.width = width > 64 ? width : 1280;
     G.height = height > 64 ? height : 720;
     G.headless = headless;
@@ -667,7 +674,17 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     if (!G.headless && G.surface) {
         WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
         wgpuSurfaceGetCapabilities(G.surface, G.adapter, &caps);
-        if (caps.formatCount > 0) G.surface_format = caps.formats[0];
+        if (caps.formatCount > 0) {
+            WGPUTextureFormat chosen = caps.formats[0];
+            for (size_t fi = 0; fi < caps.formatCount; fi++) {
+                if (caps.formats[fi] == WGPUTextureFormat_BGRA8Unorm ||
+                    caps.formats[fi] == WGPUTextureFormat_RGBA8Unorm) {
+                    chosen = caps.formats[fi];
+                    break;
+                }
+            }
+            G.surface_format = chosen;
+        }
         wgpuSurfaceCapabilitiesFreeMembers(caps);
     }
 #endif
@@ -760,6 +777,7 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     G.blit_pipe       = make_pipeline(m_blit,   "vs_main",      "fs_main",      G.blit_bgl,   G.surface_format, 0);
     G.glass_inst_pipe = make_pipeline(m_glass,  "vs_instanced", "fs_instanced", G.glass_bgl,  G.surface_format, 1);
     G.glass_grp_pipe  = make_pipeline(m_glass,  "vs_group",     "fs_group",     G.glass_bgl,  G.surface_format, 1);
+    G.glass_lens_pipe = make_pipeline(m_glass,  "vs_lens",      "fs_lens",      G.glass_bgl,  G.surface_format, 1);
     G.ui_rect_pipe    = make_pipeline(m_ui,     "vs_rect",      "fs_rect",      G.ui_bgl,     G.surface_format, 1);
     G.ui_glyph_pipe   = make_pipeline(m_ui,     "vs_glyph",     "fs_glyph",     G.ui_bgl,     G.surface_format, 1);
 
@@ -781,6 +799,7 @@ void vitro_host_shutdown(void) {
     if (G.blit_pipe) wgpuRenderPipelineRelease(G.blit_pipe);
     if (G.glass_inst_pipe) wgpuRenderPipelineRelease(G.glass_inst_pipe);
     if (G.glass_grp_pipe) wgpuRenderPipelineRelease(G.glass_grp_pipe);
+    if (G.glass_lens_pipe) wgpuRenderPipelineRelease(G.glass_lens_pipe);
     if (G.ui_rect_pipe) wgpuRenderPipelineRelease(G.ui_rect_pipe);
     if (G.ui_glyph_pipe) wgpuRenderPipelineRelease(G.ui_glyph_pipe);
     if (G.scene_bg) wgpuBindGroupRelease(G.scene_bg);
@@ -814,6 +833,8 @@ void vitro_host_poll_input(VitroInput* out_input) {
     G.pending_input.key_tab = 0;
     G.pending_input.key_activate = 0;
     G.pending_input.key_toggle_loading = 0;
+    G.pending_input.key_left = 0;
+    G.pending_input.key_right = 0;
     G.pending_input.resized = 0;
 
 #ifdef _WIN32
@@ -829,6 +850,10 @@ void vitro_host_poll_input(VitroInput* out_input) {
     double t = now_sec();
     double dt = t - G.last_frame_time;
     G.last_frame_time = t;
+    if (G.last_frame_skipped) {
+        dt = 1.0 / 60.0;
+        G.last_frame_skipped = 0;
+    }
     if (dt < 0.0005) dt = 0.0005;
     if (dt > 0.05) dt = 0.05;
     G.pending_input.dt_sec = (float)dt;
@@ -909,7 +934,13 @@ static void prepare_uniforms_and_group_bbox(void) {
     }
 
     wgpuQueueWriteBuffer(G.queue, G.glass_ubo, 0, &G.glass_cpu, sizeof(GlassUniformsGPU));
-    wgpuQueueWriteBuffer(G.queue, G.ui_sbo,    0, &G.ui_cpu,    sizeof(UiStorageGPU));
+    size_t hdr_and_rects = offsetof(UiStorageGPU, rects) + (size_t)G.ui_cpu.rect_count * sizeof(VitroUiRect);
+    wgpuQueueWriteBuffer(G.queue, G.ui_sbo, 0, &G.ui_cpu, hdr_and_rects);
+    if (G.ui_cpu.glyph_count > 0) {
+        size_t gl_off = offsetof(UiStorageGPU, glyphs);
+        size_t gl_sz  = (size_t)G.ui_cpu.glyph_count * sizeof(UiGlyphGPU);
+        wgpuQueueWriteBuffer(G.queue, G.ui_sbo, gl_off, G.ui_cpu.glyphs, gl_sz);
+    }
 }
 
 static void run_fs_pass(WGPUCommandEncoder enc, WGPUTextureView target, WGPURenderPipeline pipe, WGPUBindGroup bg, WGPULoadOp load_op) {
@@ -974,6 +1005,13 @@ static void run_composite_pass(WGPUCommandEncoder enc, WGPUTextureView target) {
         wgpuRenderPassEncoderDraw(rp, 6, G.ui_cpu.glyph_count, 0, 0);
     }
 
+    /* 6. Instanced LiquidLens overlay thumbs (group_id == 2): drawn over tracks & ticks */
+    if (G.glass_cpu.pill_count > 0) {
+        wgpuRenderPassEncoderSetPipeline(rp, G.glass_lens_pipe);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
+        wgpuRenderPassEncoderDraw(rp, 6, G.glass_cpu.pill_count, 0, 0);
+    }
+
     wgpuRenderPassEncoderEnd(rp);
     wgpuRenderPassEncoderRelease(rp);
 }
@@ -1013,7 +1051,7 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
      * submit ZERO GPU commands / ZERO buffer uploads / ZERO swapchain presents and wait for OS input. */
     uint64_t fhash = compute_frame_damage_hash();
     if (!G.headless && !scene_dirty && !G.force_redraw &&
-        fhash == G.last_frame_hash && G.settled_presents >= 2) {
+        fhash == G.last_frame_hash && G.settled_presents >= 3) {
 #ifdef _WIN32
         MsgWaitForMultipleObjects(0, NULL, FALSE, 50, QS_ALLINPUT);
 #endif
@@ -1021,6 +1059,7 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
             out_stats->cpu_ms = 0.0f;
             out_stats->gpu_submit_ms = 0.0f;
             out_stats->scene_rebuilt = -1; /* -1 = idle frame skipped (0 GPU passes) */
+            G.last_frame_skipped = 1;
             out_stats->backend_id = G.backend_id;
         }
         return;
@@ -1089,7 +1128,7 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
     wgpuCommandBufferRelease(cb);
     wgpuCommandEncoderRelease(enc);
 
-    if (G.settled_presents < 2) {
+    if (G.settled_presents < 3) {
         G.settled_presents++;
     }
 

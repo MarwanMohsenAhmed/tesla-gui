@@ -142,3 +142,78 @@ test "report_05b_scene_op_validation_and_layout_dump" {
     assert json.contains("btn_prominent")
     assert json.contains("1920")
 }
+
+test "glass_toggle_meta_ops_and_interaction" {
+    let tmeta = vitro_spike.meta.glass_toggle_meta()
+    assert tmeta.id == "vitro.glass_toggle"
+    assert tmeta.glass_role == "LiquidLens"
+
+    let good_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tg_wifi", prop: "value", num_value: 1.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(tmeta, good_op) is .None
+    let bad_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tg_wifi", prop: "value", num_value: 2.5, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(tmeta, bad_op) is .Some(_)
+
+    let tg = vitro_spike.toggle.toggle_new("tg_test", "Wi-Fi", 100.0, 100.0, false, 0, false)
+    let inp = vitro_spike.host.empty_input()
+    inp.mouse_x = 120.0
+    inp.mouse_y = 116.0
+    inp.dt_sec = 0.0166667
+
+    // Click to toggle ON
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (ch1, used1) = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0)
+    assert !ch1 && used1 && tg.pressed
+    inp.mouse_down = 0
+    inp.mouse_just_pressed = 0
+    inp.mouse_just_released = 1
+    let (ch2, _) = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0)
+    assert ch2 && tg.value
+
+    // Keyboard Space toggles back OFF when focused
+    tg.focused = true
+    inp.mouse_just_released = 0
+    inp.key_activate = 1
+    let (ch3, _) = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0)
+    assert ch3 && !tg.value
+
+    // Disabled toggle ignores clicks
+    let tdis = vitro_spike.toggle.toggle_new("tg_dis", "Lock", 100.0, 100.0, false, 0, true)
+    inp.key_activate = 0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (chd, _) = vitro_spike.toggle.update_toggle(mut tdis, inp, false, 0.0)
+    assert !chd && !tdis.value
+}
+
+test "glass_slider_meta_ops_step_and_keyboard" {
+    let smeta = vitro_spike.meta.glass_slider_meta()
+    assert smeta.id == "vitro.glass_slider"
+    assert smeta.glass_role == "LiquidLens"
+
+    let good_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sl_volume", prop: "value", num_value: 75.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(smeta, good_op) is .None
+    let bad_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sl_volume", prop: "value", num_value: 140.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(smeta, bad_op) is .Some(_)
+
+    // Step snapping
+    assert vitro_spike.slider.snap_value(64.0, 0.0, 100.0, 10.0) == 60.0
+    assert vitro_spike.slider.snap_value(66.0, 0.0, 100.0, 10.0) == 70.0
+
+    let sl = vitro_spike.slider.slider_new("sl_test", "Vol", "%", 100.0, 100.0, 200.0, 0.0, 100.0, 10.0, 50.0, 0, true, 11, false)
+    sl.focused = true
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.key_right = 1
+    let (ch1, _) = vitro_spike.slider.update_slider(mut sl, inp, false, 0.0)
+    assert ch1 && sl.cfg.value == 60.0
+
+    inp.key_right = 0
+    inp.key_left = 1
+    let (ch2, _) = vitro_spike.slider.update_slider(mut sl, inp, false, 0.0)
+    assert ch2 && sl.cfg.value == 50.0
+
+    // Semantic setter
+    vitro_spike.slider.set_slider_value(mut sl, 82.0)
+    assert sl.cfg.value == 80.0
+}

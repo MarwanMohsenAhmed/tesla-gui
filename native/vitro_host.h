@@ -7,9 +7,9 @@
 extern "C" {
 #endif
 
-#define VITRO_MAX_PILLS 24
-#define VITRO_MAX_UI_RECTS 128
-#define VITRO_MAX_GLYPHS 1024
+#define VITRO_MAX_PILLS 32
+#define VITRO_MAX_UI_RECTS 256
+#define VITRO_MAX_GLYPHS 1536
 
 typedef struct VitroInput {
     float mouse_x;
@@ -24,6 +24,8 @@ typedef struct VitroInput {
     int32_t key_activate;
     int32_t key_activate_held;
     int32_t key_toggle_loading;
+    int32_t key_left;
+    int32_t key_right;
     int32_t window_width;
     int32_t window_height;
     int32_t resized;
@@ -55,7 +57,7 @@ typedef struct VitroGlassPill {
     int32_t variant;     /* 0=Regular, 1=Clear, 2=Prominent, 3=Destructive */
     int32_t selected;
     int32_t disabled;
-    int32_t group_id;    /* 0=standalone, 1=GlassContainer smooth-min cluster */
+    int32_t group_id;    /* 0=standalone, 1=GlassContainer smooth-min cluster, 2=LiquidLens overlay thumb */
 } VitroGlassPill;
 
 typedef struct VitroUiRect {
@@ -84,7 +86,7 @@ typedef struct VitroFrameStats {
     int32_t backend_id;  /* 1=D3D12, 2=Vulkan, 3=Metal, 0=Other */
 } VitroFrameStats;
 
-/* mode: 0 = auto (D3D12-first on Windows, Vulkan on Linux), 1 = d3d12, 2 = vulkan */
+/* mode: 0 = auto (Vulkan-first on Windows/Linux), 1 = d3d12, 2 = vulkan */
 void vitro_host_set_backend(int32_t mode);
 int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless);
 void vitro_host_shutdown(void);

@@ -1,7 +1,8 @@
 namespace vitro_spike.main
 
-// vitro v0.2.1: Instanced Bounding-Box Liquid Glass + Draggable Water-Droplet Merge/Split
-// Default backend: Vulkan on Windows (with --backend d3d12 for comparison) + Vulkan on Linux.
+// vitro v0.3.0: GlassSurface + GlassButton + GlassToggle + GlassSlider (LiquidLens Proof)
+// Instanced Bounding-Box Renderer + FNV-1a Damage Tracking (0 GPU passes when static)
+// Default backend: Vulkan on Windows/Linux (with --backend d3d12 for A/B comparison).
 
 fn compute_percentiles(samples: [f32]) -> (f32, f32) {
     if samples.len() == 0 {
@@ -29,31 +30,88 @@ fn build_demo_buttons(win_w: f32, win_h: f32) -> Vec<vitro_spike.button.GlassBut
     let work_cx = (win_w - 310.0) * 0.5
 
     // --- 4 Individually Draggable Water-Droplet Joinable Buttons (indices 0..3, group_id=1) ---
-    // Pull any button away to stretch the liquid neck & split; push close to merge back with spring!
-    let tb_y: f32 = 112.0
-    btns.push(vitro_spike.button.button_new("drop_camera", "Capture", 5, work_cx - 166.0, tb_y, 110.0, 0, 1, 0, false, false, 1, 34.0))
-    btns.push(vitro_spike.button.button_new("drop_tune",   "Tune",    6, work_cx - 56.0,  tb_y, 102.0, 0, 1, 0, false, false, 1, 34.0))
-    btns.push(vitro_spike.button.button_new("drop_magic",  "Magic",   4, work_cx + 54.0,  tb_y, 108.0, 2, 1, 0, false, false, 1, 34.0))
-    btns.push(vitro_spike.button.button_new("drop_pulse",  "Pulse",   1, work_cx + 164.0, tb_y, 106.0, 3, 1, 0, false, false, 1, 34.0))
+    // smooth_min_k up to 96.0 bridges gaps up to ~48px with a continuous liquid neck!
+    let tb_y: f32 = 104.0
+    btns.push(vitro_spike.button.button_new("drop_camera", "Capture", 5, work_cx - 166.0, tb_y, 110.0, 0, 1, 0, false, false, 1, 84.0))
+    btns.push(vitro_spike.button.button_new("drop_tune",   "Tune",    6, work_cx - 56.0,  tb_y, 102.0, 0, 1, 0, false, false, 1, 84.0))
+    btns.push(vitro_spike.button.button_new("drop_magic",  "Magic",   4, work_cx + 54.0,  tb_y, 108.0, 2, 1, 0, false, false, 1, 84.0))
+    btns.push(vitro_spike.button.button_new("drop_pulse",  "Pulse",   1, work_cx + 164.0, tb_y, 106.0, 3, 1, 0, false, false, 1, 84.0))
 
-    // --- Main GlassButton Showcase Row 1: All 4 Variants, 3 Sizes (S/M/L), 3 Layouts (indices 4..8) ---
-    let row1_y = win_h * 0.40
+    // --- Main GlassButton Showcase Row (indices 4..8) ---
+    let row1_y = win_h * 0.30
     btns.push(vitro_spike.button.button_new("btn_regular",     "Play",    1, work_cx - 290.0, row1_y, 116.0, 0, 1, 0, false, false, 0, 0.0))
     btns.push(vitro_spike.button.button_new("btn_prominent",   "Export",  4, work_cx - 135.0, row1_y, 152.0, 2, 2, 0, false, false, 0, 0.0))
     btns.push(vitro_spike.button.button_new("btn_clear",       "Details", 0, work_cx + 15.0,  row1_y, 116.0, 1, 1, 1, false, false, 0, 0.0))
     btns.push(vitro_spike.button.button_new("btn_destructive", "Delete",  3, work_cx + 156.0, row1_y, 130.0, 3, 1, 0, false, false, 0, 0.0))
     btns.push(vitro_spike.button.button_new("btn_icon_only",   "",        2, work_cx + 258.0, row1_y,  42.0, 0, 0, 2, false, false, 0, 0.0))
 
-    // --- GlassButton Showcase Row 2: Disabled + Loading States (indices 9..10) ---
-    let row2_y = win_h * 0.53
-    btns.push(vitro_spike.button.button_new("btn_disabled", "Locked",  7, work_cx - 88.0, row2_y, 134.0, 0, 1, 0, true,  false, 0, 0.0))
+    // --- Disabled + Loading States (indices 9..10) ---
+    let row2_y = win_h * 0.41
+    btns.push(vitro_spike.button.button_new("btn_disabled", "Locked",   7, work_cx - 88.0, row2_y, 134.0, 0, 1, 0, true,  false, 0, 0.0))
     btns.push(vitro_spike.button.button_new("btn_loading",  "Sync [L]", 4, work_cx + 88.0, row2_y, 138.0, 2, 1, 0, false, false, 0, 0.0))
 
     btns[5].focused = true
     btns
 }
 
+fn build_demo_toggles(win_w: f32, win_h: f32) -> Vec<vitro_spike.toggle.GlassToggleState> {
+    let tgs: Vec<vitro_spike.toggle.GlassToggleState> = []
+    let panel_x: f32 = 34.0
+    let base_y = win_h * 0.56
+    let track_x = panel_x + 178.0
+    // Settings-style rows with GlassToggle (ON green, ON blue, Disabled)
+    tgs.push(vitro_spike.toggle.toggle_new("tg_wifi",     "Wi-Fi",       track_x, base_y + 18.0,  true,  0, false))
+    tgs.push(vitro_spike.toggle.toggle_new("tg_lens",     "Liquid Lens", track_x, base_y + 66.0,  true,  1, false))
+    tgs.push(vitro_spike.toggle.toggle_new("tg_airplane", "Airplane",    track_x, base_y + 114.0, false, 2, true))
+    let _ = win_w
+    tgs
+}
+
+fn build_demo_sliders(win_w: f32, win_h: f32) -> Vec<vitro_spike.slider.GlassSliderState> {
+    let sls: Vec<vitro_spike.slider.GlassSliderState> = []
+    let base_y = win_h * 0.56
+    let sx: f32 = 320.0
+    let sw: f32 = if win_w > 1400.0 { 360.0 } else { 290.0 }
+    // Settings-style rows with GlassSlider (Volume continuous, Brightness stepped, Balance disabled)
+    sls.push(vitro_spike.slider.slider_new("sl_volume",     "Volume",     "%", sx, base_y + 38.0,  sw, 0.0, 100.0, 0.0,  68.0, 0, true,  5,  false))
+    sls.push(vitro_spike.slider.slider_new("sl_brightness", "Brightness", "%", sx, base_y + 102.0, sw, 0.0, 100.0, 10.0, 70.0, 1, true,  11, false))
+    sls.push(vitro_spike.slider.slider_new("sl_balance",    "Balance",    "%", sx, base_y + 162.0, sw, 0.0, 100.0, 5.0,  50.0, 2, false, 5,  true))
+    sls
+}
+
+fn draw_settings_backdrop(win_w: f32, win_h: f32) needs { vitro_spike.host.VitroHost } {
+    let base_y = win_h * 0.56 - 24.0
+    let card_w: f32 = if win_w > 1400.0 { 686.0 } else { 616.0 }
+    let card_h: f32 = 216.0
+    // Dark translucent settings card spanning light/dark quadrants so LiquidLens & toggles pop cleanly
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: 20.0,
+        y: base_y,
+        w: card_w,
+        h: card_h,
+        radius: 18.0,
+        r: 0.07, g: 0.09, b: 0.14, a: 0.78,
+        border_px: 1.2, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.20,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    vitro_spike.host.draw_text(34.0, base_y + 10.0, 1.35, "SETTINGS (LIQUIDLENS: TOGGLES + SLIDERS)", 0.62, 0.84, 1.0, 0.92)
+    // Vertical divider between Toggles and Sliders
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: 294.0,
+        y: base_y + 34.0,
+        w: 1.5,
+        h: card_h - 48.0,
+        radius: 0.5,
+        r: 1.0, g: 1.0, b: 1.0, a: 0.14,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
 // Live water-droplet proximity & spring merge/split coordinator for indices 0..4
+// Review fixes (2) & (3):
+//   - smin_poly bridges gap < k/2 -> k scales up to 96.0 (bridges up to ~48px visibly!)
+//   - Removed dy_dock <= 52.0 bug so horizontal drags cleanly split away from siblings!
 fn update_droplet_group_physics(
     mut btns: Vec<vitro_spike.button.GlassButtonState>,
     released_idx: i64,
@@ -61,10 +119,10 @@ fn update_droplet_group_physics(
 ) -> str {
     let drop_count: u64 = 4
     let work_cx = (win_w - 310.0) * 0.5
-    let dock_y: f32 = 112.0
+    let dock_y: f32 = 104.0
     let status: str = ""
 
-    // 1. Update live liquid bridge strength (smooth_min_k) based on distance to nearest sibling
+    // 1. Live liquid bridge strength (smooth_min_k up to 96.0 over 0..76px gap)
     for i in 0..drop_count {
         let min_d: f32 = 1e6
         for j in 0..drop_count {
@@ -72,28 +130,32 @@ fn update_droplet_group_physics(
             let d = vitro_spike.button.edge_distance(btns[i], btns[j])
             if d < min_d { min_d = d }
         }
-        // Within 88 px -> active liquid bridge (k scales smoothly from 34 down to 0)
-        // Beyond 88 px -> cleanly detached water droplet
-        if min_d < 88.0 {
-            let t = 1.0 - (min_d / 88.0)
-            let target_k = 10.0 + t * 26.0
+        if min_d < 76.0 {
+            let t = 1.0 - (min_d / 76.0)
+            let target_k = 24.0 + t * 72.0
             vitro_spike.spring.retarget(mut btns[i].merge_spring, target_k)
         } else {
             vitro_spike.spring.retarget(mut btns[i].merge_spring, 0.0)
         }
     }
 
-    // 2. On drag release, decide merge-back vs split-out
+    // 2. On drag release, merge back ONLY if close to an in_group sibling (or if no siblings remain in group, near dock center)
     if released_idx >= 0 && released_idx < 4 {
         let idx = released_idx.to_u64()
-        let min_d: f32 = 1e6
+        let min_group_d: f32 = 1e6
+        let group_members: i64 = 0
         for j in 0..drop_count {
             if j == idx { continue }
-            let d = vitro_spike.button.edge_distance(btns[idx], btns[j])
-            if d < min_d { min_d = d }
+            if btns[j].in_group {
+                group_members += 1
+                let d = vitro_spike.button.edge_distance(btns[idx], btns[j])
+                if d < min_group_d { min_group_d = d }
+            }
         }
-        let dy_dock = if btns[idx].cy > dock_y { btns[idx].cy - dock_y } else { dock_y - btns[idx].cy }
-        if min_d <= 78.0 || dy_dock <= 52.0 {
+        let dx_home = if btns[idx].cx > work_cx { btns[idx].cx - work_cx } else { work_cx - btns[idx].cx }
+        let dy_home = if btns[idx].cy > dock_y { btns[idx].cy - dock_y } else { dock_y - btns[idx].cy }
+        let near_empty_dock = group_members == 0 && dx_home < 160.0 && dy_home < 48.0
+        if min_group_d <= 72.0 || near_empty_dock {
             btns[idx].in_group = true
             status = "Merged ${btns[idx].id} back into droplet container"
         } else {
@@ -102,14 +164,13 @@ fn update_droplet_group_physics(
         }
     }
 
-    // 3. Gently reflow all in_group, non-dragging buttons sorted by current X into a cohesive row via Spring2D
+    // 3. Reflow all in_group, non-dragging buttons sorted by current X via Spring2D
     let member_ids: Vec<u64> = []
     for i in 0..drop_count {
         if btns[i].in_group && !btns[i].dragging {
             member_ids.push(i)
         }
     }
-    // Sort members by cx (insertion sort <= 4 items)
     for a in 1..member_ids.len() {
         let key_idx = member_ids[a]
         let key_x = btns[key_idx].cx
@@ -121,21 +182,23 @@ fn update_droplet_group_physics(
         member_ids[b] = key_idx
     }
 
-    let total_w: f32 = 0.0
-    let gap: f32 = 4.0
-    for k in 0..member_ids.len() {
-        total_w = total_w + btns[member_ids[k]].width
-        if k + 1 < member_ids.len() { total_w = total_w + gap }
+    let n = member_ids.len()
+    if n > 0 {
+        let gap: f32 = 4.0
+        let total_w: f32 = 0.0
+        for k in 0..n {
+            total_w = total_w + btns[member_ids[k]].width
+        }
+        total_w = total_w + gap * (n - 1).to_f32()
+        let cur_x = work_cx - total_w * 0.5
+        for k in 0..n {
+            let idx = member_ids[k]
+            let target_cx = cur_x + btns[idx].width * 0.5
+            vitro_spike.spring.retarget(mut btns[idx].pos_spring.x, target_cx)
+            vitro_spike.spring.retarget(mut btns[idx].pos_spring.y, dock_y)
+            cur_x = cur_x + btns[idx].width + gap
+        }
     }
-    let cur_x = work_cx - total_w * 0.5
-    for k in 0..member_ids.len() {
-        let id = member_ids[k]
-        let target_cx = cur_x + btns[id].width * 0.5
-        vitro_spike.spring.retarget(mut btns[id].pos_spring.x, target_cx)
-        vitro_spike.spring.retarget(mut btns[id].pos_spring.y, dock_y)
-        cur_x = cur_x + btns[id].width + gap
-    }
-
     status
 }
 
@@ -143,21 +206,19 @@ fn push_draggable_pill(
     cfg: vitro_spike.meta.GlassSurfaceConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
     win_w: f32,
-    pill_x: f32,
-    pill_y: f32,
+    cx: f32,
+    cy: f32,
     press_amt: f32,
     hover_amt: f32,
 ) needs { vitro_spike.host.VitroHost } {
-    let p_hw: f32 = 138.0
-    let p_hh: f32 = 60.0
-    vitro_spike.meta.register_node(mut reg, "pill_draggable", "GlassSurface", pill_x - p_hw, pill_y - p_hh, p_hw * 2.0, p_hh * 2.0)
-
-    vitro_spike.host.VitroHost.push_pill(vitro_spike.host.VitroGlassPill {
-        cx: pill_x,
-        cy: pill_y,
-        half_w: p_hw,
-        half_h: p_hh,
-        radius: 32.0,
+    let hw: f32 = 122.0
+    let hh: f32 = 52.0
+    let pill = vitro_spike.host.VitroGlassPill {
+        cx: cx,
+        cy: cy,
+        half_w: hw,
+        half_h: hh,
+        radius: 26.0,
         refraction_strength: cfg.refraction_strength,
         bevel_width_px: cfg.bevel_width_px,
         blur_mix: cfg.blur_mix,
@@ -177,27 +238,39 @@ fn push_draggable_pill(
         selected: if reg.selected_id == "pill_draggable" { 1 } else { 0 },
         disabled: 0,
         group_id: 0,
-    })
+    }
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.meta.register_node(mut reg, "pill_draggable", "GlassSurface", cx - hw, cy - hh, hw * 2.0, hh * 2.0)
 
-    let is_light_quad = pill_x < win_w * 0.5
-    let tr: f32 = if is_light_quad { 0.08 } else { 0.98 }
-    let tg: f32 = if is_light_quad { 0.10 } else { 0.99 }
-    let tb: f32 = if is_light_quad { 0.14 } else { 1.00 }
-    let draw_y = pill_y - hover_amt * 2.5
-    vitro_spike.host.draw_text(pill_x - 86.0, draw_y - 14.0, 2.0, "LIQUID GLASS", tr, tg, tb, 0.94)
-    vitro_spike.host.draw_text(pill_x - 80.0, draw_y + 10.0, 1.3, "Drag across 4 quads", tr, tg, tb, 0.82)
+    let on_light = cx < win_w * 0.5
+    let tr: f32 = if on_light { 0.08 } else { 0.96 }
+    let tg: f32 = if on_light { 0.10 } else { 0.98 }
+    let tb: f32 = if on_light { 0.14 } else { 1.00 }
+    let lift_y = 0.0 - hover_amt * 2.5
+    vitro_spike.host.draw_text(cx - 72.0, cy - 11.0 + lift_y, 2.0, "LIQUID GLASS", tr, tg, tb, 0.95)
+    vitro_spike.host.draw_text(cx - 64.0, cy + 12.0 + lift_y, 1.25, "Drag across 4 quads", tr, tg, tb, 0.78)
 }
 
 fn save_and_verify_png(path: str) -> (bool, str) needs { vitro_spike.host.VitroHost } {
     let rc = vitro_spike.host.save_screenshot(path)
     if rc != 0 {
-        return (false, "PNG SAVE ERROR (rc=${rc}): ${path}")
+        return (false, "PNG SAVE FAILED (code=${rc}): ${path}")
     }
     let (vrc, vw, vh) = vitro_spike.host.verify_screenshot(path)
     if vrc != 0 {
-        return (false, "PNG VERIFY FAILED (vrc=${vrc}): ${path}")
+        return (false, "PNG VERIFY FAILED (code=${vrc}): ${path}")
     }
     (true, "PNG VERIFIED: ${path} (${vw}x${vh})")
+}
+
+fn clear_all_focus(
+    mut btns: Vec<vitro_spike.button.GlassButtonState>,
+    mut tgs: Vec<vitro_spike.toggle.GlassToggleState>,
+    mut sls: Vec<vitro_spike.slider.GlassSliderState>,
+) {
+    for i in 0..btns.len() { btns[i].focused = false }
+    for i in 0..tgs.len() { tgs[i].focused = false }
+    for i in 0..sls.len() { sls[i].focused = false }
 }
 
 fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -> u8 needs { vitro_spike.host.VitroHost, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
@@ -205,48 +278,39 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let h: i32 = 1080
     let rc = vitro_spike.host.VitroHost.init(w, h, 1)
     if rc != 0 {
-        std.sys.Stdio.eprintln("vitro_host_init failed with code ${rc}")
+        std.sys.Stdio.eprintln("vitro_host_init(headless) failed with code ${rc}")
         return 1
     }
 
     let meta = vitro_spike.meta.glass_surface_meta()
     let cfg = vitro_spike.meta.default_glass_config()
     let ist = vitro_spike.inspector.inspector_new()
+    let reg = vitro_spike.meta.registry_new()
+    let btns = build_demo_buttons(w.to_f32(), h.to_f32())
+    let tgs = build_demo_toggles(w.to_f32(), h.to_f32())
+    let sls = build_demo_sliders(w.to_f32(), h.to_f32())
     let inp = vitro_spike.host.empty_input()
     inp.window_width = w
     inp.window_height = h
-    inp.dt_sec = 0.0166667
-
-    let btns = build_demo_buttons(w.to_f32(), h.to_f32())
-    let pill_pos = vitro_spike.spring.spring2d_from_response(560.0, 790.0, 0.28, 0.78)
-    let pill_press = vitro_spike.spring.preset_press_squish(0.0)
+    let stats = vitro_spike.host.empty_stats()
 
     let frame_times: Vec<f32> = []
-    let stats = vitro_spike.host.empty_stats()
     let backend_id: i32 = 0
-    let reg = vitro_spike.meta.registry_new()
-
-    let n_frames = if bench_frames < 2 { 2 } else { bench_frames }
-    for f in 0..n_frames {
+    for f in 0..bench_frames {
         let dirty: i32 = if f == 0 { 1 } else { 0 }
-        if f == 2 {
-            vitro_spike.spring.retarget_with_velocity(mut pill_pos.x, 940.0, 620.0)
-            vitro_spike.spring.retarget(mut pill_press, 1.0)
-        }
-        if f == 5 {
-            vitro_spike.spring.retarget(mut pill_press, 0.0)
-        }
-        vitro_spike.spring.step2d(mut pill_pos, 0.0166667)
-        vitro_spike.spring.step(mut pill_press, 0.0166667)
-
         vitro_spike.host.VitroHost.clear_ui()
         reg.nodes.clear()
-        let _ = update_droplet_group_physics(mut btns, -1, w.to_f32())
+        draw_settings_backdrop(w.to_f32(), h.to_f32())
         for i in 0..btns.len() {
-            let _ = vitro_spike.button.update_button(mut btns[i], inp, false, 0.0, 0.0)
             vitro_spike.button.draw_button(btns[i], cfg, mut reg, w.to_f32())
         }
-        push_draggable_pill(cfg, mut reg, w.to_f32(), pill_pos.x.value, pill_pos.y.value, pill_press.value, 0.0)
+        for i in 0..tgs.len() {
+            vitro_spike.toggle.draw_toggle(tgs[i], cfg, mut reg, 34.0)
+        }
+        for i in 0..sls.len() {
+            vitro_spike.slider.draw_slider(sls[i], cfg, mut reg)
+        }
+        push_draggable_pill(cfg, mut reg, w.to_f32(), 960.0, 760.0, 0.0, 0.0)
         let _ = vitro_spike.inspector.update_and_draw_inspector(mut ist, mut cfg, mut reg, meta, inp)
         let (p50, p95) = compute_percentiles(frame_times.view_of())
         let fps = if p50 > 0.01 { 1000.0 / p50 } else { 60.0 }
@@ -262,23 +326,30 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let (p50, p95) = compute_percentiles(frame_times.view_of())
     let fps = if p50 > 0.01 { 1000.0 / p50 } else { 0.0 }
 
-    // --- Golden Shot 1: Merged 4-Droplet Container + Full Instanced Showcase ---
+    // --- Golden Shot 1: Rest State (GlassSurface + GlassButton + GlassToggle + GlassSlider) ---
     btns[5].focused = true
     btns[5].focus_spring.value = 1.0
     btns[10].cfg.loading = true
     btns[10].loading_phase = 1.25
     vitro_spike.host.VitroHost.clear_ui()
     reg.nodes.clear()
+    draw_settings_backdrop(w.to_f32(), h.to_f32())
     for i in 0..btns.len() {
         vitro_spike.button.draw_button(btns[i], cfg, mut reg, w.to_f32())
     }
-    push_draggable_pill(cfg, mut reg, w.to_f32(), 920.0, 790.0, 0.0, 0.0)
+    for i in 0..tgs.len() {
+        vitro_spike.toggle.draw_toggle(tgs[i], cfg, mut reg, 34.0)
+    }
+    for i in 0..sls.len() {
+        vitro_spike.slider.draw_slider(sls[i], cfg, mut reg)
+    }
+    push_draggable_pill(cfg, mut reg, w.to_f32(), 960.0, 760.0, 0.0, 0.0)
     let _ = vitro_spike.inspector.update_and_draw_inspector(mut ist, mut cfg, mut reg, meta, inp)
     vitro_spike.inspector.draw_fps_hud(fps, p50, p95, true, backend_id, false)
-    vitro_spike.inspector.draw_status_toast(h.to_f32(), "Instanced BBox Renderer | 4 Droplets Merged", false)
+    vitro_spike.inspector.draw_status_toast(h.to_f32(), "v0.3.0 Rest | 4 Droplets + GlassToggle + GlassSlider", false)
     vitro_spike.host.VitroHost.render_frame(0, mut stats)
 
-    let shot1 = "${out_dir}/shot_droplet_merged.png"
+    let shot1 = "${out_dir}/shot_v030_rest.png"
     let (ok1, msg1) = save_and_verify_png(shot1)
     std.sys.Stdio.eprintln("[vitro] ${msg1}")
     if !ok1 {
@@ -291,32 +362,56 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     std.sys.write_text(layout_path, layout_json)?
     std.sys.Stdio.eprintln("[vitro] Wrote layout dump: ${layout_path}")
 
-    // --- Golden Shot 2: Mid-Drag Water-Droplet Stretching Neck + Split Pill ---
-    // Pull drop_magic down-right by (26px, 46px) so a live smooth-min liquid neck stretches from Tune,
-    // and split drop_pulse further away as a detached standalone droplet!
-    btns[2].cx = btns[2].cx + 18.0
-    btns[2].cy = btns[2].cy + 46.0
+    // --- Golden Shot 2: LiquidLens Active Proof + Droplet Liquid Neck Stretch & Split ---
+    // Droplet neck: pull drop_magic 28px down-right with k=92.0 (gap ~28px < k/2=46px -> visible liquid bridge!)
+    // and pull drop_pulse far away as detached standalone droplet.
+    btns[2].cx = btns[2].cx + 22.0
+    btns[2].cy = btns[2].cy + 26.0
     btns[2].press_spring.value = 0.85
-    btns[2].smooth_min_k = 34.0
-    btns[3].cx = btns[3].cx + 95.0
-    btns[3].cy = btns[3].cy + 88.0
+    btns[2].smooth_min_k = 92.0
+    btns[1].smooth_min_k = 92.0
+    btns[3].cx = btns[3].cx + 115.0
+    btns[3].cy = btns[3].cy + 62.0
     btns[3].in_group = false
     btns[3].smooth_min_k = 0.0
-    btns[5].press_spring.value = 0.90
-    btns[10].loading_phase = 2.85
+
+    // LiquidLens proof on GlassToggle (tg_lens mid-drag) & GlassSlider (sl_volume dragging + value bubble)
+    tgs[1].thumb_spring.value = 0.54
+    tgs[1].lens_spring.value = 1.0
+    tgs[1].stretch_spring.value = 0.18
+    tgs[1].focused = true
+    tgs[1].focus_spring.value = 1.0
+
+    vitro_spike.toggle.set_toggle_value(mut tgs[0], true)
+    vitro_spike.slider.set_slider_value(mut sls[0], 74.0)
+    sls[0].thumb_spring.value = 0.74
+    sls[0].lens_spring.value = 1.0
+    sls[0].stretch_spring.value = 0.20
+    sls[0].bubble_spring.value = 1.0
+    sls[0].dragging = true
+
+    sls[1].focused = true
+    sls[1].focus_spring.value = 1.0
 
     vitro_spike.host.VitroHost.clear_ui()
     reg.nodes.clear()
+    draw_settings_backdrop(w.to_f32(), h.to_f32())
     for i in 0..btns.len() {
         vitro_spike.button.draw_button(btns[i], cfg, mut reg, w.to_f32())
     }
-    push_draggable_pill(cfg, mut reg, w.to_f32(), 540.0, 790.0, 0.78, 1.0)
+    for i in 0..tgs.len() {
+        vitro_spike.toggle.draw_toggle(tgs[i], cfg, mut reg, 34.0)
+    }
+    for i in 0..sls.len() {
+        vitro_spike.slider.draw_slider(sls[i], cfg, mut reg)
+    }
+    push_draggable_pill(cfg, mut reg, w.to_f32(), 960.0, 760.0, 0.75, 1.0)
     let _ = vitro_spike.inspector.update_and_draw_inspector(mut ist, mut cfg, mut reg, meta, inp)
     vitro_spike.inspector.draw_fps_hud(fps, p50, p95, true, backend_id, false)
-    vitro_spike.inspector.draw_status_toast(h.to_f32(), "Live Droplet Neck Stretching + Split Standalone", false)
+    vitro_spike.inspector.draw_status_toast(h.to_f32(), "v0.3.0 LiquidLens Active + Droplet Bridge & Split", false)
     vitro_spike.host.VitroHost.render_frame(0, mut stats)
 
-    let shot2 = "${out_dir}/shot_droplet_stretch_split.png"
+    let shot2 = "${out_dir}/shot_v030_liquid_lens.png"
     let (ok2, msg2) = save_and_verify_png(shot2)
     std.sys.Stdio.eprintln("[vitro] ${msg2}")
     if !ok2 {
@@ -327,18 +422,12 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let p50_s = vitro_spike.inspector.fmt_f32_2(p50)
     let p95_s = vitro_spike.inspector.fmt_f32_2(p95)
     let fps_s = vitro_spike.inspector.fmt_f32_2(fps)
-    let summary = "instanced_1080p_cached_frames=${frame_times.len()},p50_ms=${p50_s},p95_ms=${p95_s},fps=${fps_s},backend_id=${backend_id},pills_rendered=12\n"
+    let summary = "v030_instanced_1080p_cached_frames=${frame_times.len()},p50_ms=${p50_s},p95_ms=${p95_s},fps=${fps_s},backend_id=${backend_id},pills_rendered=18\n"
     std.sys.write_text("${out_dir}/frame_times.csv", summary)?
     std.sys.Stdio.eprintln("[vitro] Telemetry: ${summary}")
 
     vitro_spike.host.VitroHost.shutdown()
     0
-}
-
-fn is_spring_moving(s: vitro_spike.spring.Spring1D) -> bool {
-    let diff = if s.value > s.target { s.value - s.target } else { s.target - s.value }
-    let spd = if s.velocity > 0.0 { s.velocity } else { -s.velocity }
-    diff > 0.004 || spd > 0.05
 }
 
 fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
@@ -356,9 +445,11 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
     let reg = vitro_spike.meta.registry_new()
 
     let btns = build_demo_buttons(init_w.to_f32(), init_h.to_f32())
-    let focus_idx: u64 = 5
+    let tgs = build_demo_toggles(init_w.to_f32(), init_h.to_f32())
+    let sls = build_demo_sliders(init_w.to_f32(), init_h.to_f32())
+    let focus_slot: u64 = 5
 
-    let pill_spring = vitro_spike.spring.spring2d_from_response(480.0, 560.0, 0.28, 0.78)
+    let pill_spring = vitro_spike.spring.spring2d_from_response(780.0, 520.0, 0.28, 0.78)
     let press_spring = vitro_spike.spring.preset_press_squish(0.0)
     let hover_spring = vitro_spike.spring.preset_hover_lift(0.0)
 
@@ -377,7 +468,7 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
     let stats = vitro_spike.host.empty_stats()
     let last_backend: i32 = 0
     let shot_idx: i64 = 0
-    let toast_msg: str = "Drag top 4 buttons to stretch, split & merge droplets!"
+    let toast_msg: str = "v0.3.0: Drag toggles/sliders for LiquidLens, [Tab] focus, Arrows scrub!"
     let toast_err = false
     let hud_fps: f32 = 60.0
     let hud_p50: f32 = 16.67
@@ -391,8 +482,9 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
             scene_dirty = 1
             let old_loading = btns[10].cfg.loading
             btns = build_demo_buttons(inp.window_width.to_f32(), inp.window_height.to_f32())
+            tgs = build_demo_toggles(inp.window_width.to_f32(), inp.window_height.to_f32())
+            sls = build_demo_sliders(inp.window_width.to_f32(), inp.window_height.to_f32())
             btns[10].cfg.loading = old_loading
-            if focus_idx < btns.len() { btns[focus_idx].focused = true }
         }
         if inp.key_toggle_variant != 0 {
             cfg.variant = if cfg.variant == 0 { 1 } else { 0 }
@@ -400,25 +492,48 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
         if inp.key_reset != 0 {
             cfg = vitro_spike.meta.default_glass_config()
             btns = build_demo_buttons(inp.window_width.to_f32(), inp.window_height.to_f32())
-            toast_msg = "Reset glass parameters & re-docked all 4 droplets"
+            tgs = build_demo_toggles(inp.window_width.to_f32(), inp.window_height.to_f32())
+            sls = build_demo_sliders(inp.window_width.to_f32(), inp.window_height.to_f32())
+            toast_msg = "Reset glass, droplets, toggles & sliders"
             toast_err = false
         }
         if inp.key_toggle_loading != 0 {
             btns[10].cfg.loading = !btns[10].cfg.loading
-            toast_msg = if btns[10].cfg.loading { "Syncing button: Loading ON" } else { "Syncing button: Loading OFF" }
+            toast_msg = if btns[10].cfg.loading { "Syncing spinner ON (active GPU)" } else { "Syncing spinner OFF (idle-ready)" }
             toast_err = false
         }
         if inp.key_tab != 0 {
-            for i in 0..btns.len() { btns[i].focused = false }
+            clear_all_focus(mut btns, mut tgs, mut sls)
+            let total_slots = btns.len() + tgs.len() + sls.len()
             let tries: u64 = 0
-            while tries < btns.len() {
-                focus_idx = (focus_idx + 1) % btns.len()
-                if !btns[focus_idx].cfg.disabled {
-                    btns[focus_idx].focused = true
-                    reg.selected_id = btns[focus_idx].id.clone()
-                    toast_msg = "Focused: ${btns[focus_idx].id} ([Space]/[Enter] to press)"
-                    toast_err = false
-                    break
+            while tries < total_slots {
+                focus_slot = (focus_slot + 1) % total_slots
+                if focus_slot < btns.len() {
+                    if !btns[focus_slot].cfg.disabled {
+                        btns[focus_slot].focused = true
+                        reg.selected_id = btns[focus_slot].id.clone()
+                        toast_msg = "Focused: ${btns[focus_slot].id} ([Space]/[Enter] to press)"
+                        toast_err = false
+                        break
+                    }
+                } else if focus_slot < btns.len() + tgs.len() {
+                    let ti = focus_slot - btns.len()
+                    if !tgs[ti].cfg.disabled {
+                        tgs[ti].focused = true
+                        reg.selected_id = tgs[ti].id.clone()
+                        toast_msg = "Focused: ${tgs[ti].id} ([Space] to toggle)"
+                        toast_err = false
+                        break
+                    }
+                } else {
+                    let si = focus_slot - btns.len() - tgs.len()
+                    if !sls[si].cfg.disabled {
+                        sls[si].focused = true
+                        reg.selected_id = sls[si].id.clone()
+                        toast_msg = "Focused: ${sls[si].id} ([Left]/[Right] arrows to adjust)"
+                        toast_err = false
+                        break
+                    }
                 }
                 tries += 1
             }
@@ -441,20 +556,67 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
 
         let consumed = vitro_spike.inspector.update_and_draw_inspector(mut ist, mut cfg, mut reg, meta, inp)
 
-        // Ensure only one button is dragged at a time
-        let any_btn_dragging = false
-        for i in 0..btns.len() {
-            if btns[i].dragging { any_btn_dragging = true }
+        // Check active drags so no two widgets steal pointer simultaneously
+        let any_widget_drag = dragging
+        for i in 0..btns.len() { if btns[i].dragging { any_widget_drag = true } }
+        for i in 0..tgs.len() { if tgs[i].pressed || tgs[i].dragging { any_widget_drag = true } }
+        for i in 0..sls.len() { if sls[i].dragging { any_widget_drag = true } }
+
+        // Update Settings GlassToggles
+        let ctrl_consumed = false
+        for i in 0..tgs.len() {
+            let block_tg = consumed || ctrl_consumed || (any_widget_drag && !tgs[i].pressed && !tgs[i].dragging)
+            let (changed, used) = vitro_spike.toggle.update_toggle(mut tgs[i], inp, block_tg, vel_x)
+            if used {
+                ctrl_consumed = true
+                if inp.mouse_just_pressed != 0 {
+                    clear_all_focus(mut btns, mut tgs, mut sls)
+                    tgs[i].focused = true
+                    focus_slot = btns.len() + i
+                    reg.selected_id = tgs[i].id.clone()
+                }
+            }
+            if changed {
+                let st_s = if tgs[i].value { "ON" } else { "OFF" }
+                toast_msg = "Toggle ${tgs[i].label}: ${st_s}"
+                toast_err = false
+            }
         }
 
+        // Update Settings GlassSliders
+        for i in 0..sls.len() {
+            let block_sl = consumed || ctrl_consumed || (any_widget_drag && !sls[i].dragging)
+            let (changed, used) = vitro_spike.slider.update_slider(mut sls[i], inp, block_sl, vel_x)
+            if used {
+                ctrl_consumed = true
+                if inp.mouse_just_pressed != 0 {
+                    clear_all_focus(mut btns, mut tgs, mut sls)
+                    sls[i].focused = true
+                    focus_slot = btns.len() + tgs.len() + i
+                    reg.selected_id = sls[i].id.clone()
+                }
+            }
+            if changed {
+                let vi = (sls[i].cfg.value + 0.5).to_i64()
+                toast_msg = "${sls[i].label}: ${vi}${sls[i].unit}"
+                toast_err = false
+            }
+        }
+
+        // Update GlassButtons (prevent overlapping double-clicks via btn_consumed!)
         let btn_consumed = false
         let released_drop_idx: i64 = -1
         for i in 0..btns.len() {
-            let block_this = consumed || (any_btn_dragging && !btns[i].dragging)
+            let block_this = consumed || ctrl_consumed || (btn_consumed && inp.mouse_just_pressed != 0) || (any_widget_drag && !btns[i].dragging && !btns[i].pointer_down)
             let (fired, rel_drag) = vitro_spike.button.update_button(mut btns[i], inp, block_this, vel_x, vel_y)
-            if btns[i].pressed || btns[i].dragging {
+            if btns[i].pointer_down || btns[i].pressed || btns[i].dragging {
                 btn_consumed = true
-                reg.selected_id = btns[i].id.clone()
+                if inp.mouse_just_pressed != 0 {
+                    clear_all_focus(mut btns, mut tgs, mut sls)
+                    btns[i].focused = true
+                    focus_slot = i
+                    reg.selected_id = btns[i].id.clone()
+                }
             }
             if rel_drag && i < 4 {
                 released_drop_idx = i.to_i64()
@@ -466,7 +628,7 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
                     ist.save_png_requested = true
                 } else if btns[i].id == "btn_loading" {
                     btns[i].cfg.loading = !btns[i].cfg.loading
-                    toast_msg = if btns[i].cfg.loading { "Syncing spinner ON (continuous GPU)" } else { "Syncing spinner OFF (idle-ready)" }
+                    toast_msg = if btns[i].cfg.loading { "Syncing spinner ON (active GPU)" } else { "Syncing spinner OFF (idle-ready)" }
                     toast_err = false
                 } else {
                     toast_msg = "Clicked ${btns[i].id} (count=${btns[i].click_count})"
@@ -475,14 +637,22 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
             }
         }
 
-        // Update live water-droplet merge/split physics across top 4 joinable buttons
         let drop_msg = update_droplet_group_physics(mut btns, released_drop_idx, inp.window_width.to_f32())
         if drop_msg.len() > 0 {
             toast_msg = drop_msg
             toast_err = false
         }
 
-        // Draw all buttons (non-dragging first, active dragging button on top)
+        // Draw Settings backdrop + Toggles + Sliders
+        draw_settings_backdrop(inp.window_width.to_f32(), inp.window_height.to_f32())
+        for i in 0..tgs.len() {
+            vitro_spike.toggle.draw_toggle(tgs[i], cfg, mut reg, 34.0)
+        }
+        for i in 0..sls.len() {
+            vitro_spike.slider.draw_slider(sls[i], cfg, mut reg)
+        }
+
+        // Draw Buttons (non-dragging first, active dragging button on top)
         for i in 0..btns.len() {
             if !btns[i].dragging {
                 vitro_spike.button.draw_button(btns[i], cfg, mut reg, inp.window_width.to_f32())
@@ -495,14 +665,14 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
         }
 
         // Draggable GlassSurface pill
-        let p_hw: f32 = 138.0
-        let p_hh: f32 = 60.0
-        let over_pill = !consumed && !btn_consumed &&
+        let p_hw: f32 = 122.0
+        let p_hh: f32 = 52.0
+        let over_pill = !consumed && !ctrl_consumed && !btn_consumed &&
             inp.mouse_x >= pill_spring.x.value - p_hw && inp.mouse_x <= pill_spring.x.value + p_hw &&
             inp.mouse_y >= pill_spring.y.value - p_hh && inp.mouse_y <= pill_spring.y.value + p_hh
         vitro_spike.spring.retarget(mut hover_spring, if over_pill || dragging { 1.0 } else { 0.0 })
 
-        if !consumed && !btn_consumed && inp.mouse_just_pressed != 0 {
+        if !consumed && !ctrl_consumed && !btn_consumed && inp.mouse_just_pressed != 0 {
             if over_pill {
                 dragging = true
                 drag_off_x = inp.mouse_x - pill_spring.x.value
@@ -524,7 +694,7 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
             vitro_spike.spring.retarget(mut pill_spring.y, inp.mouse_y - drag_off_y)
         }
 
-        if dragging && inp.mouse_just_released != 0 {
+        if dragging && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
             dragging = false
             let throw_x = pill_spring.x.value + vel_x * 0.075
             let throw_y = pill_spring.y.value + vel_y * 0.075
@@ -544,20 +714,29 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
 
         push_draggable_pill(cfg, mut reg, inp.window_width.to_f32(), pill_spring.x.value, pill_spring.y.value, press_spring.value, hover_spring.value)
 
-        let scene_active = scene_dirty != 0 || dragging ||
+        // Accurate scene_active (Review fix #4: includes mouse_down, inspector active_slider, toggles & sliders!)
+        let scene_active = scene_dirty != 0 || dragging || inp.mouse_down != 0 || ist.active_slider >= 0 ||
             inp.mouse_just_pressed != 0 || inp.mouse_just_released != 0 ||
             inp.key_toggle_variant != 0 || inp.key_reset != 0 || inp.key_tab != 0 ||
-            inp.key_activate != 0 || inp.key_toggle_loading != 0 || inp.resized != 0 ||
-            is_spring_moving(pill_spring.x) || is_spring_moving(pill_spring.y) ||
-            is_spring_moving(press_spring) || is_spring_moving(hover_spring)
+            inp.key_activate != 0 || inp.key_toggle_loading != 0 ||
+            inp.key_left != 0 || inp.key_right != 0 || inp.resized != 0 ||
+            vitro_spike.spring.is_moving(pill_spring.x) || vitro_spike.spring.is_moving(pill_spring.y) ||
+            vitro_spike.spring.is_moving(press_spring) || vitro_spike.spring.is_moving(hover_spring)
         for i in 0..btns.len() {
             if btns[i].dragging || btns[i].pressed || btns[i].cfg.loading ||
-               is_spring_moving(btns[i].pos_spring.x) || is_spring_moving(btns[i].pos_spring.y) ||
-               is_spring_moving(btns[i].hover_spring) || is_spring_moving(btns[i].press_spring) ||
-               is_spring_moving(btns[i].focus_spring) || is_spring_moving(btns[i].merge_spring) {
+               vitro_spike.spring.is_moving(btns[i].pos_spring.x) || vitro_spike.spring.is_moving(btns[i].pos_spring.y) ||
+               vitro_spike.spring.is_moving(btns[i].hover_spring) || vitro_spike.spring.is_moving(btns[i].press_spring) ||
+               vitro_spike.spring.is_moving(btns[i].focus_spring) || vitro_spike.spring.is_moving(btns[i].merge_spring) {
                 scene_active = true
             }
         }
+        for i in 0..tgs.len() {
+            if vitro_spike.toggle.is_toggle_animating(tgs[i]) { scene_active = true }
+        }
+        for i in 0..sls.len() {
+            if vitro_spike.slider.is_slider_animating(sls[i]) { scene_active = true }
+        }
+
         if scene_active {
             active_frames += 1
             if active_frames % 6 == 0 || frame_times.len() < 4 {
@@ -632,8 +811,14 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 }
             }
             let bmeta = vitro_spike.meta.glass_button_meta()
+            let tmeta = vitro_spike.meta.glass_toggle_meta()
+            let smeta = vitro_spike.meta.glass_slider_meta()
             let check_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "btn_prominent", prop: "corner_radius", num_value: 21.0, str_value: "" }
+            let check_tg = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tg_wifi", prop: "value", num_value: 1.0, str_value: "" }
+            let check_sl = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sl_volume", prop: "value", num_value: 68.0, str_value: "" }
             let _ = vitro_spike.ops.validate_prop_op(bmeta, check_op)
+            let _ = vitro_spike.ops.validate_prop_op(tmeta, check_tg)
+            let _ = vitro_spike.ops.validate_prop_op(smeta, check_sl)
             vitro_spike.host.VitroHost.set_backend(backend_mode)
             if headless {
                 std.sys.Fs.make_dir_all(out_dir)?
