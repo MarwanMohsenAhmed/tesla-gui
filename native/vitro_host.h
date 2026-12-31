@@ -7,8 +7,8 @@
 extern "C" {
 #endif
 
-#define VITRO_MAX_PILLS 48
-#define VITRO_MAX_UI_RECTS 512
+#define VITRO_MAX_PILLS 64
+#define VITRO_MAX_UI_RECTS 768
 #define VITRO_MAX_GLYPHS 4096
 
 typedef struct VitroInput {
@@ -42,6 +42,8 @@ typedef struct VitroInput {
     int32_t key_cut;
     int32_t key_undo;
     int32_t key_redo;
+    int32_t key_duplicate;
+    int32_t key_save;
     int32_t char_count;
     int32_t char_0;
     int32_t char_1;
@@ -103,12 +105,13 @@ typedef struct VitroUiRect {
 typedef struct VitroFrameStats {
     float cpu_ms;
     float gpu_submit_ms;
-    int32_t scene_rebuilt;
-    int32_t backend_id;  /* 1=D3D12, 2=Vulkan, 3=Metal, 0=Other */
+    int32_t scene_rebuilt;  /* -1=idle skipped (0 GPU), 0=full cached, 1=scene+blur rebuilt, 2=partial damage-region redraw */
+    int32_t backend_id;     /* 1=D3D12, 2=Vulkan, 3=Metal, 0=Other */
 } VitroFrameStats;
 
 /* mode: 0 = auto (Vulkan-first on Windows/Linux), 1 = d3d12, 2 = vulkan */
 void vitro_host_set_backend(int32_t mode);
+void vitro_host_set_wallpaper(int32_t wallpaper_id);
 int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless);
 void vitro_host_shutdown(void);
 void vitro_host_poll_input(VitroInput* out_input);
@@ -125,6 +128,7 @@ void vitro_host_push_text(float x, float y, float scale, const char* text, float
 float vitro_host_measure_text(float scale, const char* text);
 void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats);
 void vitro_host_profile_passes(float* out_blit_ms, float* out_glass_ms, float* out_ui_ms, float* out_glyph_ms);
+void vitro_host_profile_damage_passes(float dx, float dy, float dw, float dh, float* out_blit_ms, float* out_glass_ms, float* out_ui_ms, float* out_glyph_ms);
 int32_t vitro_host_save_png(const char* path);
 int32_t vitro_host_verify_png(const char* path, int32_t* out_w, int32_t* out_h);
 

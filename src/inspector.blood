@@ -1,26 +1,47 @@
 namespace vitro_spike.inspector
 
-// Dogfood Live Tuning Inspector (Glass | Motion | Group tabs), Presets, Freedom Mode Switcher,
-// Save Verified PNG button, Status Toast & FPS/p50/p95 HUD (v0.6.0 — Inter Font Metrics)
+// Dogfooded macOS Tahoe Developer Studio Shell (v0.8.0)
+// Rebuilt completely from Tesla components & shared GlassMaterial presets:
+// - Top Chrome Toolbar (brand, Design/Preview segmented, Wallpaper switcher, actions)
+// - Left NavigationSidebar (Palette of all 12 components + live Layers scene tree)
+// - Right Glass Inspector (Node ComponentMeta editor | Glass tuning | Motion presets)
+// - Bottom Tahoe Status Bar (telemetry, node count, inline feedback)
+// Zero charcoal debug panels, zero ASCII icons, zero raw debug text walls.
 
 @derive(Copy)
 pub struct InspectorState {
-    pub active_tab: i32,         // 0=Glass, 1=Motion, 2=Group
+    pub active_tab: i32,         // 0=Node, 1=Glass, 2=Motion
+    pub sidebar_tab: i32,        // 0=Palette, 1=Layers
     pub active_slider: i64,
     pub font_family: i32,        // 0=Inter, 1=Noto Sans
     pub font_changed: bool,
+    pub wallpaper_id: i32,       // 0=Dusk, 1=4Q, 2=Light, 3=Dark
+    pub wallpaper_changed: bool,
+    pub save_layout_requested: bool,
     pub save_png_requested: bool,
     pub reset_requested: bool,
+    pub duplicate_requested: bool,
+    pub delete_requested: bool,
+    pub spawn_kind_idx: i32,     // -1=none, 0..11=component kind index
+    pub spawn_counter: i32,
 }
 
 pub fn inspector_new() -> InspectorState {
     InspectorState {
         active_tab: 0,
+        sidebar_tab: 0,
         active_slider: -1,
         font_family: 0,
         font_changed: false,
+        wallpaper_id: 0,
+        wallpaper_changed: false,
+        save_layout_requested: false,
         save_png_requested: false,
         reset_requested: false,
+        duplicate_requested: false,
+        delete_requested: false,
+        spawn_kind_idx: -1,
+        spawn_counter: 0,
     }
 }
 
@@ -42,6 +63,11 @@ pub fn fmt_f32_2(val: f32) -> str {
     }
 }
 
+fn fmt_f32_0(val: f32) -> str {
+    let v = (val + 0.5).to_i64()
+    "${v}"
+}
+
 fn push_box(x: f32, y: f32, w: f32, h: f32, radius: f32, r: f32, g: f32, b: f32, a: f32, bpx: f32, br: f32, bg: f32, bb: f32, ba: f32) needs { vitro_spike.host.VitroHost } {
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
         x: x, y: y, w: w, h: h, radius: radius,
@@ -55,362 +81,829 @@ fn hit_rect(inp: vitro_spike.host.VitroInput, x: f32, y: f32, w: f32, h: f32) ->
     inp.mouse_x >= x && inp.mouse_x <= x + w && inp.mouse_y >= y && inp.mouse_y <= y + h
 }
 
-fn preset_label(preset_id: i32) -> str {
-    match preset_id {
-        0 => "Calm",
-        1 => "Balanced",
-        2 => "Expressive",
-        _ => "Custom",
+// Compute canonical shell layout rectangles (zero overlap at 1280x720 and 1920x1080)
+pub fn studio_canvas_bounds(win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
+    let left_w: f32 = 228.0
+    let right_w: f32 = 290.0
+    let x = 16.0 + left_w + 12.0
+    let y: f32 = 70.0
+    let w = win_w - x - right_w - 28.0
+    let h = win_h - y - 54.0
+    (x, y, if w > 240.0 { w } else { 240.0 }, if h > 240.0 { h } else { 240.0 })
+}
+
+// Crisp SF-style geometric vector icons (pure rounded rects, zero ASCII glyphs!)
+fn draw_component_icon(kind_idx: i32, x: f32, y: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    if kind_idx == 0 {
+        // GlassSurface: luminous rounded card outline
+        push_box(x + 1.0, y + 2.0, 12.0, 10.0, 3.5, r, g, b, a * 0.20, 1.3, r, g, b, a)
+    } else if kind_idx == 1 {
+        // GlassButton: capsule pill
+        push_box(x + 0.5, y + 3.5, 13.0, 7.0, 3.5, r, g, b, a * 0.85, 0.0, 0.0, 0.0, 0.0, 0.0)
+    } else if kind_idx == 2 {
+        // GlassToggle: track + knob
+        push_box(x + 0.5, y + 3.5, 13.0, 7.0, 3.5, r, g, b, a * 0.28, 1.1, r, g, b, a)
+        push_box(x + 7.5, y + 4.8, 4.4, 4.4, 2.2, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+    } else if kind_idx == 3 {
+        // GlassSlider: rail + thumb
+        push_box(x + 1.0, y + 6.0, 12.0, 2.0, 1.0, r, g, b, a * 0.45, 0.0, 0.0, 0.0, 0.0, 0.0)
+        push_box(x + 1.0, y + 6.0, 7.0, 2.0, 1.0, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+        push_box(x + 6.5, y + 4.0, 5.5, 6.0, 3.0, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+    } else if kind_idx == 4 {
+        // SegmentedControl: 3-cell capsule
+        push_box(x + 0.5, y + 3.5, 13.0, 7.0, 3.5, r, g, b, a * 0.20, 1.0, r, g, b, a * 0.85)
+        push_box(x + 2.0, y + 4.8, 4.2, 4.4, 2.0, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+    } else if kind_idx == 5 {
+        // GlassTabBar: bottom dock with 3 dots
+        push_box(x + 0.5, y + 4.0, 13.0, 6.5, 3.2, r, g, b, a * 0.22, 1.0, r, g, b, a * 0.85)
+        push_box(x + 2.5, y + 6.2, 2.2, 2.2, 1.1, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+        push_box(x + 5.9, y + 6.2, 2.2, 2.2, 1.1, r, g, b, a * 0.6, 0.0, 0.0, 0.0, 0.0, 0.0)
+        push_box(x + 9.3, y + 6.2, 2.2, 2.2, 1.1, r, g, b, a * 0.6, 0.0, 0.0, 0.0, 0.0, 0.0)
+    } else if kind_idx == 6 {
+        // TextField: input box + caret
+        push_box(x + 0.5, y + 3.0, 13.0, 8.0, 2.5, r, g, b, a * 0.16, 1.1, r, g, b, a * 0.9)
+        push_box(x + 3.5, y + 4.8, 1.3, 4.4, 0.6, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+    } else if kind_idx == 7 {
+        // SearchField: magnifying glass circle + stem
+        push_box(x + 2.0, y + 2.0, 7.5, 7.5, 3.75, r, g, b, 0.0, 1.4, r, g, b, a)
+        push_box(x + 8.5, y + 8.5, 3.8, 2.0, 1.0, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+    } else if kind_idx == 8 {
+        // GlassStepper: split -/+ capsule
+        push_box(x + 0.5, y + 3.5, 13.0, 7.0, 3.5, r, g, b, a * 0.18, 1.0, r, g, b, a * 0.85)
+        push_box(x + 6.6, y + 4.2, 0.8, 5.6, 0.4, r, g, b, a * 0.6, 0.0, 0.0, 0.0, 0.0, 0.0)
+        push_box(x + 2.4, y + 6.5, 3.0, 1.1, 0.5, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+        push_box(x + 8.6, y + 6.5, 3.0, 1.1, 0.5, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+        push_box(x + 9.6, y + 5.5, 1.1, 3.1, 0.5, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+    } else if kind_idx == 9 {
+        // Menu: stacked list rows
+        push_box(x + 2.0, y + 3.0, 10.0, 1.6, 0.8, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+        push_box(x + 2.0, y + 6.2, 10.0, 1.6, 0.8, r, g, b, a * 0.8, 0.0, 0.0, 0.0, 0.0, 0.0)
+        push_box(x + 2.0, y + 9.4, 7.0, 1.6, 0.8, r, g, b, a * 0.6, 0.0, 0.0, 0.0, 0.0, 0.0)
+    } else if kind_idx == 10 {
+        // Toolbar: top strip with 3 chips
+        push_box(x + 0.5, y + 3.5, 13.0, 7.0, 3.0, r, g, b, a * 0.20, 1.0, r, g, b, a * 0.85)
+        push_box(x + 2.5, y + 5.5, 2.5, 3.0, 1.0, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+        push_box(x + 6.0, y + 5.5, 2.5, 3.0, 1.0, r, g, b, a, 0.0, 0.0, 0.0, 0.0, 0.0)
+        push_box(x + 9.5, y + 5.5, 2.0, 3.0, 1.0, r, g, b, a * 0.7, 0.0, 0.0, 0.0, 0.0, 0.0)
+    } else {
+        // NavigationSidebar: split panel icon
+        push_box(x + 1.0, y + 2.0, 12.0, 10.0, 2.5, r, g, b, a * 0.16, 1.1, r, g, b, a * 0.9)
+        push_box(x + 1.6, y + 2.6, 4.0, 8.8, 1.5, r, g, b, a * 0.75, 0.0, 0.0, 0.0, 0.0, 0.0)
     }
 }
 
-// Compact Freedom Mode quick-switcher bar above the 4-button joinable group
-pub fn update_and_draw_mode_bar(
-    mut gcfg: vitro_spike.meta.GroupFreedomConfig,
+fn kind_to_icon_idx(kind: str) -> i32 {
+    if kind == "GlassSurface" { 0 }
+    else if kind == "GlassButton" { 1 }
+    else if kind == "GlassToggle" { 2 }
+    else if kind == "GlassSlider" { 3 }
+    else if kind == "SegmentedControl" { 4 }
+    else if kind == "GlassTabBar" { 5 }
+    else if kind == "TextField" { 6 }
+    else if kind == "SearchField" { 7 }
+    else if kind == "GlassStepper" { 8 }
+    else if kind == "Menu" { 9 }
+    else if kind == "Toolbar" { 10 }
+    else { 11 }
+}
+
+// Helper: Tahoe mini segmented pill control inside chrome panels (zero extra glass pass!)
+fn draw_tahoe_segmented(
+    x: f32, y: f32, w: f32, h: f32,
+    labels: [str],
+    active_idx: i32,
+    inp: vitro_spike.host.VitroInput,
+    font_family: i32,
+    accent_r: f32, accent_g: f32, accent_b: f32,
+) -> (i32, bool) needs { vitro_spike.host.VitroHost } {
+    let n = labels.len()
+    if n == 0 { return (active_idx, false) }
+    // Frosted inset track
+    push_box(x, y, w, h, h * 0.5, 1.0, 1.0, 1.0, 0.10, 0.8, 1.0, 1.0, 1.0, 0.16)
+    let pad: f32 = 2.0
+    let cell_w = (w - pad * 2.0) / n.to_f32()
+    let cap = vitro_spike.font_metrics.text_cap_height_for(font_family, 1.12)
+    let out_idx = active_idx
+    let clicked = false
+    for i in 0..n {
+        let cx = x + pad + i.to_f32() * cell_w
+        let sel = active_idx == i.to_i32()
+        let hov = hit_rect(inp, cx, y, cell_w, h)
+        if sel {
+            push_box(cx, y + pad, cell_w, h - pad * 2.0, (h - pad * 2.0) * 0.5, accent_r, accent_g, accent_b, 0.90, 0.8, 1.0, 1.0, 1.0, 0.36)
+        } else if hov {
+            push_box(cx, y + pad, cell_w, h - pad * 2.0, (h - pad * 2.0) * 0.5, 1.0, 1.0, 1.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0)
+        }
+        let lbl = labels[i]
+        let lw = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.12, lbl)
+        vitro_spike.host.draw_text(cx + (cell_w - lw) * 0.5, y + (h - cap) * 0.5, 1.12, lbl, 0.99, 0.995, 1.0, if sel { 1.0 } else { 0.78 })
+        if inp.mouse_just_pressed != 0 && hov {
+            out_idx = i.to_i32()
+            clicked = true
+        }
+    }
+    (out_idx, clicked)
+}
+
+// Helper: Tahoe chrome action button
+fn draw_tahoe_chip_btn(
+    x: f32, y: f32, w: f32, h: f32,
+    label: str,
+    prominent: bool,
+    destructive: bool,
+    disabled: bool,
+    inp: vitro_spike.host.VitroInput,
+    font_family: i32,
+) -> bool needs { vitro_spike.host.VitroHost } {
+    let hov = !disabled && hit_rect(inp, x, y, w, h)
+    let r: f32 = if destructive { 0.92 } else if prominent { 0.16 } else { 1.0 }
+    let g: f32 = if destructive { 0.24 } else if prominent { 0.54 } else { 1.0 }
+    let b: f32 = if destructive { 0.28 } else if prominent { 0.98 } else { 1.0 }
+    let a: f32 = if disabled { 0.08 } else if prominent || destructive { if hov { 0.96 } else { 0.86 } } else { if hov { 0.22 } else { 0.13 } }
+    let ba: f32 = if disabled { 0.10 } else if prominent || destructive { 0.34 } else { if hov { 0.32 } else { 0.22 } }
+    push_box(x, y, w, h, h * 0.5, r, g, b, a, 0.9, 1.0, 1.0, 1.0, ba)
+    let cap = vitro_spike.font_metrics.text_cap_height_for(font_family, 1.12)
+    let lw = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.12, label)
+    vitro_spike.host.draw_text(x + (w - lw) * 0.5, y + (h - cap) * 0.5, 1.12, label, 0.98, 0.99, 1.0, if disabled { 0.42 } else { 0.96 })
+    !disabled && inp.mouse_just_pressed != 0 && hov
+}
+
+// Helper: Tahoe glass slider row inside Inspector
+fn draw_tahoe_slider_row(
+    mut ist: InspectorState,
+    sid: i64,
+    x: f32, y: f32, w: f32,
+    label: str,
+    val: f32, min_v: f32, max_v: f32, unit: str,
+    is_int: bool,
+    inp: vitro_spike.host.VitroInput,
+    font_family: i32,
+    accent_r: f32, accent_g: f32, accent_b: f32,
+) -> (f32, bool) needs { vitro_spike.host.VitroHost } {
+    let sl_y = y + 17.0
+    let changed = false
+    let cur = val
+    if inp.mouse_just_pressed != 0 && hit_rect(inp, x - 4.0, sl_y - 6.0, w + 8.0, 22.0) {
+        ist.active_slider = sid
+        changed = true
+    }
+    if ist.active_slider == sid && inp.mouse_down != 0 {
+        let t = clamp_f32((inp.mouse_x - x) / w, 0.0, 1.0)
+        cur = min_v + t * (max_v - min_v)
+        if is_int { cur = (cur + 0.5).to_i32().to_f32() }
+        changed = true
+    }
+    let norm = clamp_f32((cur - min_v) / (if max_v > min_v { max_v - min_v } else { 1.0 }), 0.0, 1.0)
+    vitro_spike.host.draw_text(x, y, 1.14, label, 0.92, 0.95, 1.0, 0.90)
+    let v_str = if is_int { "${fmt_f32_0(cur)}${unit}" } else { "${fmt_f32_2(cur)}${unit}" }
+    let vw = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.12, v_str)
+    vitro_spike.host.draw_text(x + w - vw, y, 1.12, v_str, 0.62, 0.88, 1.0, 0.96)
+    // Frosted track
+    push_box(x, sl_y + 4.0, w, 5.0, 2.5, 1.0, 1.0, 1.0, 0.18, 0.0, 0.0, 0.0, 0.0, 0.0)
+    let fill_w = if norm * w < 6.0 { 6.0 } else { norm * w }
+    push_box(x, sl_y + 4.0, fill_w, 5.0, 2.5, accent_r, accent_g, accent_b, 0.94, 0.0, 0.0, 0.0, 0.0, 0.0)
+    // Luminous capsule thumb
+    let kx = x + norm * (w - 16.0)
+    push_box(kx, sl_y + 0.5, 16.0, 12.0, 6.0, 0.99, 0.995, 1.0, 0.98, 0.8, 0.25, 0.48, 0.78, 0.55)
+    (cur, changed)
+}
+
+// Helper: Tahoe toggle row inside Inspector
+fn draw_tahoe_toggle_row(
+    x: f32, y: f32, w: f32,
+    label: str,
+    on: bool,
+    inp: vitro_spike.host.VitroInput,
+    font_family: i32,
+) -> (bool, bool) needs { vitro_spike.host.VitroHost } {
+    let cap = vitro_spike.font_metrics.text_cap_height_for(font_family, 1.14)
+    vitro_spike.host.draw_text(x, y + (22.0 - cap) * 0.5, 1.14, label, 0.92, 0.95, 1.0, 0.92)
+    let tw: f32 = 38.0
+    let th: f32 = 20.0
+    let tx = x + w - tw
+    let ty = y + 1.0
+    let tr: f32 = if on { 0.20 } else { 1.0 }
+    let tg: f32 = if on { 0.78 } else { 1.0 }
+    let tb: f32 = if on { 0.46 } else { 1.0 }
+    let ta: f32 = if on { 0.92 } else { 0.18 }
+    push_box(tx, ty, tw, th, 10.0, tr, tg, tb, ta, 0.8, 1.0, 1.0, 1.0, 0.24)
+    let kx = if on { tx + tw - 18.0 } else { tx + 2.0 }
+    push_box(kx, ty + 2.0, 16.0, 16.0, 8.0, 1.0, 1.0, 1.0, 0.98, 0.0, 0.0, 0.0, 0.0, 0.0)
+    if inp.mouse_just_pressed != 0 && hit_rect(inp, tx - 4.0, ty - 2.0, tw + 8.0, th + 4.0) {
+        return (!on, true)
+    }
+    (on, false)
+}
+
+// ============================================================================
+// 1. TOP TOOLBAR CHROME (Dogfooded Tesla GlassMaterial Chrome Bar)
+// ============================================================================
+pub fn update_and_draw_studio_toolbar(
+    mut ist: InspectorState,
+    mut rt: vitro_spike.sandbox.SandboxRuntime,
+    cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
     inp: vitro_spike.host.VitroInput,
-    ui_consumed: bool,
-    win_w: f32,
-    font_family: i32,
 ) -> (bool, str) needs { vitro_spike.host.VitroHost } {
-    let work_cx = (win_w - 310.0) * 0.5
-    let bar_w: f32 = 382.0
-    let bar_h: f32 = 28.0
-    let bx = work_cx - bar_w * 0.5
-    let by: f32 = 20.0
+    let win_w = inp.window_width.to_f32()
+    let bx: f32 = 16.0
+    let by: f32 = 14.0
+    let bw = win_w - 32.0
+    let bh: f32 = 44.0
     let consumed = false
-    let msg: str = ""
+    let toast: str = ""
 
-    vitro_spike.meta.register_node(mut reg, "mode_bar", "ModeBar", bx - 4.0, by - 3.0, bar_w + 8.0, bar_h + 6.0)
-    push_box(bx - 4.0, by - 3.0, bar_w + 8.0, bar_h + 6.0, 14.0, 0.07, 0.09, 0.14, 0.84, 1.0, 1.0, 1.0, 1.0, 0.20)
+    ist.save_layout_requested = false
+    ist.save_png_requested = false
+    ist.reset_requested = false
+    ist.duplicate_requested = false
+    ist.delete_requested = false
+    ist.wallpaper_changed = false
 
-    let labels: Vec<str> = ["Dock", "Stack H", "Stack V", "Grid", "Free"]
-    let mode_ids: Vec<str> = ["mode_dock", "mode_stack_h", "mode_stack_v", "mode_grid", "mode_free"]
-    let cell_w = bar_w / 5.0
-    let cap_h = vitro_spike.font_metrics.text_cap_height_for(font_family, 1.2)
-    for m in 0..5 {
-        let cx = bx + m.to_f32() * cell_w
-        vitro_spike.meta.register_node(mut reg, mode_ids[m], "ModeButton", cx, by, cell_w, bar_h)
-        let active = gcfg.mode == m.to_i32()
-        if active {
-            push_box(cx + 2.0, by + 1.0, cell_w - 4.0, bar_h - 2.0, 11.0, 0.18, 0.54, 0.96, 0.94, 1.0, 1.0, 1.0, 1.0, 0.35)
+    vitro_spike.meta.register_node(mut reg, "studio_toolbar", "Toolbar", bx, by, bw, bh)
+
+    // Authentic macOS Tahoe Chrome Liquid Glass capsule (1 glass pill!)
+    let tokens = vitro_spike.material.resolve_material(vitro_spike.material.MATERIAL_CHROME, cfg, mcfg.lens_refraction_gain, 0.0, 0.0, 0.0)
+    let pill = vitro_spike.material.build_pill(tokens, bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5, 22.0, 0.0, 0.0, 0.0, 0.0, 0, 0)
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.material.push_material_veil(tokens, bx, by, bw, bh, 22.0, 1.0, 1.0)
+
+    // Brand mark (layered glass prism vector glyph) + Title
+    push_box(bx + 14.0, by + 11.0, 22.0, 22.0, 7.0, 0.16, 0.56, 1.0, 0.92, 1.0, 0.72, 0.90, 1.0, 0.65)
+    push_box(bx + 19.0, by + 16.0, 12.0, 12.0, 4.0, 1.0, 1.0, 1.0, 0.90, 0.0, 0.0, 0.0, 0.0, 0.0)
+    let cap_t = vitro_spike.font_metrics.text_cap_height_for(ist.font_family, 1.38)
+    vitro_spike.host.draw_text(bx + 44.0, by + (bh - cap_t) * 0.5, 1.38, "Tesla Studio", 0.99, 0.995, 1.0, 0.98)
+
+    let badge_lbl = if rt.dirty { "layout.json *" } else { "layout.json" }
+    let badge_x = bx + 156.0
+    let badge_w = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 1.02, badge_lbl) + 16.0
+    push_box(badge_x, by + 11.0, badge_w, 22.0, 11.0, 1.0, 1.0, 1.0, 0.11, 0.8, 1.0, 1.0, 1.0, 0.18)
+    let cap_s = vitro_spike.font_metrics.text_cap_height_for(ist.font_family, 1.02)
+    vitro_spike.host.draw_text(badge_x + 8.0, by + (bh - cap_s) * 0.5, 1.02, badge_lbl, 0.84, 0.92, 1.0, 0.88)
+
+    // Center: Mode switcher (Design | Preview) + Wallpaper selector (Dusk | 4Q | Light | Dark)
+    let mode_w: f32 = 152.0
+    let wp_w: f32 = 224.0
+    let center_total = mode_w + 14.0 + wp_w
+    let center_x = bx + (bw - center_total) * 0.5 - 32.0
+    let safe_cx = if center_x > badge_x + badge_w + 14.0 { center_x } else { badge_x + badge_w + 14.0 }
+
+    let mode_lbls: Vec<str> = ["Design", "Preview"]
+    let (new_mode, mode_chg) = draw_tahoe_segmented(safe_cx, by + 8.0, mode_w, 28.0, mode_lbls.view_of(), if rt.preview_mode { 1 } else { 0 }, inp, ist.font_family, 0.18, 0.56, 0.98)
+    if mode_chg {
+        rt.preview_mode = new_mode == 1
+        consumed = true
+        toast = if rt.preview_mode { "Preview Mode (Live Widgets)" } else { "Design Mode (Free Canvas)" }
+    }
+
+    let wp_lbls: Vec<str> = ["Dusk", "4Q", "Light", "Dark"]
+    let (new_wp, wp_chg) = draw_tahoe_segmented(safe_cx + mode_w + 14.0, by + 8.0, wp_w, 28.0, wp_lbls.view_of(), ist.wallpaper_id, inp, ist.font_family, 0.24, 0.62, 0.92)
+    if wp_chg && new_wp != ist.wallpaper_id {
+        ist.wallpaper_id = new_wp
+        ist.wallpaper_changed = true
+        rt.doc.wallpaper_id = new_wp
+        rt.dirty = true
+        vitro_spike.host.VitroHost.set_wallpaper(new_wp)
+        consumed = true
+        toast = "Backdrop: ${wp_lbls[new_wp.to_u64()]}"
+    }
+
+    // Right Action Buttons: Duplicate | Delete | Save | Shot | Reset
+    let has_sel = rt.doc.selected_id.len() > 0
+    let btn_h: f32 = 28.0
+    let btn_y = by + 8.0
+    let rx = bx + bw - 12.0
+
+    let reset_w: f32 = 62.0
+    rx -= reset_w
+    if draw_tahoe_chip_btn(rx, btn_y, reset_w, btn_h, "Reset", false, false, false, inp, ist.font_family) {
+        ist.reset_requested = true
+        consumed = true
+    }
+
+    let shot_w: f32 = 60.0
+    rx -= shot_w + 6.0
+    if draw_tahoe_chip_btn(rx, btn_y, shot_w, btn_h, "Shot", false, false, false, inp, ist.font_family) {
+        ist.save_png_requested = true
+        consumed = true
+    }
+
+    let save_w: f32 = 64.0
+    rx -= save_w + 6.0
+    if draw_tahoe_chip_btn(rx, btn_y, save_w, btn_h, "Save", true, false, false, inp, ist.font_family) {
+        ist.save_layout_requested = true
+        consumed = true
+    }
+
+    let del_w: f32 = 64.0
+    rx -= del_w + 6.0
+    if draw_tahoe_chip_btn(rx, btn_y, del_w, btn_h, "Delete", false, true, !has_sel, inp, ist.font_family) {
+        ist.delete_requested = true
+        consumed = true
+    }
+
+    let dup_w: f32 = 76.0
+    rx -= dup_w + 6.0
+    if draw_tahoe_chip_btn(rx, btn_y, dup_w, btn_h, "Duplicate", false, false, !has_sel, inp, ist.font_family) {
+        ist.duplicate_requested = true
+        consumed = true
+    }
+
+    if inp.mouse_just_pressed != 0 && hit_rect(inp, bx, by, bw, bh) {
+        consumed = true
+    }
+    (consumed, toast)
+}
+
+// ============================================================================
+// 2. LEFT DOCK: DOGFOODED NAVIGATION SIDEBAR (PALETTE + LAYERS)
+// ============================================================================
+pub fn update_and_draw_studio_sidebar(
+    mut ist: InspectorState,
+    mut rt: vitro_spike.sandbox.SandboxRuntime,
+    cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    inp: vitro_spike.host.VitroInput,
+) -> (bool, str) needs { vitro_spike.host.VitroHost } {
+    let win_h = inp.window_height.to_f32()
+    let sx: f32 = 16.0
+    let sy: f32 = 70.0
+    let sw: f32 = 228.0
+    let sh = win_h - sy - 54.0
+    let consumed = false
+    let toast: str = ""
+    ist.spawn_kind_idx = -1
+
+    vitro_spike.meta.register_node(mut reg, "studio_sidebar", "NavigationSidebar", sx, sy, sw, sh)
+
+    // Authentic Tahoe Regular Liquid Glass sidebar shell (1 glass pill!)
+    let tokens = vitro_spike.material.resolve_material(vitro_spike.material.MATERIAL_REGULAR, cfg, mcfg.lens_refraction_gain, 0.0, 0.0, 0.0)
+    let pill = vitro_spike.material.build_pill(tokens, sx + sw * 0.5, sy + sh * 0.5, sw * 0.5, sh * 0.5, 20.0, 0.0, 0.0, 0.0, 0.0, 0, 0)
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.material.push_material_veil(tokens, sx, sy, sw, sh, 20.0, 1.0, 1.0)
+
+    let inner_x = sx + 12.0
+    let inner_w = sw - 24.0
+    let tab_lbls: Vec<str> = ["Palette", "Layers (${rt.doc.nodes.len()})"]
+    let (new_tab, tab_chg) = draw_tahoe_segmented(inner_x, sy + 12.0, inner_w, 28.0, tab_lbls.view_of(), ist.sidebar_tab, inp, ist.font_family, 0.18, 0.56, 0.98)
+    if tab_chg {
+        ist.sidebar_tab = new_tab
+        consumed = true
+    }
+
+    push_box(inner_x, sy + 48.0, inner_w, 1.0, 0.0, 1.0, 1.0, 1.0, 0.14, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    let list_y = sy + 56.0
+    let max_y = sy + sh - 34.0
+    let cap = vitro_spike.font_metrics.text_cap_height_for(ist.font_family, 1.15)
+
+    if ist.sidebar_tab == 0 {
+        // Component Palette: all 12 Tesla components with vector icons
+        let kinds = vitro_spike.sandbox.all_component_kinds()
+        let row_h: f32 = if sh > 640.0 { 36.0 } else { 32.0 }
+        let cur_y = list_y
+        vitro_spike.host.draw_text(inner_x + 4.0, cur_y, 0.96, "COMPONENTS (CLICK TO ADD)", 0.72, 0.80, 0.92, 0.80)
+        cur_y += 18.0
+
+        for i in 0..kinds.len() {
+            if cur_y + row_h > max_y { break }
+            let kd = kinds[i]
+            let hov = hit_rect(inp, inner_x, cur_y, inner_w, row_h - 3.0)
+            if hov {
+                push_box(inner_x, cur_y, inner_w, row_h - 3.0, 10.0, 1.0, 1.0, 1.0, 0.15, 0.8, 1.0, 1.0, 1.0, 0.24)
+            } else {
+                push_box(inner_x, cur_y, inner_w, row_h - 3.0, 10.0, 1.0, 1.0, 1.0, 0.04, 0.6, 1.0, 1.0, 1.0, 0.08)
+            }
+            draw_component_icon(i.to_i32(), inner_x + 10.0, cur_y + (row_h - 3.0 - 14.0) * 0.5, 0.72, 0.90, 1.0, if hov { 1.0 } else { 0.86 })
+            let short_n = vitro_spike.sandbox.kind_short_label(kd)
+            vitro_spike.host.draw_text(inner_x + 32.0, cur_y + (row_h - 3.0 - cap) * 0.5, 1.15, short_n, 0.98, 0.99, 1.0, if hov { 1.0 } else { 0.90 })
+
+            // Subtle vector "+" indicator on right when hovered
+            if hov {
+                let px = inner_x + inner_w - 18.0
+                let py = cur_y + (row_h - 3.0) * 0.5
+                push_box(px, py - 0.8, 8.0, 1.6, 0.8, 0.48, 0.84, 1.0, 0.96, 0.0, 0.0, 0.0, 0.0, 0.0)
+                push_box(px + 3.2, py - 4.0, 1.6, 8.0, 0.8, 0.48, 0.84, 1.0, 0.96, 0.0, 0.0, 0.0, 0.0, 0.0)
+            }
+
+            if inp.mouse_just_pressed != 0 && hov {
+                ist.spawn_kind_idx = i.to_i32()
+                consumed = true
+            }
+            cur_y += row_h
         }
-        let lbl = labels[m]
-        let lw = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.2, lbl)
-        vitro_spike.host.draw_text(cx + (cell_w - lw) * 0.5, by + (bar_h - cap_h) * 0.5, 1.2, lbl, 0.96, 0.98, 1.0, if active { 1.0 } else { 0.72 })
+    } else {
+        // Live Scene Tree / Layers
+        let cur_y = list_y
+        vitro_spike.host.draw_text(inner_x + 4.0, cur_y, 0.96, "SCENE TREE", 0.72, 0.80, 0.92, 0.80)
+        cur_y += 18.0
+        let row_h: f32 = 34.0
+        for i in 0..rt.doc.nodes.len() {
+            if cur_y + row_h > max_y { break }
+            let nd = rt.doc.nodes[i]
+            let is_sel = nd.id == rt.doc.selected_id
+            let hov = hit_rect(inp, inner_x, cur_y, inner_w, row_h - 3.0)
+            if is_sel {
+                push_box(inner_x, cur_y, inner_w, row_h - 3.0, 10.0, 0.18, 0.56, 0.98, 0.86, 0.8, 1.0, 1.0, 1.0, 0.34)
+            } else if hov {
+                push_box(inner_x, cur_y, inner_w, row_h - 3.0, 10.0, 1.0, 1.0, 1.0, 0.14, 0.6, 1.0, 1.0, 1.0, 0.18)
+            }
+            draw_component_icon(kind_to_icon_idx(nd.kind), inner_x + 9.0, cur_y + (row_h - 3.0 - 14.0) * 0.5, 0.96, 0.98, 1.0, if is_sel { 1.0 } else { 0.82 })
+            vitro_spike.host.draw_text(inner_x + 30.0, cur_y + (row_h - 3.0 - cap) * 0.5, 1.12, nd.id, 0.99, 0.995, 1.0, if is_sel { 1.0 } else { 0.90 })
+            let k_short = vitro_spike.sandbox.kind_short_label(nd.kind)
+            let kw = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 0.95, k_short)
+            vitro_spike.host.draw_text(inner_x + inner_w - kw - 8.0, cur_y + (row_h - 3.0 - cap) * 0.5 + 1.0, 0.95, k_short, 0.82, 0.90, 1.0, if is_sel { 0.95 } else { 0.62 })
 
-        if !ui_consumed && inp.mouse_just_pressed != 0 && hit_rect(inp, cx, by, cell_w, bar_h) {
-            gcfg.mode = m.to_i32()
-            consumed = true
-            msg = "Freedom Mode: ${lbl}"
+            if inp.mouse_just_pressed != 0 && hov {
+                rt.doc.selected_id = nd.id.clone()
+                reg.selected_id = nd.id.clone()
+                ist.active_tab = 0
+                consumed = true
+                toast = "Selected ${nd.id}"
+            }
+            cur_y += row_h
         }
     }
 
-    (consumed, msg)
+    // Subtle footer hint
+    vitro_spike.host.draw_text(inner_x + 4.0, sy + sh - 22.0, 0.96, "Drag canvas  ·  Ctrl+D  ·  Del", 0.76, 0.84, 0.94, 0.68)
+
+    if inp.mouse_just_pressed != 0 && hit_rect(inp, sx, sy, sw, sh) {
+        consumed = true
+    }
+    (consumed, toast)
 }
 
-pub fn update_and_draw_inspector(
+// ============================================================================
+// 3. RIGHT PANEL: DOGFOODED TAHOE GLASS INSPECTOR (NODE | GLASS | MOTION)
+// ============================================================================
+pub fn update_and_draw_studio_inspector(
     mut ist: InspectorState,
+    mut rt: vitro_spike.sandbox.SandboxRuntime,
     mut cfg: vitro_spike.meta.GlassSurfaceConfig,
     mut mcfg: vitro_spike.meta.MotionLensConfig,
-    mut gcfg: vitro_spike.meta.GroupFreedomConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
     glass_meta: vitro_spike.meta.ComponentMeta,
     motion_meta: vitro_spike.meta.ComponentMeta,
-    group_meta: vitro_spike.meta.ComponentMeta,
     inp: vitro_spike.host.VitroInput,
-) -> bool needs { vitro_spike.host.VitroHost } {
+) -> (bool, str) needs { vitro_spike.host.VitroHost } {
     let win_w = inp.window_width.to_f32()
-    let panel_w: f32 = 294.0
-    let panel_h: f32 = 640.0
-    let px = win_w - panel_w - 16.0
-    let py: f32 = 16.0
-    let mut_consumed = false
-    ist.save_png_requested = false
-    ist.reset_requested = false
+    let win_h = inp.window_height.to_f32()
+    let pw: f32 = 290.0
+    let px = win_w - pw - 16.0
+    let py: f32 = 70.0
+    let ph = win_h - py - 54.0
+    let consumed = false
+    let toast: str = ""
     ist.font_changed = false
-
-    vitro_spike.meta.register_node(mut reg, "inspector_panel", "Inspector", px, py, panel_w, panel_h)
-    push_box(px, py, panel_w, panel_h, 18.0, 0.08, 0.09, 0.13, 0.90, 1.2, 1.0, 1.0, 1.0, 0.22)
-
-    vitro_spike.host.draw_text(px + 16.0, py + 14.0, 1.9, "INSPECTOR", 0.96, 0.97, 1.0, 0.98)
-    vitro_spike.host.draw_text(px + 16.0, py + 35.0, 1.25, "Node: ${reg.selected_id}", 0.48, 0.78, 1.0, 0.95)
-    let fname = vitro_spike.font_metrics.font_family_name(ist.font_family)
-    vitro_spike.host.draw_text(px + 16.0, py + 50.0, 1.15, "Vitro v0.7.2 | Font: ${fname}", 0.70, 0.74, 0.82, 0.90)
-
-    // 3 Inspector Tabs: Glass | Motion | Group
-    let track_x = px + 14.0
-    let track_w = panel_w - 28.0
-    let tab_y = py + 68.0
-    let tab_h: f32 = 26.0
-    let tab_w = (track_w - 8.0) / 3.0
-    let tab_names: Vec<str> = ["Glass", "Motion", "Group"]
-    let tab_ids: Vec<str> = ["tab_glass", "tab_motion", "tab_group"]
-    let tab_cap = vitro_spike.font_metrics.text_cap_height_for(ist.font_family, 1.25)
-    for t in 0..3 {
-        let tx = track_x + t.to_f32() * (tab_w + 4.0)
-        vitro_spike.meta.register_node(mut reg, tab_ids[t], "InspectorTab", tx, tab_y, tab_w, tab_h)
-        let sel = ist.active_tab == t.to_i32()
-        let bg_r: f32 = if sel { 0.18 } else { 0.16 }
-        let bg_g: f32 = if sel { 0.52 } else { 0.18 }
-        let bg_b: f32 = if sel { 0.94 } else { 0.24 }
-        push_box(tx, tab_y, tab_w, tab_h, 8.0, bg_r, bg_g, bg_b, if sel { 0.95 } else { 0.75 }, 1.0, 1.0, 1.0, 1.0, if sel { 0.35 } else { 0.14 })
-        let tn = tab_names[t]
-        let tnw = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 1.25, tn)
-        vitro_spike.host.draw_text(tx + (tab_w - tnw) * 0.5, tab_y + (tab_h - tab_cap) * 0.5, 1.25, tn, 0.98, 0.99, 1.0, if sel { 1.0 } else { 0.75 })
-        if inp.mouse_just_pressed != 0 && hit_rect(inp, tx, tab_y, tab_w, tab_h) {
-            ist.active_tab = t.to_i32()
-            ist.active_slider = -1
-            mut_consumed = true
-        }
-    }
-
-    push_box(track_x, py + 100.0, track_w, 1.0, 0.0, 1.0, 1.0, 1.0, 0.14, 0.0, 0.0, 0.0, 0.0, 0.0)
 
     if inp.mouse_just_released != 0 || inp.mouse_down == 0 {
         ist.active_slider = -1
     }
 
+    vitro_spike.meta.register_node(mut reg, "inspector_panel", "Inspector", px, py, pw, ph)
+
+    // Authentic Tahoe Regular Liquid Glass inspector shell (1 glass pill!)
+    let tokens = vitro_spike.material.resolve_material(vitro_spike.material.MATERIAL_REGULAR, cfg, mcfg.lens_refraction_gain, 0.0, 0.0, 0.0)
+    let pill = vitro_spike.material.build_pill(tokens, px + pw * 0.5, py + ph * 0.5, pw * 0.5, ph * 0.5, 20.0, 0.0, 0.0, 0.0, 0.0, 0, 0)
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.material.push_material_veil(tokens, px, py, pw, ph, 20.0, 1.0, 1.0)
+
+    let tx = px + 14.0
+    let tw = pw - 28.0
+
+    // Segmented Tab Bar: Node | Glass | Motion
+    let tab_lbls: Vec<str> = ["Node", "Glass", "Motion"]
+    let (new_tab, tab_chg) = draw_tahoe_segmented(tx, py + 12.0, tw, 28.0, tab_lbls.view_of(), ist.active_tab, inp, ist.font_family, 0.18, 0.56, 0.98)
+    if tab_chg {
+        ist.active_tab = new_tab
+        ist.active_slider = -1
+        consumed = true
+    }
+
+    push_box(tx, py + 48.0, tw, 1.0, 0.0, 1.0, 1.0, 1.0, 0.14, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    let y = py + 58.0
+
     if ist.active_tab == 0 {
-        // Runtime Font Family Switcher (Inter | Noto Sans — official open/Google fonts)
-        let frow_y = py + 108.0
-        vitro_spike.host.draw_text(track_x, frow_y + 5.0, 1.2, "Font:", 0.84, 0.88, 0.95, 0.95)
-        let fbtn_x0 = track_x + 54.0
-        let fbtn_w = (track_w - 58.0) * 0.5
-        let fnames: Vec<str> = ["Inter", "Noto Sans"]
-        let fids: Vec<str> = ["font_inter", "font_noto_sans"]
-        let fcap = vitro_spike.font_metrics.text_cap_height_for(ist.font_family, 1.15)
-        for fi in 0..2 {
-            let fbx = fbtn_x0 + fi.to_f32() * (fbtn_w + 4.0)
-            vitro_spike.meta.register_node(mut reg, fids[fi], "FontButton", fbx, frow_y, fbtn_w, 24.0)
-            let factive = ist.font_family == fi.to_i32()
-            push_box(fbx, frow_y, fbtn_w, 24.0, 7.0,
-                if factive { 0.18 } else { 0.16 },
-                if factive { 0.54 } else { 0.18 },
-                if factive { 0.96 } else { 0.24 },
-                0.92, 1.0, 1.0, 1.0, 1.0, if factive { 0.40 } else { 0.16 })
-            let flbl = fnames[fi]
-            let flw = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 1.15, flbl)
-            vitro_spike.host.draw_text(fbx + (fbtn_w - flw) * 0.5, frow_y + (24.0 - fcap) * 0.5, 1.15, flbl, 0.98, 0.99, 1.0, if factive { 1.0 } else { 0.78 })
-            if inp.mouse_just_pressed != 0 && hit_rect(inp, fbx, frow_y, fbtn_w, 24.0) {
-                if ist.font_family != fi.to_i32() {
-                    ist.font_family = fi.to_i32()
-                    ist.font_changed = true
-                    vitro_spike.host.VitroHost.set_font_family(ist.font_family)
+        // ---- NODE TAB: Selected sandbox instance ComponentMeta editor ----
+        let idx = vitro_spike.sandbox.find_node_index(rt.doc, rt.doc.selected_id.clone())
+        if idx < 0 {
+            vitro_spike.host.draw_text(tx, y + 12.0, 1.25, "No Component Selected", 0.94, 0.96, 1.0, 0.90)
+            vitro_spike.host.draw_text(tx, y + 34.0, 1.08, "Click any component on the canvas", 0.76, 0.84, 0.94, 0.76)
+            vitro_spike.host.draw_text(tx, y + 50.0, 1.08, "or pick one from the left Palette.", 0.76, 0.84, 0.94, 0.76)
+        } else {
+            let u = idx.to_u64()
+            let nd = rt.doc.nodes[u].clone()
+
+            // Selected Node Header Card
+            push_box(tx, y, tw, 44.0, 12.0, 1.0, 1.0, 1.0, 0.09, 0.8, 1.0, 1.0, 1.0, 0.18)
+            draw_component_icon(kind_to_icon_idx(nd.kind), tx + 11.0, y + 15.0, 0.45, 0.82, 1.0, 0.98)
+            vitro_spike.host.draw_text(tx + 32.0, y + 8.0, 1.32, nd.id, 0.99, 0.995, 1.0, 0.98)
+            vitro_spike.host.draw_text(tx + 32.0, y + 25.0, 1.02, nd.kind, 0.62, 0.86, 1.0, 0.90)
+            y += 54.0
+
+            // Geometry Sliders (X, Y, Width) routed through semantic SceneOp
+            vitro_spike.host.draw_text(tx, y, 0.96, "LAYOUT", 0.72, 0.80, 0.92, 0.80)
+            y += 16.0
+            let (nx, cx_chg) = draw_tahoe_slider_row(mut ist, 301, tx, y, tw, "Position X", nd.x, 250.0, win_w - 380.0, "px", true, inp, ist.font_family, 0.24, 0.66, 1.0)
+            if cx_chg {
+                let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "x", num_value: nx, str_value: "" })
+                rt.dirty = true
+                consumed = true
+            }
+            y += 38.0
+            let (ny, cy_chg) = draw_tahoe_slider_row(mut ist, 302, tx, y, tw, "Position Y", nd.y, 76.0, win_h - 110.0, "px", true, inp, ist.font_family, 0.24, 0.66, 1.0)
+            if cy_chg {
+                let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "y", num_value: ny, str_value: "" })
+                rt.dirty = true
+                consumed = true
+            }
+            y += 38.0
+            let (nw, cw_chg) = draw_tahoe_slider_row(mut ist, 303, tx, y, tw, "Width", nd.w, 80.0, 560.0, "px", true, inp, ist.font_family, 0.24, 0.66, 1.0)
+            if cw_chg {
+                let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "w", num_value: nw, str_value: "" })
+                rt.dirty = true
+                consumed = true
+            }
+            y += 42.0
+
+            push_box(tx, y, tw, 1.0, 0.0, 1.0, 1.0, 1.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0)
+            y += 10.0
+            vitro_spike.host.draw_text(tx, y, 0.96, "PROPERTIES", 0.72, 0.80, 0.92, 0.80)
+            y += 18.0
+
+            // Kind-specific ComponentMeta controls (all routed via apply_sandbox_op!)
+            if nd.kind == "GlassButton" {
+                vitro_spike.host.draw_text(tx, y, 1.12, "Variant", 0.92, 0.95, 1.0, 0.90)
+                y += 16.0
+                let vlbls: Vec<str> = ["Reg", "Clear", "Prom", "Destr"]
+                let (nv, vchg) = draw_tahoe_segmented(tx, y, tw, 26.0, vlbls.view_of(), nd.variant, inp, ist.font_family, 0.18, 0.56, 0.98)
+                if vchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "variant", num_value: nv.to_f32(), str_value: "" })
+                    rt.dirty = true
+                    consumed = true
                 }
-                mut_consumed = true
+                y += 34.0
+                vitro_spike.host.draw_text(tx, y, 1.12, "Size", 0.92, 0.95, 1.0, 0.90)
+                y += 16.0
+                let slbls: Vec<str> = ["Small", "Medium", "Large"]
+                let (ns, schg) = draw_tahoe_segmented(tx, y, tw, 26.0, slbls.view_of(), nd.size, inp, ist.font_family, 0.18, 0.56, 0.98)
+                if schg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "size", num_value: ns.to_f32(), str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+                y += 36.0
+                let (nload, lchg) = draw_tahoe_toggle_row(tx, y, tw, "Loading Spinner", nd.loading, inp, ist.font_family)
+                if lchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "loading", num_value: if nload { 1.0 } else { 0.0 }, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+                y += 28.0
+                let (ndis, dchg) = draw_tahoe_toggle_row(tx, y, tw, "Disabled", nd.disabled, inp, ist.font_family)
+                if dchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "disabled", num_value: if ndis { 1.0 } else { 0.0 }, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+            } else if nd.kind == "GlassSurface" {
+                let vlbls: Vec<str> = ["Regular", "Clear"]
+                let (nv, vchg) = draw_tahoe_segmented(tx, y, tw, 26.0, vlbls.view_of(), nd.variant, inp, ist.font_family, 0.18, 0.56, 0.98)
+                if vchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "variant", num_value: nv.to_f32(), str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+                y += 36.0
+                let (nref, rchg) = draw_tahoe_slider_row(mut ist, 310, tx, y, tw, "Refraction", nd.value, 0.0, 64.0, "px", false, inp, ist.font_family, 0.24, 0.66, 1.0)
+                if rchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "refraction_strength", num_value: nref, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+                y += 40.0
+                let (ncr, cchg) = draw_tahoe_slider_row(mut ist, 311, tx, y, tw, "Corner Radius", nd.corner_radius, 8.0, 48.0, "px", true, inp, ist.font_family, 0.24, 0.66, 1.0)
+                if cchg {
+                    rt.doc.nodes[u].corner_radius = ncr
+                    rt.dirty = true
+                    consumed = true
+                }
+            } else if nd.kind == "GlassToggle" {
+                let (non, ochg) = draw_tahoe_toggle_row(tx, y, tw, "Value (On/Off)", nd.value >= 0.5, inp, ist.font_family)
+                if ochg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "value", num_value: if non { 1.0 } else { 0.0 }, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+                y += 32.0
+                vitro_spike.host.draw_text(tx, y, 1.12, "Tint Accent", 0.92, 0.95, 1.0, 0.90)
+                y += 16.0
+                let tlbls: Vec<str> = ["Green", "Blue", "Orange"]
+                let (nt, tchg) = draw_tahoe_segmented(tx, y, tw, 26.0, tlbls.view_of(), nd.tint_variant, inp, ist.font_family, 0.20, 0.72, 0.48)
+                if tchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "tint_variant", num_value: nt.to_f32(), str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+                y += 36.0
+                let (ndis, dchg) = draw_tahoe_toggle_row(tx, y, tw, "Disabled", nd.disabled, inp, ist.font_family)
+                if dchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "disabled", num_value: if ndis { 1.0 } else { 0.0 }, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+            } else if nd.kind == "GlassSlider" {
+                let (nv, vchg) = draw_tahoe_slider_row(mut ist, 312, tx, y, tw, "Value", nd.value, nd.min_val, nd.max_val, "%", true, inp, ist.font_family, 0.24, 0.66, 1.0)
+                if vchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "value", num_value: nv, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+                y += 40.0
+                let tlbls: Vec<str> = ["Blue", "Green", "Orange"]
+                let (nt, tchg) = draw_tahoe_segmented(tx, y, tw, 26.0, tlbls.view_of(), nd.tint_variant, inp, ist.font_family, 0.18, 0.56, 0.98)
+                if tchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "tint_variant", num_value: nt.to_f32(), str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+                y += 36.0
+                let (ntk, kchg) = draw_tahoe_toggle_row(tx, y, tw, "Show Ticks", nd.show_ticks, inp, ist.font_family)
+                if kchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "show_ticks", num_value: if ntk { 1.0 } else { 0.0 }, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+                y += 28.0
+                let (ndis, dchg) = draw_tahoe_toggle_row(tx, y, tw, "Disabled", nd.disabled, inp, ist.font_family)
+                if dchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "disabled", num_value: if ndis { 1.0 } else { 0.0 }, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+            } else if nd.kind == "SegmentedControl" || nd.kind == "GlassTabBar" {
+                let max_i: f32 = if nd.kind == "GlassTabBar" { 3.0 } else { 2.0 }
+                let (ns, schg) = draw_tahoe_slider_row(mut ist, 313, tx, y, tw, "Selected Index", nd.value, 0.0, max_i, "", true, inp, ist.font_family, 0.24, 0.66, 1.0)
+                if schg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "selected_index", num_value: ns, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+                y += 42.0
+                let mlbls: Vec<str> = ["Regular", "Clear"]
+                let (nm, mchg) = draw_tahoe_segmented(tx, y, tw, 26.0, mlbls.view_of(), nd.variant, inp, ist.font_family, 0.18, 0.56, 0.98)
+                if mchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "material_variant", num_value: nm.to_f32(), str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+            } else if nd.kind == "GlassStepper" {
+                let (nv, vchg) = draw_tahoe_slider_row(mut ist, 314, tx, y, tw, "Stepper Value", nd.value, nd.min_val, nd.max_val, "", true, inp, ist.font_family, 0.24, 0.66, 1.0)
+                if vchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "value", num_value: nv, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+                y += 40.0
+                let (ndis, dchg) = draw_tahoe_toggle_row(tx, y, tw, "Disabled", nd.disabled, inp, ist.font_family)
+                if dchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "disabled", num_value: if ndis { 1.0 } else { 0.0 }, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+            } else if nd.kind == "TextField" {
+                let (nsec, schg) = draw_tahoe_toggle_row(tx, y, tw, "Secure Mode", nd.secure_mode, inp, ist.font_family)
+                if schg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "secure_mode", num_value: if nsec { 1.0 } else { 0.0 }, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+                y += 30.0
+                let (ndis, dchg) = draw_tahoe_toggle_row(tx, y, tw, "Disabled", nd.disabled, inp, ist.font_family)
+                if dchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "disabled", num_value: if ndis { 1.0 } else { 0.0 }, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+            } else if nd.kind == "NavigationSidebar" {
+                let (ncol, cchg) = draw_tahoe_toggle_row(tx, y, tw, "Collapsed Rail", nd.value >= 0.5, inp, ist.font_family)
+                if cchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "collapsed", num_value: if ncol { 1.0 } else { 0.0 }, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
+            } else {
+                let (ndis, dchg) = draw_tahoe_toggle_row(tx, y, tw, "Disabled", nd.disabled, inp, ist.font_family)
+                if dchg {
+                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "disabled", num_value: if ndis { 1.0 } else { 0.0 }, str_value: "" })
+                    rt.dirty = true
+                    consumed = true
+                }
             }
-        }
-
-        let row_y = py + 142.0
-        for i in 0..glass_meta.props.len() {
-            let prop = glass_meta.props[i]
-            let cur_y = row_y + i.to_f32() * 48.0
-            let sl_y = cur_y + 20.0
-            vitro_spike.meta.register_node(mut reg, "slider_${prop.key}", "Slider", track_x, cur_y, track_w, 42.0)
-
-            if inp.mouse_just_pressed != 0 && hit_rect(inp, track_x - 6.0, sl_y - 6.0, track_w + 12.0, 26.0) {
-                ist.active_slider = i.to_i64()
-                mut_consumed = true
-            }
-            if ist.active_slider == i.to_i64() && inp.mouse_down != 0 {
-                let t = clamp_f32((inp.mouse_x - track_x) / track_w, 0.0, 1.0)
-                vitro_spike.meta.set_prop_value(mut cfg, i, prop.min_val + t * (prop.max_val - prop.min_val))
-                mut_consumed = true
-            }
-            let draw_val = vitro_spike.meta.get_prop_value(cfg, i)
-            let draw_norm = clamp_f32((draw_val - prop.min_val) / (prop.max_val - prop.min_val), 0.0, 1.0)
-            vitro_spike.host.draw_text(track_x, cur_y, 1.35, prop.label, 0.90, 0.92, 0.96, 0.95)
-            let v_str = "${fmt_f32_2(draw_val)}${prop.unit}"
-            let vw = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 1.35, v_str)
-            vitro_spike.host.draw_text(track_x + track_w - vw, cur_y, 1.35, v_str, 0.55, 0.85, 1.0, 0.95)
-            push_box(track_x, sl_y + 5.0, track_w, 6.0, 3.0, 1.0, 1.0, 1.0, 0.16, 0.0, 0.0, 0.0, 0.0, 0.0)
-            let fill_w = if draw_norm * track_w < 6.0 { 6.0 } else { draw_norm * track_w }
-            push_box(track_x, sl_y + 5.0, fill_w, 6.0, 3.0, 0.24, 0.64, 1.0, 0.95, 0.0, 0.0, 0.0, 0.0, 0.0)
-            let kx = track_x + draw_norm * (track_w - 14.0)
-            push_box(kx, sl_y + 1.0, 14.0, 14.0, 7.0, 0.98, 0.99, 1.0, 1.0, 1.0, 0.15, 0.35, 0.70, 0.85)
         }
     } else if ist.active_tab == 1 {
-        let p_lbl = preset_label(mcfg.preset_id)
-        vitro_spike.host.draw_text(track_x, py + 108.0, 1.25, "Preset: ${p_lbl}", 0.45, 0.95, 0.72, 0.98)
-
-        let pbtn_y = py + 126.0
-        let pbtn_w = (track_w - 8.0) / 3.0
-        let pnames: Vec<str> = ["Calm", "Balanced", "Express"]
-        let pids: Vec<str> = ["preset_calm", "preset_balanced", "preset_expressive"]
-        let pcap = vitro_spike.font_metrics.text_cap_height_for(ist.font_family, 1.15)
-        for p in 0..3 {
-            let pbx = track_x + p.to_f32() * (pbtn_w + 4.0)
-            vitro_spike.meta.register_node(mut reg, pids[p], "PresetButton", pbx, pbtn_y, pbtn_w, 24.0)
-            let active = mcfg.preset_id == p.to_i32()
-            push_box(pbx, pbtn_y, pbtn_w, 24.0, 7.0,
-                if active { 0.16 } else { 0.18 },
-                if active { 0.66 } else { 0.20 },
-                if active { 0.46 } else { 0.26 },
-                0.92, 1.0, 1.0, 1.0, 1.0, if active { 0.40 } else { 0.16 })
-            let pn = pnames[p]
-            let pnw = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 1.15, pn)
-            vitro_spike.host.draw_text(pbx + (pbtn_w - pnw) * 0.5, pbtn_y + (24.0 - pcap) * 0.5, 1.15, pn, 0.98, 1.0, 0.99, 1.0)
-            if inp.mouse_just_pressed != 0 && hit_rect(inp, pbx, pbtn_y, pbtn_w, 24.0) {
-                if p == 0 { mcfg = vitro_spike.meta.preset_motion_calm() }
-                else if p == 1 { mcfg = vitro_spike.meta.preset_motion_balanced() }
-                else { mcfg = vitro_spike.meta.preset_motion_expressive() }
-                mut_consumed = true
-            }
+        // ---- GLASS TAB: Cleanly designed global GlassSurfaceConfig + Font Switcher ----
+        vitro_spike.host.draw_text(tx, y, 0.96, "MATERIAL & TYPOGRAPHY", 0.72, 0.80, 0.92, 0.80)
+        y += 16.0
+        let vlbls: Vec<str> = ["Regular", "Clear"]
+        let (nv, vchg) = draw_tahoe_segmented(tx, y, tw, 26.0, vlbls.view_of(), cfg.variant, inp, ist.font_family, 0.18, 0.56, 0.98)
+        if vchg {
+            cfg.variant = nv
+            consumed = true
         }
+        y += 32.0
+        let flbls: Vec<str> = ["Inter", "Noto Sans"]
+        let (nf, fchg) = draw_tahoe_segmented(tx, y, tw, 26.0, flbls.view_of(), ist.font_family, inp, ist.font_family, 0.18, 0.56, 0.98)
+        if fchg && nf != ist.font_family {
+            ist.font_family = nf
+            ist.font_changed = true
+            vitro_spike.host.VitroHost.set_font_family(nf)
+            consumed = true
+            toast = "Font: ${flbls[nf.to_u64()]}"
+        }
+        y += 36.0
 
-        let row_y = py + 160.0
-        for i in 0..motion_meta.props.len() {
-            let prop = motion_meta.props[i]
-            let cur_y = row_y + i.to_f32() * 38.0
-            let sl_y = cur_y + 16.0
-            let sid = 100 + i.to_i64()
-            vitro_spike.meta.register_node(mut reg, "motion_${prop.key}", "Slider", track_x, cur_y, track_w, 34.0)
-
-            if inp.mouse_just_pressed != 0 && hit_rect(inp, track_x - 6.0, sl_y - 5.0, track_w + 12.0, 22.0) {
-                ist.active_slider = sid
-                mut_consumed = true
+        vitro_spike.host.draw_text(tx, y, 0.96, "OPTICAL PARAMETERS", 0.72, 0.80, 0.92, 0.80)
+        y += 16.0
+        let step_y: f32 = if ph > 620.0 { 42.0 } else { 36.0 }
+        for i in 0..glass_meta.props.len() {
+            if y + 34.0 > py + ph - 14.0 { break }
+            let prop = glass_meta.props[i]
+            let cur_v = vitro_spike.meta.get_prop_value(cfg, i)
+            let (nv2, chg2) = draw_tahoe_slider_row(mut ist, 10 + i.to_i64(), tx, y, tw, prop.label, cur_v, prop.min_val, prop.max_val, prop.unit, false, inp, ist.font_family, 0.24, 0.66, 1.0)
+            if chg2 {
+                vitro_spike.meta.set_prop_value(mut cfg, i, nv2)
+                consumed = true
             }
-            if ist.active_slider == sid && inp.mouse_down != 0 {
-                let t = clamp_f32((inp.mouse_x - track_x) / track_w, 0.0, 1.0)
-                vitro_spike.meta.set_motion_prop(mut mcfg, i, prop.min_val + t * (prop.max_val - prop.min_val))
-                mut_consumed = true
-            }
-            let draw_val = vitro_spike.meta.get_motion_prop(mcfg, i)
-            let draw_norm = clamp_f32((draw_val - prop.min_val) / (prop.max_val - prop.min_val), 0.0, 1.0)
-            vitro_spike.host.draw_text(track_x, cur_y, 1.2, prop.label, 0.90, 0.92, 0.96, 0.95)
-            let v_str = "${fmt_f32_2(draw_val)}${prop.unit}"
-            let vw = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 1.2, v_str)
-            vitro_spike.host.draw_text(track_x + track_w - vw, cur_y, 1.2, v_str, 0.45, 0.92, 0.78, 0.95)
-            push_box(track_x, sl_y + 4.0, track_w, 5.0, 2.5, 1.0, 1.0, 1.0, 0.16, 0.0, 0.0, 0.0, 0.0, 0.0)
-            let fill_w = if draw_norm * track_w < 5.0 { 5.0 } else { draw_norm * track_w }
-            push_box(track_x, sl_y + 4.0, fill_w, 5.0, 2.5, 0.22, 0.80, 0.56, 0.95, 0.0, 0.0, 0.0, 0.0, 0.0)
-            let kx = track_x + draw_norm * (track_w - 12.0)
-            push_box(kx, sl_y + 0.5, 12.0, 12.0, 6.0, 0.98, 0.99, 1.0, 1.0, 1.0, 0.15, 0.55, 0.40, 0.85)
+            y += step_y
         }
     } else {
-        let mname = vitro_spike.group.mode_name(gcfg.mode)
-        vitro_spike.host.draw_text(track_x, py + 110.0, 1.35, "Freedom Mode: ${mname}", 1.0, 0.78, 0.36, 0.98)
-
-        let mnames: Vec<str> = ["Dock", "Stk-H", "Stk-V", "Grid", "Free"]
-        let mids: Vec<str> = ["insp_mode_dock", "insp_mode_stack_h", "insp_mode_stack_v", "insp_mode_grid", "insp_mode_free"]
-        let mbw = (track_w - 16.0) / 5.0
-        let mby = py + 132.0
-        let mcap = vitro_spike.font_metrics.text_cap_height_for(ist.font_family, 1.05)
-        for m in 0..5 {
-            let mbx = track_x + m.to_f32() * (mbw + 4.0)
-            vitro_spike.meta.register_node(mut reg, mids[m], "ModeButton", mbx, mby, mbw, 26.0)
-            let active = gcfg.mode == m.to_i32()
-            push_box(mbx, mby, mbw, 26.0, 7.0,
-                if active { 0.92 } else { 0.18 },
-                if active { 0.54 } else { 0.20 },
-                if active { 0.14 } else { 0.26 },
-                0.94, 1.0, 1.0, 1.0, 1.0, if active { 0.42 } else { 0.16 })
-            let mn = mnames[m]
-            let mnw = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 1.05, mn)
-            vitro_spike.host.draw_text(mbx + (mbw - mnw) * 0.5, mby + (26.0 - mcap) * 0.5, 1.05, mn, 1.0, 1.0, 1.0, 1.0)
-            if inp.mouse_just_pressed != 0 && hit_rect(inp, mbx, mby, mbw, 26.0) {
-                gcfg.mode = m.to_i32()
-                mut_consumed = true
-            }
+        // ---- MOTION TAB: MotionLensConfig presets + sliders ----
+        vitro_spike.host.draw_text(tx, y, 0.96, "LIQUID LENS PRESET", 0.72, 0.80, 0.92, 0.80)
+        y += 16.0
+        let plbls: Vec<str> = ["Calm", "Balanced", "Express"]
+        let (np, pchg) = draw_tahoe_segmented(tx, y, tw, 26.0, plbls.view_of(), mcfg.preset_id, inp, ist.font_family, 0.16, 0.70, 0.50)
+        if pchg {
+            if np == 0 { mcfg = vitro_spike.meta.preset_motion_calm() }
+            else if np == 1 { mcfg = vitro_spike.meta.preset_motion_balanced() }
+            else { mcfg = vitro_spike.meta.preset_motion_expressive() }
+            consumed = true
+            toast = "Motion: ${plbls[np.to_u64()]}"
         }
-
-        let row_y = py + 174.0
-        for i in 0..5 {
-            let prop = group_meta.props[i]
-            let cur_y = row_y + i.to_f32() * 54.0
-            let sl_y = cur_y + 20.0
-            let sid = 200 + i.to_i64()
-            vitro_spike.meta.register_node(mut reg, "group_${prop.key}", "Slider", track_x, cur_y, track_w, 42.0)
-
-            if inp.mouse_just_pressed != 0 && hit_rect(inp, track_x - 6.0, sl_y - 6.0, track_w + 12.0, 26.0) {
-                ist.active_slider = sid
-                mut_consumed = true
+        y += 38.0
+        let step_y: f32 = if ph > 620.0 { 38.0 } else { 34.0 }
+        for i in 0..motion_meta.props.len() {
+            if y + 32.0 > py + ph - 14.0 { break }
+            let prop = motion_meta.props[i]
+            let cur_v = vitro_spike.meta.get_motion_prop(mcfg, i)
+            let (nv2, chg2) = draw_tahoe_slider_row(mut ist, 100 + i.to_i64(), tx, y, tw, prop.label, cur_v, prop.min_val, prop.max_val, prop.unit, false, inp, ist.font_family, 0.22, 0.80, 0.56)
+            if chg2 {
+                vitro_spike.meta.set_motion_prop(mut mcfg, i, nv2)
+                consumed = true
             }
-            if ist.active_slider == sid && inp.mouse_down != 0 {
-                let t = clamp_f32((inp.mouse_x - track_x) / track_w, 0.0, 1.0)
-                vitro_spike.meta.set_group_prop(mut gcfg, i, prop.min_val + t * (prop.max_val - prop.min_val))
-                mut_consumed = true
-            }
-            let draw_val = vitro_spike.meta.get_group_prop(gcfg, i)
-            let draw_norm = clamp_f32((draw_val - prop.min_val) / (prop.max_val - prop.min_val), 0.0, 1.0)
-            vitro_spike.host.draw_text(track_x, cur_y, 1.35, prop.label, 0.90, 0.92, 0.96, 0.95)
-            let v_str = if i == 4 { "${gcfg.grid_cols}${prop.unit}" } else { "${fmt_f32_2(draw_val)}${prop.unit}" }
-            let vw = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 1.35, v_str)
-            vitro_spike.host.draw_text(track_x + track_w - vw, cur_y, 1.35, v_str, 1.0, 0.78, 0.36, 0.95)
-            push_box(track_x, sl_y + 5.0, track_w, 6.0, 3.0, 1.0, 1.0, 1.0, 0.16, 0.0, 0.0, 0.0, 0.0, 0.0)
-            let fill_w = if draw_norm * track_w < 6.0 { 6.0 } else { draw_norm * track_w }
-            push_box(track_x, sl_y + 5.0, fill_w, 6.0, 3.0, 0.96, 0.60, 0.16, 0.95, 0.0, 0.0, 0.0, 0.0, 0.0)
-            let kx = track_x + draw_norm * (track_w - 14.0)
-            push_box(kx, sl_y + 1.0, 14.0, 14.0, 7.0, 0.98, 0.99, 1.0, 1.0, 1.0, 0.75, 0.45, 0.12, 0.85)
+            y += step_y
         }
     }
 
-    // Bottom Action Buttons
-    let btn_y = py + panel_h - 110.0
-    let btn_w = (track_w - 10.0) * 0.5
-    let btn_h: f32 = 28.0
-    let bcap = vitro_spike.font_metrics.text_cap_height_for(ist.font_family, 1.25)
-
-    let var_label = if cfg.variant == 0 { "Mode: Regular" } else { "Mode: Clear" }
-    let vr = if cfg.variant == 0 { 0.18 } else { 0.22 }
-    let vg = if cfg.variant == 0 { 0.48 } else { 0.62 }
-    let vb = if cfg.variant == 0 { 0.92 } else { 0.52 }
-    vitro_spike.meta.register_node(mut reg, "btn_insp_variant", "InspectorButton", track_x, btn_y, btn_w, btn_h)
-    push_box(track_x, btn_y, btn_w, btn_h, 8.0, vr, vg, vb, 0.90, 1.0, 1.0, 1.0, 0.28, 0.85)
-    let vlw = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 1.25, var_label)
-    vitro_spike.host.draw_text(track_x + (btn_w - vlw) * 0.5, btn_y + (btn_h - bcap) * 0.5, 1.25, var_label, 1.0, 1.0, 1.0, 1.0)
-    if inp.mouse_just_pressed != 0 && hit_rect(inp, track_x, btn_y, btn_w, btn_h) {
-        cfg.variant = if cfg.variant == 0 { 1 } else { 0 }
-        mut_consumed = true
+    if inp.mouse_just_pressed != 0 && hit_rect(inp, px, py, pw, ph) {
+        consumed = true
     }
-
-    let rx = track_x + btn_w + 10.0
-    vitro_spike.meta.register_node(mut reg, "btn_insp_reset", "InspectorButton", rx, btn_y, btn_w, btn_h)
-    push_box(rx, btn_y, btn_w, btn_h, 8.0, 0.22, 0.24, 0.30, 0.90, 1.0, 1.0, 1.0, 1.0, 0.24)
-    let rlw = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 1.25, "Reset [0]")
-    vitro_spike.host.draw_text(rx + (btn_w - rlw) * 0.5, btn_y + (btn_h - bcap) * 0.5, 1.25, "Reset [0]", 0.95, 0.96, 0.98, 0.95)
-    if inp.mouse_just_pressed != 0 && hit_rect(inp, rx, btn_y, btn_w, btn_h) {
-        cfg = vitro_spike.meta.default_glass_config()
-        mcfg = vitro_spike.meta.preset_motion_balanced()
-        gcfg = vitro_spike.meta.default_group_config()
-        ist.reset_requested = true
-        mut_consumed = true
-    }
-
-    let png_y = py + panel_h - 74.0
-    vitro_spike.meta.register_node(mut reg, "btn_insp_save_png", "InspectorButton", track_x, png_y, track_w, 30.0)
-    push_box(track_x, png_y, track_w, 30.0, 8.0, 0.14, 0.56, 0.38, 0.92, 1.0, 0.55, 1.0, 0.78, 0.55)
-    let plw = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 1.3, "Save Verified PNG [S]")
-    let pcap2 = vitro_spike.font_metrics.text_cap_height_for(ist.font_family, 1.3)
-    vitro_spike.host.draw_text(track_x + (track_w - plw) * 0.5, png_y + (30.0 - pcap2) * 0.5, 1.3, "Save Verified PNG [S]", 0.98, 1.0, 0.99, 1.0)
-    if inp.mouse_just_pressed != 0 && hit_rect(inp, track_x, png_y, track_w, 30.0) {
-        ist.save_png_requested = true
-        mut_consumed = true
-    }
-
-    vitro_spike.host.draw_text(track_x, py + panel_h - 32.0, 1.1, "[Tab] Focus | [Space] Act | [L] Spin", 0.65, 0.70, 0.78, 0.90)
-
-    if inp.mouse_just_pressed != 0 && hit_rect(inp, px, py, panel_w, panel_h) {
-        mut_consumed = true
-    }
-
-    mut_consumed
+    (consumed, toast)
 }
 
-pub fn draw_fps_hud(
+// ============================================================================
+// 4. BOTTOM STATUS BAR (Sleek Tahoe Glass Chrome Strip — replaces debug HUD)
+// ============================================================================
+pub fn draw_studio_status_bar(
+    win_w: f32,
+    win_h: f32,
     fps: f32,
     p50_ms: f32,
     p95_ms: f32,
-    scene_cached: bool,
+    render_mode: i32, // -1=Idle, 0=Cached, 1=Rebuilt, 2=Damage-Region
     backend_id: i32,
-    is_idle: bool,
+    node_count: u64,
+    selected_id: str,
+    preview_mode: bool,
+    toast_msg: str,
+    toast_err: bool,
+    cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    font_family: i32,
 ) needs { vitro_spike.host.VitroHost } {
     let bx: f32 = 16.0
-    let by: f32 = 16.0
-    let bw: f32 = 286.0
-    let bh: f32 = 84.0
-    push_box(bx, by, bw, bh, 14.0, 0.06, 0.08, 0.12, 0.86, 1.1, 1.0, 1.0, 1.0, 0.22)
+    let bh: f32 = 30.0
+    let by = win_h - bh - 12.0
+    let bw = win_w - 32.0
+
+    let tokens = vitro_spike.material.resolve_material(vitro_spike.material.MATERIAL_CHROME, cfg, mcfg.lens_refraction_gain, 0.0, 0.0, 0.0)
+    let pill = vitro_spike.material.build_pill(tokens, bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5, 15.0, 0.0, 0.0, 0.0, 0.0, 0, 0)
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.material.push_material_veil(tokens, bx, by, bw, bh, 15.0, 1.0, 1.0)
 
     let backend_name = match backend_id {
         1 => "D3D12",
@@ -418,24 +911,45 @@ pub fn draw_fps_hud(
         3 => "Metal",
         _ => "GPU",
     }
-    let cache_str = if scene_cached { "CACHED" } else { "REBUILT" }
-    let fps_i = (fps + 0.5).to_i64()
-    let p50_s = fmt_f32_2(p50_ms)
-    let p95_s = fmt_f32_2(p95_ms)
+    let path_lbl = match render_mode {
+        -1 => "Idle 0 GPU",
+        2 => "Damage Scissor",
+        1 => "Scene Rebuilt",
+        _ => "Backdrop Cached",
+    }
+    let dot_r: f32 = if render_mode == -1 || render_mode == 2 { 0.24 } else { 0.34 }
+    let dot_g: f32 = if render_mode == -1 || render_mode == 2 { 0.90 } else { 0.72 }
+    let dot_b: f32 = if render_mode == -1 || render_mode == 2 { 0.56 } else { 1.00 }
+    push_box(bx + 12.0, by + 11.0, 8.0, 8.0, 4.0, dot_r, dot_g, dot_b, 0.98, 0.0, 0.0, 0.0, 0.0, 0.0)
 
-    vitro_spike.host.draw_text(bx + 14.0, by + 12.0, 1.8, "FPS: ${fps_i} (${backend_name})", 0.35, 0.96, 0.62, 1.0)
-    vitro_spike.host.draw_text(bx + 14.0, by + 36.0, 1.4, "p50: ${p50_s}ms  p95: ${p95_s}ms", 0.92, 0.94, 0.98, 0.95)
-    let state_str = if is_idle { "IDLE (0 GPU)" } else { "ACTIVE (Instanced)" }
-    vitro_spike.host.draw_text(bx + 14.0, by + 58.0, 1.25, "Cache: ${cache_str} | ${state_str}", 0.55, 0.82, 1.0, 0.95)
+    let fps_i = (fps + 0.5).to_i64()
+    let left_txt = "${backend_name}  ·  ${fps_i} FPS  ·  p50 ${fmt_f32_2(p50_ms)}ms  ·  p95 ${fmt_f32_2(p95_ms)}ms  ·  ${path_lbl}"
+    let cap = vitro_spike.font_metrics.text_cap_height_for(font_family, 1.02)
+    vitro_spike.host.draw_text(bx + 28.0, by + (bh - cap) * 0.5, 1.02, left_txt, 0.92, 0.96, 1.0, 0.92)
+
+    let sel_s = if selected_id.len() > 0 { selected_id } else { "None" }
+    let mode_s = if preview_mode { "Preview" } else { "Design" }
+    let mid_txt = "${node_count} Nodes  ·  Selected: ${sel_s}  ·  ${mode_s}"
+    let mw = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.02, mid_txt)
+    vitro_spike.host.draw_text(bx + (bw - mw) * 0.5 + 32.0, by + (bh - cap) * 0.5, 1.02, mid_txt, 0.80, 0.88, 0.98, 0.86)
+
+    if toast_msg.len() > 0 {
+        let (_, disp) = format_toast_box_for(font_family, 340.0, toast_msg)
+        let tw = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.02, disp)
+        let tr: f32 = if toast_err { 1.0 } else { 0.42 }
+        let tg: f32 = if toast_err { 0.42 } else { 0.94 }
+        let tb: f32 = if toast_err { 0.42 } else { 0.66 }
+        vitro_spike.host.draw_text(bx + bw - tw - 14.0, by + (bh - cap) * 0.5, 1.02, disp, tr, tg, tb, 0.96)
+    }
 }
 
+// Preserved public toast formatting helpers (covered by existing unit tests)
 pub fn format_toast_box_for(font_family: i32, win_w: f32, message: str) -> (f32, str) {
     let max_avail = win_w - 32.0
     let max_w: f32 = if max_avail < 480.0 { if max_avail > 180.0 { max_avail } else { 180.0 } } else { 480.0 }
     let avail_txt = max_w - 24.0
     let full_w = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.05, message)
     let display = if full_w > avail_txt && message.len() > 6 {
-        // Trim until measured width + "..." fits cleanly
         let cut = message.len() - 3
         while cut > 3 && vitro_spike.font_metrics.measure_text_width_for(font_family, 1.05, "${message[0..cut]}...") > avail_txt {
             cut -= 1
@@ -451,26 +965,4 @@ pub fn format_toast_box_for(font_family: i32, win_w: f32, message: str) -> (f32,
 
 pub fn format_toast_box(win_w: f32, message: str) -> (f32, str) {
     format_toast_box_for(0, win_w, message)
-}
-
-pub fn draw_status_toast(
-    win_w: f32,
-    win_h: f32,
-    message: str,
-    is_error: bool,
-    font_family: i32,
-) needs { vitro_spike.host.VitroHost } {
-    if message.len() == 0 {
-        return
-    }
-    let (bw, display) = format_toast_box_for(font_family, win_w, message)
-    let bh: f32 = 34.0
-    let bx = win_w - bw - 16.0
-    let by = win_h - bh - 16.0
-    let br = if is_error { 0.98 } else { 0.32 }
-    let bg = if is_error { 0.30 } else { 0.92 }
-    let bb = if is_error { 0.32 } else { 0.62 }
-    push_box(bx, by, bw, bh, 10.0, 0.06, 0.08, 0.12, 0.90, 1.2, br, bg, bb, 0.72)
-    let tcap = vitro_spike.font_metrics.text_cap_height_for(font_family, 1.05)
-    vitro_spike.host.draw_text(bx + 12.0, by + (bh - tcap) * 0.5, 1.05, display, br, bg, bb, 1.0)
 }

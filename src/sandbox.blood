@@ -1,0 +1,918 @@
+namespace vitro_spike.sandbox
+
+// Tesla Sandbox Canvas (v0.8.0)
+// Free-form visual canvas for all 12 Tesla components with drag-and-drop,
+// per-instance selection & ComponentMeta property inspection, stable node IDs,
+// Git-diffable layout.json persistence, and semantic SceneOp validation.
+
+@derive(std.Json)
+pub struct SandboxNode {
+    pub id: str,
+    pub kind: str,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub label: str,
+    pub placeholder: str,
+    pub variant: i32,
+    pub size: i32,
+    pub tint_variant: i32,
+    pub corner_radius: f32,
+    pub value: f32,
+    pub step: f32,
+    pub min_val: f32,
+    pub max_val: f32,
+    pub disabled: bool,
+    pub loading: bool,
+    pub secure_mode: bool,
+    pub show_ticks: bool,
+}
+
+@derive(std.Json)
+pub struct SandboxDocument {
+    pub schema_version: i32,
+    pub wallpaper_id: i32,
+    pub next_seq: i32,
+    pub selected_id: str,
+    pub nodes: Vec<SandboxNode>,
+}
+
+pub struct SandboxRuntime {
+    pub doc: SandboxDocument,
+    pub dragging_id: str,
+    pub drag_offset_x: f32,
+    pub drag_offset_y: f32,
+    pub drag_moved: bool,
+    pub hover_id: str,
+    pub preview_mode: bool,
+    pub dirty: bool,
+    pub anim_time: f32,
+    pub menu_open_id: str,
+    pub search_expanded_id: str,
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn all_component_kinds() -> Vec<str> {
+    [
+        "GlassSurface",
+        "GlassButton",
+        "GlassToggle",
+        "GlassSlider",
+        "SegmentedControl",
+        "GlassTabBar",
+        "TextField",
+        "SearchField",
+        "GlassStepper",
+        "Menu",
+        "Toolbar",
+        "NavigationSidebar",
+    ]
+}
+
+pub fn kind_prefix(kind: str) -> str {
+    if kind == "GlassSurface" { "surface" }
+    else if kind == "GlassButton" { "btn" }
+    else if kind == "GlassToggle" { "toggle" }
+    else if kind == "GlassSlider" { "slider" }
+    else if kind == "SegmentedControl" { "seg" }
+    else if kind == "GlassTabBar" { "tabbar" }
+    else if kind == "TextField" { "textfield" }
+    else if kind == "SearchField" { "search" }
+    else if kind == "GlassStepper" { "stepper" }
+    else if kind == "Menu" { "menu" }
+    else if kind == "Toolbar" { "toolbar" }
+    else if kind == "NavigationSidebar" { "sidebar" }
+    else { "node" }
+}
+
+pub fn kind_short_label(kind: str) -> str {
+    if kind == "GlassSurface" { "Surface" }
+    else if kind == "GlassButton" { "Button" }
+    else if kind == "GlassToggle" { "Toggle" }
+    else if kind == "GlassSlider" { "Slider" }
+    else if kind == "SegmentedControl" { "Segmented" }
+    else if kind == "GlassTabBar" { "Tab Bar" }
+    else if kind == "TextField" { "Text Field" }
+    else if kind == "SearchField" { "Search" }
+    else if kind == "GlassStepper" { "Stepper" }
+    else if kind == "Menu" { "Menu" }
+    else if kind == "Toolbar" { "Toolbar" }
+    else if kind == "NavigationSidebar" { "Sidebar" }
+    else { kind.clone() }
+}
+
+pub fn meta_for_kind(kind: str) -> vitro_spike.meta.ComponentMeta {
+    if kind == "GlassSurface" { vitro_spike.meta.glass_surface_meta() }
+    else if kind == "GlassButton" { vitro_spike.meta.glass_button_meta() }
+    else if kind == "GlassToggle" { vitro_spike.meta.glass_toggle_meta() }
+    else if kind == "GlassSlider" { vitro_spike.meta.glass_slider_meta() }
+    else if kind == "SegmentedControl" { vitro_spike.meta.segmented_control_meta() }
+    else if kind == "GlassTabBar" { vitro_spike.meta.glass_tabbar_meta() }
+    else if kind == "TextField" { vitro_spike.meta.text_field_meta() }
+    else if kind == "SearchField" { vitro_spike.meta.search_field_meta() }
+    else if kind == "GlassStepper" { vitro_spike.meta.glass_stepper_meta() }
+    else if kind == "Menu" { vitro_spike.meta.menu_meta() }
+    else if kind == "Toolbar" { vitro_spike.meta.toolbar_meta() }
+    else if kind == "NavigationSidebar" { vitro_spike.meta.navigation_sidebar_meta() }
+    else { vitro_spike.meta.glass_surface_meta() }
+}
+
+pub fn make_node_of_kind(id: str, kind: str, x: f32, y: f32) -> SandboxNode {
+    let id_c = id.clone()
+    let kind_c = kind.clone()
+    if kind == "GlassButton" {
+        SandboxNode {
+            id: id_c, kind: kind_c, x: x, y: y, w: 128.0, h: 40.0,
+            label: "Action", placeholder: "", variant: 2, size: 1, tint_variant: 0,
+            corner_radius: 20.0, value: 0.0, step: 1.0, min_val: 0.0, max_val: 1.0,
+            disabled: false, loading: false, secure_mode: false, show_ticks: false,
+        }
+    } else if kind == "GlassToggle" {
+        SandboxNode {
+            id: id_c, kind: kind_c, x: x, y: y, w: 196.0, h: 36.0,
+            label: "Liquid Lens", placeholder: "", variant: 0, size: 1, tint_variant: 0,
+            corner_radius: 15.0, value: 1.0, step: 1.0, min_val: 0.0, max_val: 1.0,
+            disabled: false, loading: false, secure_mode: false, show_ticks: false,
+        }
+    } else if kind == "GlassSlider" {
+        SandboxNode {
+            id: id_c, kind: kind_c, x: x, y: y, w: 268.0, h: 48.0,
+            label: "Volume", placeholder: "", variant: 0, size: 1, tint_variant: 0,
+            corner_radius: 10.0, value: 68.0, step: 0.0, min_val: 0.0, max_val: 100.0,
+            disabled: false, loading: false, secure_mode: false, show_ticks: true,
+        }
+    } else if kind == "SegmentedControl" {
+        SandboxNode {
+            id: id_c, kind: kind_c, x: x, y: y, w: 324.0, h: 34.0,
+            label: "Palette", placeholder: "", variant: 0, size: 1, tint_variant: 0,
+            corner_radius: 17.0, value: 0.0, step: 1.0, min_val: 0.0, max_val: 3.0,
+            disabled: false, loading: false, secure_mode: false, show_ticks: false,
+        }
+    } else if kind == "GlassTabBar" {
+        SandboxNode {
+            id: id_c, kind: kind_c, x: x, y: y, w: 420.0, h: 56.0,
+            label: "Navigation", placeholder: "", variant: 0, size: 1, tint_variant: 0,
+            corner_radius: 28.0, value: 0.0, step: 1.0, min_val: 0.0, max_val: 4.0,
+            disabled: false, loading: false, secure_mode: false, show_ticks: false,
+        }
+    } else if kind == "TextField" {
+        SandboxNode {
+            id: id_c, kind: kind_c, x: x, y: y, w: 248.0, h: 36.0,
+            label: "Liquid Glass v0.8", placeholder: "Enter text...", variant: 0, size: 1, tint_variant: 0,
+            corner_radius: 12.0, value: 120.0, step: 1.0, min_val: 1.0, max_val: 256.0,
+            disabled: false, loading: false, secure_mode: false, show_ticks: false,
+        }
+    } else if kind == "SearchField" {
+        SandboxNode {
+            id: id_c, kind: kind_c, x: x, y: y, w: 224.0, h: 34.0,
+            label: "", placeholder: "Search components...", variant: 0, size: 1, tint_variant: 0,
+            corner_radius: 17.0, value: 280.0, step: 1.0, min_val: 140.0, max_val: 420.0,
+            disabled: false, loading: false, secure_mode: false, show_ticks: false,
+        }
+    } else if kind == "GlassStepper" {
+        SandboxNode {
+            id: id_c, kind: kind_c, x: x, y: y, w: 176.0, h: 32.0,
+            label: "Zoom", placeholder: "", variant: 0, size: 1, tint_variant: 0,
+            corner_radius: 16.0, value: 4.0, step: 1.0, min_val: 0.0, max_val: 10.0,
+            disabled: false, loading: false, secure_mode: false, show_ticks: false,
+        }
+    } else if kind == "Menu" {
+        SandboxNode {
+            id: id_c, kind: kind_c, x: x, y: y, w: 120.0, h: 34.0,
+            label: "Actions", placeholder: "", variant: 0, size: 1, tint_variant: 0,
+            corner_radius: 17.0, value: 210.0, step: 1.0, min_val: 140.0, max_val: 320.0,
+            disabled: false, loading: false, secure_mode: false, show_ticks: false,
+        }
+    } else if kind == "Toolbar" {
+        SandboxNode {
+            id: id_c, kind: kind_c, x: x, y: y, w: 360.0, h: 36.0,
+            label: "Tools", placeholder: "", variant: 0, size: 1, tint_variant: 0,
+            corner_radius: 18.0, value: 6.0, step: 1.0, min_val: 0.0, max_val: 24.0,
+            disabled: false, loading: false, secure_mode: false, show_ticks: false,
+        }
+    } else if kind == "NavigationSidebar" {
+        SandboxNode {
+            id: id_c, kind: kind_c, x: x, y: y, w: 164.0, h: 248.0,
+            label: "Workspace", placeholder: "", variant: 0, size: 1, tint_variant: 0,
+            corner_radius: 18.0, value: 0.0, step: 1.0, min_val: 0.0, max_val: 1.0,
+            disabled: false, loading: false, secure_mode: false, show_ticks: false,
+        }
+    } else {
+        // GlassSurface
+        SandboxNode {
+            id: id_c, kind: "GlassSurface", x: x, y: y, w: 204.0, h: 92.0,
+            label: "Liquid Surface", placeholder: "", variant: 0, size: 1, tint_variant: 0,
+            corner_radius: 24.0, value: 24.0, step: 1.0, min_val: 0.0, max_val: 64.0,
+            disabled: false, loading: false, secure_mode: false, show_ticks: false,
+        }
+    }
+}
+
+pub fn sandbox_default_doc(win_w: f32, win_h: f32) -> SandboxDocument {
+    // Canvas interior sits cleanly between left sidebar (x=244) and right inspector (x=win_w-314),
+    // below top toolbar (y=64) and above bottom status bar (y=win_h-44).
+    let left_x: f32 = 264.0
+    let right_x: f32 = win_w - 328.0
+    let canvas_w = if right_x - left_x > 420.0 { right_x - left_x } else { 420.0 }
+    let cx = left_x + canvas_w * 0.5
+    let top_y: f32 = if win_h > 880.0 { 112.0 } else { 88.0 }
+
+    let nodes: Vec<SandboxNode> = []
+
+    let n1 = make_node_of_kind("surface_1", "GlassSurface", left_x + 24.0, top_y)
+    n1.w = 216.0
+    n1.h = 96.0
+    nodes.push(n1)
+
+    let n2 = make_node_of_kind("btn_1", "GlassButton", left_x + 266.0, top_y + 10.0)
+    n2.label = "Export"
+    n2.variant = 2
+    n2.w = 132.0
+    nodes.push(n2)
+
+    let n3 = make_node_of_kind("btn_2", "GlassButton", left_x + 418.0, top_y + 10.0)
+    n3.label = "Play"
+    n3.variant = 0
+    n3.w = 114.0
+    nodes.push(n3)
+
+    let n4 = make_node_of_kind("menu_1", "Menu", left_x + 550.0, top_y + 13.0)
+    n4.label = "Actions"
+    nodes.push(n4)
+
+    let row2_y = top_y + 128.0
+    let n5 = make_node_of_kind("seg_1", "SegmentedControl", left_x + 24.0, row2_y)
+    n5.w = 340.0
+    nodes.push(n5)
+
+    let n6 = make_node_of_kind("stepper_1", "GlassStepper", left_x + 392.0, row2_y + 1.0)
+    n6.label = "Zoom"
+    n6.value = 4.0
+    nodes.push(n6)
+
+    let row3_y = row2_y + 68.0
+    let n7 = make_node_of_kind("toggle_1", "GlassToggle", left_x + 24.0, row3_y + 6.0)
+    n7.label = "Liquid Lens"
+    n7.value = 1.0
+    nodes.push(n7)
+
+    let n8 = make_node_of_kind("slider_1", "GlassSlider", left_x + 252.0, row3_y)
+    n8.label = "Volume"
+    n8.value = 68.0
+    n8.w = 290.0
+    nodes.push(n8)
+
+    let row4_y = row3_y + 84.0
+    let n9 = make_node_of_kind("textfield_1", "TextField", left_x + 24.0, row4_y)
+    n9.label = "Tahoe Glass Studio"
+    n9.w = 264.0
+    nodes.push(n9)
+
+    let n10 = make_node_of_kind("search_1", "SearchField", left_x + 314.0, row4_y + 1.0)
+    n10.placeholder = "Search nodes..."
+    n10.w = 232.0
+    nodes.push(n10)
+
+    let tb_w: f32 = 436.0
+    let tb_y = if win_h > 880.0 { win_h - 146.0 } else { row4_y + 66.0 }
+    let n11 = make_node_of_kind("tabbar_1", "GlassTabBar", cx - tb_w * 0.5, tb_y)
+    n11.w = tb_w
+    nodes.push(n11)
+
+    SandboxDocument {
+        schema_version: 1,
+        wallpaper_id: 0,
+        next_seq: 12,
+        selected_id: "btn_1",
+        nodes: move nodes,
+    }
+}
+
+pub fn sandbox_runtime_new(move doc: SandboxDocument) -> SandboxRuntime {
+    SandboxRuntime {
+        doc: move doc,
+        dragging_id: "",
+        drag_offset_x: 0.0,
+        drag_offset_y: 0.0,
+        drag_moved: false,
+        hover_id: "",
+        preview_mode: false,
+        dirty: false,
+        anim_time: 0.0,
+        menu_open_id: "",
+        search_expanded_id: "",
+    }
+}
+
+pub fn find_node_index(doc: SandboxDocument, id: str) -> i64 {
+    for i in 0..doc.nodes.len() {
+        if doc.nodes[i].id == id {
+            return i.to_i64()
+        }
+    }
+    -1
+}
+
+pub fn add_node(mut doc: SandboxDocument, kind: str, x: f32, y: f32) -> str {
+    let seq = doc.next_seq
+    doc.next_seq = seq + 1
+    let nid = "${kind_prefix(kind)}_${seq}"
+    let node = make_node_of_kind(nid.clone(), kind, x, y)
+    doc.nodes.push(node)
+    doc.selected_id = nid.clone()
+    nid
+}
+
+pub fn delete_node(mut doc: SandboxDocument, id: str) -> bool {
+    let idx = find_node_index(doc, id)
+    if idx < 0 {
+        return false
+    }
+    let next_nodes: Vec<SandboxNode> = []
+    for i in 0..doc.nodes.len() {
+        if i.to_i64() != idx {
+            next_nodes.push(doc.nodes[i].clone())
+        }
+    }
+    doc.nodes = move next_nodes
+    if doc.selected_id == id {
+        if doc.nodes.len() > 0 {
+            doc.selected_id = doc.nodes[0].id.clone()
+        } else {
+            doc.selected_id = ""
+        }
+    }
+    true
+}
+
+pub fn duplicate_node(mut doc: SandboxDocument, id: str) -> str {
+    let idx = find_node_index(doc, id)
+    if idx < 0 {
+        return ""
+    }
+    let src = doc.nodes[idx.to_u64()].clone()
+    let seq = doc.next_seq
+    doc.next_seq = seq + 1
+    let nid = "${kind_prefix(src.kind)}_${seq}"
+    src.id = nid.clone()
+    src.x = src.x + 26.0
+    src.y = src.y + 26.0
+    doc.nodes.push(src)
+    doc.selected_id = nid.clone()
+    nid
+}
+
+pub fn move_node(mut doc: SandboxDocument, id: str, nx: f32, ny: f32, min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> bool {
+    let idx = find_node_index(doc, id)
+    if idx < 0 {
+        return false
+    }
+    let u = idx.to_u64()
+    let nw = doc.nodes[u].w
+    let nh = doc.nodes[u].h
+    let cx = clamp_f32(nx, min_x, if max_x - nw > min_x { max_x - nw } else { min_x })
+    let cy = clamp_f32(ny, min_y, if max_y - nh > min_y { max_y - nh } else { min_y })
+    doc.nodes[u].x = cx
+    doc.nodes[u].y = cy
+    true
+}
+
+// Semantic op execution for sandbox nodes — validated via ComponentMeta & ops.blood
+pub fn apply_sandbox_op(mut doc: SandboxDocument, op: vitro_spike.ops.SceneOp) -> Option<vitro_spike.ops.ValidationError> {
+    if op.op == "add_node" {
+        let kind = op.str_value
+        let _ = add_node(mut doc, kind, 360.0, 180.0)
+        return .None
+    }
+    if op.op == "delete_node" {
+        if !delete_node(mut doc, op.node_id) {
+            return .Some(vitro_spike.ops.ValidationError {
+                code: "NOT_FOUND", node_id: op.node_id.clone(), prop: "", got: 0.0, min_allowed: 0.0, max_allowed: 0.0, fix_hint: "Sandbox node not found",
+            })
+        }
+        return .None
+    }
+    if op.op == "duplicate_node" {
+        let nid = duplicate_node(mut doc, op.node_id)
+        if nid.len() == 0 {
+            return .Some(vitro_spike.ops.ValidationError {
+                code: "NOT_FOUND", node_id: op.node_id.clone(), prop: "", got: 0.0, min_allowed: 0.0, max_allowed: 0.0, fix_hint: "Sandbox node not found",
+            })
+        }
+        return .None
+    }
+    if op.op == "select_node" {
+        let idx = find_node_index(doc, op.node_id)
+        if idx < 0 {
+            return .Some(vitro_spike.ops.ValidationError {
+                code: "NOT_FOUND", node_id: op.node_id.clone(), prop: "", got: 0.0, min_allowed: 0.0, max_allowed: 0.0, fix_hint: "Sandbox node not found",
+            })
+        }
+        doc.selected_id = op.node_id.clone()
+        return .None
+    }
+
+    let idx = find_node_index(doc, op.node_id)
+    if idx < 0 {
+        return .Some(vitro_spike.ops.ValidationError {
+            code: "NOT_FOUND", node_id: op.node_id.clone(), prop: op.prop.clone(), got: 0.0, min_allowed: 0.0, max_allowed: 0.0, fix_hint: "Sandbox node not found",
+        })
+    }
+    let u = idx.to_u64()
+
+    // Spatial properties (x, y, w, h)
+    if op.prop == "x" {
+        doc.nodes[u].x = clamp_f32(op.num_value, 0.0, 3840.0)
+        return .None
+    }
+    if op.prop == "y" {
+        doc.nodes[u].y = clamp_f32(op.num_value, 0.0, 2160.0)
+        return .None
+    }
+    if op.prop == "w" {
+        doc.nodes[u].w = clamp_f32(op.num_value, 48.0, 820.0)
+        return .None
+    }
+    if op.prop == "h" {
+        doc.nodes[u].h = clamp_f32(op.num_value, 28.0, 480.0)
+        return .None
+    }
+    if op.op == "set_text" || op.prop == "text" || op.prop == "label" {
+        doc.nodes[u].label = op.str_value.clone()
+        return .None
+    }
+    if op.op == "set_placeholder" || op.prop == "placeholder" {
+        doc.nodes[u].placeholder = op.str_value.clone()
+        return .None
+    }
+
+    let v = op.num_value
+    // Shared control-state enum/boolean properties with strict range validation
+    if op.prop == "variant" {
+        if v < 0.0 || v > 3.0 {
+            return .Some(vitro_spike.ops.ValidationError {
+                code: "OUT_OF_RANGE", node_id: op.node_id.clone(), prop: "variant",
+                got: v, min_allowed: 0.0, max_allowed: 3.0, fix_hint: "Use 0..3",
+            })
+        }
+        doc.nodes[u].variant = (v + 0.5).to_i32()
+        return .None
+    }
+    if op.prop == "size" {
+        if v < 0.0 || v > 2.0 {
+            return .Some(vitro_spike.ops.ValidationError {
+                code: "OUT_OF_RANGE", node_id: op.node_id.clone(), prop: "size",
+                got: v, min_allowed: 0.0, max_allowed: 2.0, fix_hint: "Use 0..2",
+            })
+        }
+        doc.nodes[u].size = (v + 0.5).to_i32()
+        return .None
+    }
+    if op.prop == "disabled" || op.prop == "loading" || op.prop == "secure_mode" || op.prop == "show_ticks" {
+        if v < 0.0 || v > 1.0 {
+            return .Some(vitro_spike.ops.ValidationError {
+                code: "OUT_OF_RANGE", node_id: op.node_id.clone(), prop: op.prop.clone(),
+                got: v, min_allowed: 0.0, max_allowed: 1.0, fix_hint: "Use 0 or 1",
+            })
+        }
+        if op.prop == "disabled" { doc.nodes[u].disabled = v >= 0.5 }
+        else if op.prop == "loading" { doc.nodes[u].loading = v >= 0.5 }
+        else if op.prop == "secure_mode" { doc.nodes[u].secure_mode = v >= 0.5 }
+        else if op.prop == "show_ticks" { doc.nodes[u].show_ticks = v >= 0.5 }
+        return .None
+    }
+
+    // Validate all ComponentMeta properties against the node's exact schema
+    let meta = meta_for_kind(doc.nodes[u].kind)
+    let v_err = vitro_spike.ops.validate_prop_op(meta, op.clone())
+    if v_err is .Some(err) {
+        return .Some(err)
+    }
+    if op.prop == "variant" || op.prop == "material_variant" {
+        doc.nodes[u].variant = (v + 0.5).to_i32()
+    } else if op.prop == "size" {
+        doc.nodes[u].size = (v + 0.5).to_i32()
+    } else if op.prop == "tint_variant" {
+        doc.nodes[u].tint_variant = (v + 0.5).to_i32()
+    } else if op.prop == "corner_radius" {
+        doc.nodes[u].corner_radius = v
+    } else if op.prop == "value" || op.prop == "selected_index" || op.prop == "collapsed" || op.prop == "refraction_strength" || op.prop == "max_length" || op.prop == "expanded_width" || op.prop == "popover_width" || op.prop == "item_spacing" {
+        doc.nodes[u].value = v
+        if op.prop == "expanded_width" {
+            doc.nodes[u].w = clamp_f32(v, 140.0, 380.0)
+        }
+    } else if op.prop == "width" {
+        doc.nodes[u].w = clamp_f32(v, 180.0, 760.0)
+    } else if op.prop == "step" {
+        doc.nodes[u].step = v
+    } else if op.prop == "disabled" {
+        doc.nodes[u].disabled = v >= 0.5
+    } else if op.prop == "loading" {
+        doc.nodes[u].loading = v >= 0.5
+    } else if op.prop == "secure_mode" {
+        doc.nodes[u].secure_mode = v >= 0.5
+    } else if op.prop == "show_ticks" {
+        doc.nodes[u].show_ticks = v >= 0.5
+    }
+    .None
+}
+
+// Git-diffable pretty-printed JSON formatter (2-space indent, deterministic newlines)
+pub fn encode_sandbox_pretty(doc: SandboxDocument) -> str {
+    let raw = std.json.encode(doc)
+    let out: str = ""
+    let indent: i32 = 0
+    let in_str = false
+    let esc = false
+    let n = raw.len()
+    for i in 0..n {
+        let ch = raw[i..i + 1]
+        if in_str {
+            out = "${out}${ch}"
+            if esc {
+                esc = false
+            } else if ch == "\\" {
+                esc = true
+            } else if ch == "\"" {
+                in_str = false
+            }
+        } else if ch == "\"" {
+            in_str = true
+            out = "${out}${ch}"
+        } else if ch == "{" || ch == "[" {
+            indent += 1
+            out = "${out}${ch}\n"
+            for _k in 0..indent { out = "${out}  " }
+        } else if ch == "}" || ch == "]" {
+            indent -= 1
+            if indent < 0 { indent = 0 }
+            out = "${out}\n"
+            for _k in 0..indent { out = "${out}  " }
+            out = "${out}${ch}"
+        } else if ch == "," {
+            out = "${out},\n"
+            for _k in 0..indent { out = "${out}  " }
+        } else if ch == ":" {
+            out = "${out}: "
+        } else if ch == " " || ch == "\n" || ch == "\r" || ch == "\t" {
+            // strip extra whitespace outside strings
+        } else {
+            out = "${out}${ch}"
+        }
+    }
+    "${out}\n"
+}
+
+pub fn save_sandbox_layout(path: str, doc: SandboxDocument) -> bool needs { std.sys.Fs } {
+    let pretty = encode_sandbox_pretty(doc)
+    let res = std.sys.write_text(path, pretty) catch {
+        std.sys.IoError { .. } => return false
+    }
+    let _ = res
+    true
+}
+
+pub fn load_sandbox_layout(path: str) -> Option<SandboxDocument> needs { std.sys.Fs } {
+    let txt = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let doc = std.json.decode<SandboxDocument>(txt) catch {
+        _ => return .None
+    }
+    if doc.nodes.len() == 0 && doc.schema_version == 0 {
+        return .None
+    }
+    .Some(doc)
+}
+
+fn push_rect(x: f32, y: f32, w: f32, h: f32, radius: f32, r: f32, g: f32, b: f32, a: f32, bpx: f32, br: f32, bg: f32, bb: f32, ba: f32) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: x, y: y, w: w, h: h, radius: radius,
+        r: r, g: g, b: b, a: a,
+        border_px: bpx, br: br, bg: bg, bb: bb, ba: ba,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+fn hit_rect(inp: vitro_spike.host.VitroInput, x: f32, y: f32, w: f32, h: f32) -> bool {
+    inp.mouse_x >= x && inp.mouse_x <= x + w && inp.mouse_y >= y && inp.mouse_y <= y + h
+}
+
+// Draw macOS Tahoe selection bounding frame + 4 crisp handles + floating ID badge
+fn draw_selection_chrome(node: SandboxNode, font_family: i32) needs { vitro_spike.host.VitroHost } {
+    let pad: f32 = 5.0
+    let fx = node.x - pad
+    let fy = node.y - pad
+    let fw = node.w + pad * 2.0
+    let fh = node.h + pad * 2.0
+
+    // Crisp Apple-blue focus frame
+    push_rect(fx, fy, fw, fh, 10.0, 0.22, 0.62, 1.0, 0.05, 1.5, 0.34, 0.76, 1.0, 0.92)
+
+    // 4 corner handles
+    let hs: f32 = 7.0
+    let hh = hs * 0.5
+    push_rect(fx - hh, fy - hh, hs, hs, 3.5, 0.98, 0.99, 1.0, 0.98, 1.2, 0.18, 0.56, 0.98, 0.95)
+    push_rect(fx + fw - hh, fy - hh, hs, hs, 3.5, 0.98, 0.99, 1.0, 0.98, 1.2, 0.18, 0.56, 0.98, 0.95)
+    push_rect(fx - hh, fy + fh - hh, hs, hs, 3.5, 0.98, 0.99, 1.0, 0.98, 1.2, 0.18, 0.56, 0.98, 0.95)
+    push_rect(fx + fw - hh, fy + fh - hh, hs, hs, 3.5, 0.98, 0.99, 1.0, 0.98, 1.2, 0.18, 0.56, 0.98, 0.95)
+
+    // Floating node ID badge tucked above top-left corner
+    let badge = "${node.id}  ${kind_short_label(node.kind)}"
+    let bw = vitro_spike.font_metrics.measure_text_width_for(font_family, 0.98, badge) + 14.0
+    let bh: f32 = 19.0
+    let bx = fx
+    let by = if fy - bh - 4.0 > 66.0 { fy - bh - 4.0 } else { fy + fh + 5.0 }
+    push_rect(bx, by, bw, bh, 6.0, 0.14, 0.52, 0.98, 0.92, 0.8, 0.65, 0.86, 1.0, 0.55)
+    let cap = vitro_spike.font_metrics.text_cap_height_for(font_family, 0.98)
+    vitro_spike.host.draw_text(bx + 7.0, by + (bh - cap) * 0.5, 0.98, badge, 1.0, 1.0, 1.0, 0.98)
+}
+
+// Render a single SandboxNode using its authentic Tesla component renderer + shared GlassMaterial
+fn draw_sandbox_node(
+    node: SandboxNode,
+    cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    selected: bool,
+    hovered: bool,
+    font_family: i32,
+    anim_t: f32,
+) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.meta.register_node(mut reg, node.id.clone(), node.kind.clone(), node.x, node.y, node.w, node.h)
+    let cx = node.x + node.w * 0.5
+    let cy = node.y + node.h * 0.5
+    let hov: f32 = if hovered { 0.85 } else { 0.0 }
+    let foc: f32 = if selected { 0.45 } else { 0.0 }
+
+    if node.kind == "GlassSurface" {
+        let preset = if node.variant == 1 { vitro_spike.material.MATERIAL_CLEAR } else { vitro_spike.material.MATERIAL_REGULAR }
+        let local_cfg = cfg
+        local_cfg.refraction_strength = clamp_f32(node.value, 0.0, 64.0)
+        let tokens = vitro_spike.material.resolve_material(preset, local_cfg, mcfg.lens_refraction_gain, 0.0, hov, foc)
+        let pill = vitro_spike.material.build_pill(
+            tokens, cx, cy, node.w * 0.5, node.h * 0.5, node.corner_radius,
+            0.0, hov, foc, 0.0, if selected { 1 } else { 0 }, if node.disabled { 1 } else { 0 },
+        )
+        vitro_spike.host.VitroHost.push_pill(pill)
+        let cap = vitro_spike.font_metrics.text_cap_height_for(font_family, 1.35)
+        let tw = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.35, node.label)
+        vitro_spike.host.draw_text(cx - tw * 0.5, cy - cap * 0.5 - 6.0, 1.35, node.label, 0.98, 0.99, 1.0, 0.96)
+        let sub = if node.variant == 1 { "Clear Glass" } else { "Regular Glass" }
+        let sw = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.02, sub)
+        vitro_spike.host.draw_text(cx - sw * 0.5, cy + 8.0, 1.02, sub, 0.82, 0.90, 1.0, 0.78)
+    } else if node.kind == "GlassButton" {
+        let icon_k: i32 = if node.variant == 2 { 4 } else if node.variant == 3 { 3 } else { 1 }
+        let btn = vitro_spike.button.button_new(
+            node.id.clone(), node.label.clone(), icon_k, cx, cy, node.w,
+            node.variant, node.size, 0, node.disabled, node.loading, 0, 0.0,
+        )
+        btn.hover_spring.value = hov
+        btn.focus_spring.value = foc
+        btn.loading_phase = if node.loading { anim_t * 5.0 } else { 0.0 }
+        vitro_spike.button.draw_button(btn, cfg, mcfg, mut reg, 1920.0)
+    } else if node.kind == "GlassToggle" {
+        let tg = vitro_spike.toggle.toggle_new(
+            node.id.clone(), node.label.clone(),
+            node.x + node.w - 58.0, node.y + (node.h - 30.0) * 0.5,
+            node.value >= 0.5, node.tint_variant, node.disabled,
+        )
+        tg.hover_spring.value = hov
+        tg.focus_spring.value = foc
+        vitro_spike.toggle.draw_toggle(tg, cfg, mcfg, mut reg, node.x + 6.0)
+    } else if node.kind == "GlassSlider" {
+        let sl = vitro_spike.slider.slider_new(
+            node.id.clone(), node.label.clone(), "%",
+            node.x, node.y + 18.0, node.w,
+            node.min_val, node.max_val, node.step, node.value,
+            node.tint_variant, node.show_ticks, 5, node.disabled,
+        )
+        sl.hover_spring.value = hov
+        sl.focus_spring.value = foc
+        vitro_spike.slider.draw_slider(sl, cfg, mcfg, mut reg)
+    } else if node.kind == "SegmentedControl" {
+        let items: Vec<vitro_spike.segmented.SegmentItem> = []
+        items.push(vitro_spike.segmented.SegmentItem { id: "${node.id}_0", label: "Ocean",  icon_kind: 1, disabled: false })
+        items.push(vitro_spike.segmented.SegmentItem { id: "${node.id}_1", label: "Sunset", icon_kind: 2, disabled: false })
+        items.push(vitro_spike.segmented.SegmentItem { id: "${node.id}_2", label: "Forest", icon_kind: 3, disabled: false })
+        let sel_i = clamp_f32(node.value, 0.0, 2.0).to_i32()
+        let seg = vitro_spike.segmented.segmented_new(node.id.clone(), node.x, node.y, node.w, node.h, move items, sel_i, node.variant)
+        vitro_spike.segmented.draw_segmented(seg, cfg, mcfg, mut reg)
+    } else if node.kind == "GlassTabBar" {
+        let tabs: Vec<vitro_spike.tabbar.TabItem> = []
+        tabs.push(vitro_spike.tabbar.TabItem { id: "${node.id}_0", label: "Home",    icon_kind: 1, badge_count: 0 })
+        tabs.push(vitro_spike.tabbar.TabItem { id: "${node.id}_1", label: "Explore", icon_kind: 2, badge_count: 0 })
+        tabs.push(vitro_spike.tabbar.TabItem { id: "${node.id}_2", label: "Inbox",   icon_kind: 3, badge_count: 3 })
+        tabs.push(vitro_spike.tabbar.TabItem { id: "${node.id}_3", label: "Media",   icon_kind: 4, badge_count: 0 })
+        let sel_i = clamp_f32(node.value, 0.0, 3.0).to_i32()
+        let tb = vitro_spike.tabbar.tabbar_new(node.id.clone(), node.x, node.y, node.w, node.h, move tabs, sel_i, node.variant)
+        vitro_spike.tabbar.draw_tabbar(tb, cfg, mcfg, mut reg)
+    } else if node.kind == "TextField" {
+        let tf = vitro_spike.textfield.textfield_new(
+            node.id.clone(), node.x, node.y, node.w, node.h,
+            node.label.clone(), node.placeholder.clone(), node.secure_mode, node.disabled,
+        )
+        tf.hover_spring.value = hov
+        tf.focus_spring.value = foc
+        vitro_spike.textfield.draw_textfield(tf, cfg, mut reg)
+    } else if node.kind == "SearchField" {
+        let sf = vitro_spike.searchfield.searchfield_new(
+            node.id.clone(), node.x, node.y, node.w, clamp_f32(node.value, node.w, 360.0), node.h,
+            node.placeholder.clone(),
+        )
+                sf.field.hover_spring.value = hov
+        vitro_spike.searchfield.draw_searchfield(sf, cfg, mut reg)
+    } else if node.kind == "GlassStepper" {
+        // Glass stepper capsule (stepper_render draws the inline label to the left)
+        let st_x = node.x + 56.0
+        let st_w = if node.w - 56.0 > 96.0 { node.w - 56.0 } else { 96.0 }
+        let st = vitro_spike.stepper.stepper_new(
+            node.id.clone(), node.label.clone(), st_x, node.y, st_w, node.h,
+            node.min_val, node.max_val, if node.step > 0.0 { node.step } else { 1.0 },
+            node.value, node.disabled,
+        )
+        vitro_spike.stepper.draw_stepper(st, cfg, mut reg)
+    } else if node.kind == "Menu" {
+        let items: Vec<vitro_spike.menu.MenuItem> = []
+        items.push(vitro_spike.menu.menu_item("m_new", "New Item", "+", "Cmd+N", false, false, false, false))
+        items.push(vitro_spike.menu.menu_item("m_dup", "Duplicate", "#", "Cmd+D", false, false, false, false))
+        items.push(vitro_spike.menu.menu_item("m_del", "Delete", "-", "Del", false, false, true, false))
+        let ms = vitro_spike.menu.menu_new(node.id.clone(), node.label.clone(), node.x, node.y, node.w, node.h, clamp_f32(node.value, 160.0, 280.0), move items)
+        vitro_spike.menu.draw_menu(ms, cfg, mut reg)
+    } else if node.kind == "Toolbar" {
+        let items: Vec<vitro_spike.toolbar.ToolbarItem> = []
+        items.push(vitro_spike.toolbar.toolbar_item("t_sel", "Select", "V", "V", false, false))
+        items.push(vitro_spike.toolbar.toolbar_item("t_add", "Add", "+", "A", false, false))
+        items.push(vitro_spike.toolbar.toolbar_item("t_dup", "Clone", "D", "D", false, false))
+        items.push(vitro_spike.toolbar.toolbar_item("t_shr", "Share", "^", "", true, false))
+        let tb = vitro_spike.toolbar.toolbar_new(node.id.clone(), node.x, node.y, node.w, node.h, move items)
+        vitro_spike.toolbar.draw_toolbar(tb, cfg, mut reg)
+    } else if node.kind == "NavigationSidebar" {
+        let items: Vec<vitro_spike.sidebar.SidebarItem> = []
+        items.push(vitro_spike.sidebar.sidebar_item("s_home", "Overview", "*", "WORKSPACE", 0))
+        items.push(vitro_spike.sidebar.sidebar_item("s_comp", "Components", "=", "", 12))
+        items.push(vitro_spike.sidebar.sidebar_item("s_tok", "Tokens", "#", "SYSTEM", 0))
+        let sb = vitro_spike.sidebar.sidebar_new(node.id.clone(), node.x, node.y, node.h, node.w, 54.0, move items)
+        if node.value >= 0.5 {
+            sb.collapse_spring.value = 1.0
+            sb.width_spring.value = 54.0
+        }
+        vitro_spike.sidebar.draw_sidebar(sb, cfg, mut reg)
+    }
+}
+
+pub fn update_and_draw_sandbox(
+    mut rt: SandboxRuntime,
+    cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    canvas_x: f32,
+    canvas_y: f32,
+    canvas_w: f32,
+    canvas_h: f32,
+    font_family: i32,
+) -> (bool, str) needs { vitro_spike.host.VitroHost } {
+    rt.anim_time += inp.dt_sec
+    let consumed = false
+    let toast: str = ""
+
+    // Hover detection (top-most node wins)
+    rt.hover_id = ""
+    if !ui_consumed {
+        let n = rt.doc.nodes.len()
+        let k = n
+        while k > 0 {
+            k -= 1
+            let nd = rt.doc.nodes[k]
+            if hit_rect(inp, nd.x, nd.y, nd.w, nd.h) {
+                rt.hover_id = nd.id.clone()
+                break
+            }
+        }
+    }
+
+    // Mouse down: select & start dragging (Design mode) or direct interact (Preview mode)
+    if !ui_consumed && inp.mouse_just_pressed != 0 && hit_rect(inp, canvas_x, canvas_y, canvas_w, canvas_h) {
+        if rt.hover_id.len() > 0 {
+            let idx = find_node_index(rt.doc, rt.hover_id.clone())
+            if idx >= 0 {
+                let u = idx.to_u64()
+                rt.doc.selected_id = rt.doc.nodes[u].id.clone()
+                reg.selected_id = rt.doc.selected_id.clone()
+                consumed = true
+
+                if rt.preview_mode {
+                    // Direct component interaction in Preview mode
+                    let kd = rt.doc.nodes[u].kind
+                    if kd == "GlassToggle" && !rt.doc.nodes[u].disabled {
+                        let nv: f32 = if rt.doc.nodes[u].value >= 0.5 { 0.0 } else { 1.0 }
+                        let _ = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
+                            op: "set_prop", node_id: rt.doc.nodes[u].id.clone(), prop: "value", num_value: nv, str_value: "",
+                        })
+                        rt.dirty = true
+                        toast = "${rt.doc.nodes[u].id}: ${if nv >= 0.5 { "ON" } else { "OFF" }}"
+                    } else if kd == "SegmentedControl" {
+                        let rel = clamp_f32((inp.mouse_x - rt.doc.nodes[u].x) / rt.doc.nodes[u].w, 0.0, 0.999)
+                        let seg_i = (rel * 3.0).to_i32().to_f32()
+                        let _ = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
+                            op: "set_prop", node_id: rt.doc.nodes[u].id.clone(), prop: "selected_index", num_value: seg_i, str_value: "",
+                        })
+                        rt.dirty = true
+                    } else if kd == "GlassTabBar" {
+                        let rel = clamp_f32((inp.mouse_x - rt.doc.nodes[u].x) / rt.doc.nodes[u].w, 0.0, 0.999)
+                        let tab_i = (rel * 4.0).to_i32().to_f32()
+                        let _ = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
+                            op: "set_prop", node_id: rt.doc.nodes[u].id.clone(), prop: "selected_index", num_value: tab_i, str_value: "",
+                        })
+                        rt.dirty = true
+                    } else if kd == "GlassSlider" && !rt.doc.nodes[u].disabled {
+                        let rel = clamp_f32((inp.mouse_x - rt.doc.nodes[u].x) / rt.doc.nodes[u].w, 0.0, 1.0)
+                        let nv = rt.doc.nodes[u].min_val + rel * (rt.doc.nodes[u].max_val - rt.doc.nodes[u].min_val)
+                        let _ = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
+                            op: "set_prop", node_id: rt.doc.nodes[u].id.clone(), prop: "value", num_value: nv, str_value: "",
+                        })
+                        rt.dirty = true
+                    } else if kd == "GlassStepper" && !rt.doc.nodes[u].disabled {
+                        let mid = rt.doc.nodes[u].x + 56.0 + (rt.doc.nodes[u].w - 56.0) * 0.5
+                        let step = if rt.doc.nodes[u].step > 0.0 { rt.doc.nodes[u].step } else { 1.0 }
+                        let nv = clamp_f32(rt.doc.nodes[u].value + (if inp.mouse_x >= mid { step } else { 0.0 - step }), rt.doc.nodes[u].min_val, rt.doc.nodes[u].max_val)
+                        let _ = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
+                            op: "set_prop", node_id: rt.doc.nodes[u].id.clone(), prop: "value", num_value: nv, str_value: "",
+                        })
+                        rt.dirty = true
+                    }
+                } else {
+                    // Design mode: start free drag
+                    rt.dragging_id = rt.doc.nodes[u].id.clone()
+                    rt.drag_offset_x = inp.mouse_x - rt.doc.nodes[u].x
+                    rt.drag_offset_y = inp.mouse_y - rt.doc.nodes[u].y
+                    rt.drag_moved = false
+                }
+            }
+        }
+    }
+
+    // Active drag update
+    if rt.dragging_id.len() > 0 && inp.mouse_down != 0 {
+        let nx = inp.mouse_x - rt.drag_offset_x
+        let ny = inp.mouse_y - rt.drag_offset_y
+        if move_node(mut rt.doc, rt.dragging_id.clone(), nx, ny, canvas_x + 8.0, canvas_y + 8.0, canvas_x + canvas_w - 8.0, canvas_y + canvas_h - 8.0) {
+            rt.drag_moved = true
+            rt.dirty = true
+            consumed = true
+        }
+    }
+    if inp.mouse_just_released != 0 || inp.mouse_down == 0 {
+        if rt.dragging_id.len() > 0 && rt.drag_moved {
+            toast = "Moved ${rt.dragging_id}"
+        }
+        rt.dragging_id = ""
+        rt.drag_moved = false
+    }
+
+    // Keyboard shortcuts when canvas is active (Delete, Ctrl+D duplicate)
+    if !ui_consumed && rt.doc.selected_id.len() > 0 {
+        if inp.key_delete != 0 {
+            let dead = rt.doc.selected_id.clone()
+            let err = apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
+                op: "delete_node", node_id: dead.clone(), prop: "", num_value: 0.0, str_value: "",
+            })
+            if err is .None {
+                rt.dirty = true
+                toast = "Deleted ${dead}"
+            }
+        } else if inp.key_duplicate != 0 {
+            let src_id = rt.doc.selected_id.clone()
+            let nid = duplicate_node(mut rt.doc, src_id)
+            if nid.len() > 0 {
+                rt.dirty = true
+                toast = "Duplicated -> ${nid}"
+            }
+        }
+    }
+
+    // Draw all sandbox nodes
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i]
+        let is_sel = nd.id == rt.doc.selected_id
+        let is_hov = nd.id == rt.hover_id
+        draw_sandbox_node(nd, cfg, mcfg, mut reg, is_sel, is_hov, font_family, rt.anim_time)
+    }
+
+    // Draw selection chrome over the selected node in Design mode
+    if !rt.preview_mode && rt.doc.selected_id.len() > 0 {
+        let idx = find_node_index(rt.doc, rt.doc.selected_id.clone())
+        if idx >= 0 {
+            draw_selection_chrome(rt.doc.nodes[idx.to_u64()], font_family)
+        }
+    }
+
+    (consumed, toast)
+}

@@ -1255,3 +1255,95 @@ test "v072_roast_round2_earlier8_tahoe_proportions" {
     assert(!tf.is_pill)
     assert(sf.field.is_pill)
 }
+
+test "sandbox_all_12_components_crud_and_stable_ids" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let start_n = doc.nodes.len()
+    assert start_n >= 10
+    let kinds = vitro_spike.sandbox.all_component_kinds()
+    assert kinds.len() == 12
+    for i in 0..kinds.len() {
+        let nid = vitro_spike.sandbox.add_node(mut doc, kinds[i].clone(), 300.0 + i.to_f32() * 12.0, 140.0)
+        assert nid.len() > 0
+        assert doc.selected_id == nid
+    }
+    assert doc.nodes.len() == start_n + 12
+
+    // Duplicate & delete verify stable monotonic IDs (never reusing deleted IDs)
+    let sel_before = doc.selected_id.clone()
+    let dup_id = vitro_spike.sandbox.duplicate_node(mut doc, sel_before.clone())
+    assert dup_id.len() > 0
+    assert dup_id != sel_before
+    assert doc.nodes.len() == start_n + 13
+    assert vitro_spike.sandbox.delete_node(mut doc, dup_id.clone())
+    assert doc.nodes.len() == start_n + 12
+    let next_id = vitro_spike.sandbox.add_node(mut doc, "GlassButton", 400.0, 200.0)
+    assert next_id != dup_id
+}
+
+test "sandbox_layout_json_git_diffable_roundtrip" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let _ = vitro_spike.sandbox.add_node(mut doc, "Toolbar", 420.0, 260.0)
+    let _ = vitro_spike.sandbox.add_node(mut doc, "NavigationSidebar", 680.0, 160.0)
+    let pretty = vitro_spike.sandbox.encode_sandbox_pretty(doc)
+    // Pretty-printed & Git-diffable (multi-line indented)
+    assert pretty.contains("\n  ")
+    assert pretty.contains("\"schema_version\": 1")
+    assert pretty.contains("\"btn_1\"")
+    let decoded = std.json.decode<vitro_spike.sandbox.SandboxDocument>(pretty)?
+    assert decoded.schema_version == 1
+    assert decoded.nodes.len() == doc.nodes.len()
+    assert decoded.next_seq == doc.next_seq
+    assert decoded.selected_id == doc.selected_id
+}
+
+test "sandbox_semantic_ops_validation_and_mutation" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+
+    // Valid ComponentMeta prop mutation on GlassButton
+    let e_ok = vitro_spike.sandbox.apply_sandbox_op(mut doc, vitro_spike.ops.SceneOp {
+        op: "set_prop", node_id: "btn_1", prop: "variant", num_value: 3.0, str_value: "",
+    })
+    assert e_ok is .None
+    let bi = vitro_spike.sandbox.find_node_index(doc, "btn_1")
+    assert bi >= 0
+    assert doc.nodes[bi.to_u64()].variant == 3
+
+    // Out-of-range prop must be rejected by ComponentMeta validation
+    let e_oob = vitro_spike.sandbox.apply_sandbox_op(mut doc, vitro_spike.ops.SceneOp {
+        op: "set_prop", node_id: "slider_1", prop: "value", num_value: 999.0, str_value: "",
+    })
+    assert e_oob is .Some(_)
+
+    // Unknown prop must be rejected
+    let e_unk = vitro_spike.sandbox.apply_sandbox_op(mut doc, vitro_spike.ops.SceneOp {
+        op: "set_prop", node_id: "btn_1", prop: "nonexistent_prop", num_value: 1.0, str_value: "",
+    })
+    assert e_unk is .Some(_)
+
+    // Missing node must return NOT_FOUND
+    let e_nf = vitro_spike.sandbox.apply_sandbox_op(mut doc, vitro_spike.ops.SceneOp {
+        op: "delete_node", node_id: "missing_999", prop: "", num_value: 0.0, str_value: "",
+    })
+    assert e_nf is .Some(_)
+}
+
+test "dogfood_studio_shell_bounds_non_overlap" {
+    // 1280x720
+    let (x720, y720, w720, h720) = vitro_spike.inspector.studio_canvas_bounds(1280.0, 720.0)
+    assert x720 >= 250.0
+    assert y720 >= 64.0
+    assert x720 + w720 <= 1280.0 - 306.0
+    assert y720 + h720 <= 720.0 - 44.0
+    assert w720 >= 650.0
+    assert h720 >= 550.0
+
+    // 1920x1080
+    let (x1080, y1080, w1080, h1080) = vitro_spike.inspector.studio_canvas_bounds(1920.0, 1080.0)
+    assert x1080 >= 250.0
+    assert y1080 >= 64.0
+    assert x1080 + w1080 <= 1920.0 - 306.0
+    assert y1080 + h1080 <= 1080.0 - 44.0
+    assert w1080 >= 1300.0
+    assert h1080 >= 900.0
+}

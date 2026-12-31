@@ -1,6 +1,24 @@
-# Vitro (`tesla-gui`) — v0.7.0
+# Vitro (`tesla-gui`) — v0.8.0
 
-GPU-accelerated Liquid Glass UI component library written in **Blood** (`v0.0.28`) with a C11 + `wgpu-native` host (`Vulkan` / `DX12` / `Metal`).
+GPU-accelerated Liquid Glass UI component library & interactive **Tesla Studio** sandbox written in **Blood** (`v0.0.28`) with a C11 + `wgpu-native` host (`Vulkan` / `DX12` / `Metal`).
+
+## What's New in v0.8.0 (Sandbox Canvas + Dogfooded Studio Shell + GPU Budget Optimization)
+- **Interactive Sandbox Canvas (`src/sandbox.blood`)**:
+  - Free-layout canvas hosting all **12 Tesla components** (`GlassSurface`, `GlassButton`, `GlassToggle`, `GlassSlider`, `SegmentedControl`, `GlassTabBar`, `TextField`, `SearchField`, `GlassStepper`, `Menu`, `Toolbar`, `NavigationSidebar`).
+  - Click-to-add from Palette, drag-and-drop repositioning, selection chrome with corner handles & type badge, **Design / Preview** mode toggle, **Duplicate (`Ctrl+D`)**, **Delete (`Del`)**, and **Reset**.
+  - Stable monotonic IDs (`surface_1`, `btn_1`, ...), semantic `SceneOp` validation & mutation (`apply_sandbox_op`), and pretty-printed Git-diffable `layout.json` persistence (saved via `Save` / `Ctrl+S` and auto-restored on launch).
+- **Dogfooded macOS Tahoe Developer Shell (`src/inspector.blood`, `src/main.blood`)**:
+  - Rebuilt the entire host chrome using Tesla's own `GlassMaterial` presets and controls: Top Glass Toolbar (`Tesla Studio`, `Design | Preview`, `Dusk | 4Q | Light | Dark` wallpapers, `Duplicate`, `Delete`, `Save`, `Shot`, `Reset`), Left Frosted Glass Sidebar (`Palette` + `Layers`), Right Frosted Glass Inspector (`Node | Glass | Motion`), and Bottom Tahoe Status Bar (live backend, FPS, `p50`/`p95`, damage mode, node count, selection).
+  - Replaced legacy charcoal debug panels and ASCII labels with crisp Inter typography, SF-style vector icons, and smooth `smoothstep` adaptive glass tinting.
+- **GPU Performance Budget Optimizations (`native/vitro_host.c`, `native/shaders.h`)**:
+  - **Damage-Region Scissor Redraw**: Persistent offscreen composite cache (`G.offscreen_tex`), exact per-frame diff across pills/rects/glyphs, dirty-batch filtering, and `wgpuRenderPassEncoderSetScissorRect` partial composite pass.
+  - **Zero-Shader Background Blit (`CopyTextureToTexture`)**: Copies cached `T_scene` directly into `G.offscreen_tex` (full frame or damage rect) via `wgpuCommandEncoderCopyTextureToTexture`, cutting full-frame blit from `9.45 ms` to `1.08 ms` (-88.6%).
+  - **Shader & Pass Culling**: Tightened dynamic pill quad expansion, gated `exp()` shadow math inside `if (d > -1.0)`, added interior blur fast-path, and skipped `glass_inst_pipe`/`glass_grp_pipe`/`glass_lens_pipe` when counts are 0.
+  - **1920×1080 llvmpipe Vulkan Benchmarks (v0.8.0 vs v0.7.2)**:
+    - Full cached frame: **`p50 = 32.54 ms`** (`30.73 FPS`, **-21.9% vs v0.7.2 `41.65 ms`**).
+    - Damage-region drag: **`p50 = 2.91 ms`** (`343.36 FPS`, **14.3× faster than v0.7.2**, `29/30` partial scissor hits).
+    - Per-pass (Full): `blit=1.08 ms`, `glass=22.55 ms`, `ui_rect=10.01 ms`, `glyph=0.82 ms`.
+    - Per-pass (Damage): `blit=0.04 ms`, `glass=0.42 ms`, `ui_rect=0.21 ms`, `glyph=0.09 ms`.
 
 ## What's New in v0.7.0
 - **Review-8 Fixes**:
