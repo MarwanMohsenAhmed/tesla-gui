@@ -1,14 +1,20 @@
 namespace vitro_spike.toolbar
 
-// Component #11: Toolbar (v0.8.0 — Ship Round 6 Stage 1: HIG / SwiftUI Liquid Glass Toolbar)
-// - Semantically grouped floating Adaptive Chrome Liquid Glass capsules (Tool cluster + Action/Search cluster)
-//   with grounded glass shadows, dual-lobe specular rims, pointer-driven shimmer, and 10px breathing gap,
+// Component #11: Toolbar (v0.8.1 — Ship Round 6 Stage 2: macOS 26 Liquid Glass Twin)
+// - Semantically grouped floating Adaptive Liquid Glass capsules (Tool cluster + Action cluster +
+//   detached Search role capsule) with GlassEffectContainer / glassEffectUnion morphing,
+//   grounded glass shadows, dual-lobe specular rims, pointer-driven shimmer, and 10px breathing gap,
+// - True LENS_ROLE_CAPSULE refracting LiquidLens active tool pill with velocity/press-driven
+//   lens_blend lift & specular rim (0 idle lift rects for <1% Vega 11 GPU),
+// - Custom SwiftUI .tint(_:), Regular/Clear/Chrome material variants, & .glassProminent CTA item,
 // - Content-aware HIG item sizing (icon-only 36px, labeled 64..128px with tail ellipsis, search 96..136px),
 // - Full 13-glyph SF-style vector icon set (1:1 parity with Menu overflow),
+// - Full RTL layout & keyboard mirroring (propagated to overflow Menu),
 // - SwiftUI Spring(duration:bounce:) sliding active pill, responsive width reflow, hover wash & press cushion,
 // - Live keyboard shortcuts (Cmd/Ctrl+key + focused bare tool keys), disabled-skipping nav (Arrows + Home/End),
+//   and preserved Enter/Space item activation,
 // - Full Accessibility: light/dark backdrop polarity, Reduce Transparency, Increase Contrast,
-//   Reduce Motion (critical damping), Tinted Mode, Focus Ring, and overflow Menu env propagation.
+//   Reduce Motion (critical damping + zero necking), Tinted Mode, Focus Ring, and overflow Menu env sync.
 
 pub struct ToolbarItem {
     pub id: str,
@@ -43,6 +49,21 @@ pub struct ToolbarState {
     pub ptr_norm_x: f32,
     pub ptr_norm_y: f32,
     pub env: vitro_spike.material.GlassAppearanceEnv,
+    // Ship Round 6 Stage 2 Liquid Glass Twin additions:
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+    pub lens_spring: vitro_spike.spring.Spring1D,
+    pub material_preset: i32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub prominent_index: i32,
+    pub detach_search_pill: bool,
+    pub rtl: bool,
 }
 
 fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
@@ -55,6 +76,10 @@ fn min_f32(a: f32, b: f32) -> f32 {
 
 fn max_f32(a: f32, b: f32) -> f32 {
     if a > b { a } else { b }
+}
+
+fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
 }
 
 fn ascii_upper(b: i32) -> i32 {
@@ -139,15 +164,33 @@ pub fn toolbar_item_width(it: ToolbarItem) -> f32 {
 fn group_split_index() -> u64 { 3 }
 fn cluster_gap() -> f32 { 10.0 }
 
-pub fn compute_visible_count_for(items: Vec<ToolbarItem>, avail_w: f32, freedom_mode: i32, font_family: i32) -> i32 {
+fn has_detached_search_at(items: Vec<ToolbarItem>, vis_count: i32, freedom_mode: i32, detach_search: bool) -> bool {
+    if !detach_search || freedom_mode == 2 || freedom_mode == 3 || vis_count <= 1 {
+        return false
+    }
+    let last_i = (vis_count - 1).to_u64()
+    if last_i >= items.len() {
+        return false
+    }
+    items[last_i].is_search
+}
+
+pub fn compute_visible_count_with_detach(
+    items: Vec<ToolbarItem>,
+    avail_w: f32,
+    freedom_mode: i32,
+    font_family: i32,
+    detach_search: bool,
+) -> i32 {
     let n = items.len().to_i32()
     if n <= 0 { return 0 }
     if freedom_mode == 2 || freedom_mode == 3 {
         return n
     }
+    let last_is_detached_search = detach_search && items.len() > 1 && items[items.len() - 1].is_search
     let total_all: f32 = 10.0
     for i in 0..items.len() {
-        if i == group_split_index() {
+        if i == group_split_index() || (last_is_detached_search && i == items.len() - 1 && i != group_split_index()) {
             total_all = total_all + cluster_gap() + 6.0
         }
         total_all = total_all + toolbar_item_width_for(items[i], font_family) + 4.0
@@ -160,7 +203,8 @@ pub fn compute_visible_count_for(items: Vec<ToolbarItem>, avail_w: f32, freedom_
     let used: f32 = 0.0
     let vis: i32 = 0
     for i in 0..items.len() {
-        let extra = if i == group_split_index() { cluster_gap() + 6.0 } else { 0.0 }
+        let is_det = detach_search && i > 0 && items[i].is_search && i != group_split_index()
+        let extra = if i == group_split_index() || is_det { cluster_gap() + 6.0 } else { 0.0 }
         let iw = toolbar_item_width_for(items[i], font_family) + 4.0 + extra
         if used + iw <= budget {
             used = used + iw
@@ -170,6 +214,10 @@ pub fn compute_visible_count_for(items: Vec<ToolbarItem>, avail_w: f32, freedom_
         }
     }
     if vis < 1 { 1 } else { vis }
+}
+
+pub fn compute_visible_count_for(items: Vec<ToolbarItem>, avail_w: f32, freedom_mode: i32, font_family: i32) -> i32 {
+    compute_visible_count_with_detach(items, avail_w, freedom_mode, font_family, true)
 }
 
 // Computes how many items fit in the current toolbar width before spilling into the overflow Menu.
@@ -200,7 +248,7 @@ pub fn toolbar_new(
 ) -> ToolbarState {
     let cfg = vitro_spike.meta.default_toolbar_config()
     cfg.width = width
-    let vis = compute_visible_count_for(items, width, cfg.freedom_mode, 0)
+    let vis = compute_visible_count_with_detach(items, width, cfg.freedom_mode, 0, true)
     let ov_items = rebuild_overflow_items(items, vis)
     let ov_menu = vitro_spike.menu.menu_new(
         "${id}_overflow", "...", x + width - height, y, height, height, 196.0, move ov_items,
@@ -228,12 +276,58 @@ pub fn toolbar_new(
         ptr_norm_x: 0.5,
         ptr_norm_y: 0.5,
         env: vitro_spike.material.default_glass_env(),
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+        lens_spring: vitro_spike.spring.preset_toolbar_lens(0.0),
+        material_preset: vitro_spike.material.MATERIAL_CHROME,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.50,
+        tint_b: 1.00,
+        prominent_index: -1,
+        detach_search_pill: true,
+        rtl: false,
     }
 }
 
 pub fn set_toolbar_env(mut tb: ToolbarState, env: vitro_spike.material.GlassAppearanceEnv) {
     tb.env = env
     tb.overflow_menu.env = env
+}
+
+pub fn set_toolbar_group(mut tb: ToolbarState, group_id: i32, union_id: i32) {
+    tb.group_id = group_id
+    tb.union_id = union_id
+    tb.in_group = group_id > 0
+    tb.overflow_menu.group_id = group_id
+}
+
+pub fn set_toolbar_material(mut tb: ToolbarState, preset: i32) {
+    tb.material_preset = preset
+}
+
+pub fn set_toolbar_tint(mut tb: ToolbarState, use_custom: bool, r: f32, g: f32, b: f32) {
+    tb.use_custom_tint = use_custom
+    tb.tint_r = clamp_f32(r, 0.0, 1.0)
+    tb.tint_g = clamp_f32(g, 0.0, 1.0)
+    tb.tint_b = clamp_f32(b, 0.0, 1.0)
+    vitro_spike.menu.set_menu_tint(mut tb.overflow_menu, use_custom, tb.tint_r, tb.tint_g, tb.tint_b)
+}
+
+pub fn set_toolbar_prominent_index(mut tb: ToolbarState, idx: i32) {
+    tb.prominent_index = idx
+}
+
+pub fn set_toolbar_detach_search(mut tb: ToolbarState, detach: bool) {
+    tb.detach_search_pill = detach
+}
+
+pub fn set_toolbar_rtl(mut tb: ToolbarState, rtl: bool) {
+    tb.rtl = rtl
+    vitro_spike.menu.set_menu_rtl(mut tb.overflow_menu, rtl)
 }
 
 pub fn reposition_toolbar(mut tb: ToolbarState, x: f32, y: f32, width: f32, height: f32) {
@@ -244,12 +338,13 @@ pub fn reposition_toolbar(mut tb: ToolbarState, x: f32, y: f32, width: f32, heig
     tb.width_spring.value = width
     tb.width_spring.target = width
     tb.width_spring.velocity = 0.0
-    let vis_count = compute_visible_count_for(tb.items, width, tb.cfg.freedom_mode, tb.font_family)
+    let vis_count = compute_visible_count_with_detach(tb.items, width, tb.cfg.freedom_mode, tb.font_family, tb.detach_search_pill)
     let needed = tb.items.len().to_i32() - vis_count
     if needed > 0 {
         tb.overflow_menu.items = rebuild_overflow_items(tb.items, vis_count)
         tb.overflow_menu.cfg.item_count = needed
-        vitro_spike.menu.reposition_menu(mut tb.overflow_menu, x + width - height, y, height, height)
+        let ov_x = if tb.rtl { x } else { x + width - height }
+        vitro_spike.menu.reposition_menu(mut tb.overflow_menu, ov_x, y, height, height)
     } else {
         tb.overflow_menu.items = Vec.new()
         tb.overflow_menu.cfg.item_count = 0
@@ -264,6 +359,8 @@ pub fn is_toolbar_animating(tb: ToolbarState) -> bool {
     vitro_spike.spring.is_moving(tb.focus_spring) ||
     vitro_spike.spring.is_moving(tb.hover_spring) ||
     vitro_spike.spring.is_moving(tb.press_spring) ||
+    vitro_spike.spring.is_moving(tb.merge_spring) ||
+    vitro_spike.spring.is_moving(tb.lens_spring) ||
     vitro_spike.menu.is_menu_animating(tb.overflow_menu)
 }
 
@@ -280,8 +377,30 @@ pub fn toolbar_bounds(tb: ToolbarState) -> (f32, f32, f32, f32) {
     }
 }
 
+pub fn toolbar_edge_distance(a: ToolbarState, b: ToolbarState) -> f32 {
+    let (ax, ay, aw, ah) = toolbar_bounds(a)
+    let (bx, by, bw, bh) = toolbar_bounds(b)
+    let acx = ax + aw * 0.5
+    let acy = ay + ah * 0.5
+    let bcx = bx + bw * 0.5
+    let bcy = by + bh * 0.5
+    let dx = abs_f32(acx - bcx) - (aw * 0.5 + bw * 0.5)
+    let dy = abs_f32(acy - bcy) - (ah * 0.5 + bh * 0.5)
+    let ex = if dx > 0.0 { dx } else { 0.0 }
+    let ey = if dy > 0.0 { dy } else { 0.0 }
+    let sq = ex * ex + ey * ey
+    if sq <= 0.0001 {
+        return 0.0
+    }
+    let g = ex + ey
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
+}
+
 pub fn toolbar_damage_rect(tb: ToolbarState) -> (f32, f32, f32, f32) {
-    let pad: f32 = 12.0
+    let extra_pad: f32 = if tb.focus_spring.value > 0.01 || tb.lens_spring.value > 0.02 { 4.0 } else { 0.0 }
+    let pad: f32 = 12.0 + extra_pad
     let (bx, by, bw, bh) = toolbar_bounds(tb)
     let min_x = bx - pad
     let min_y = by - pad
@@ -297,7 +416,7 @@ pub fn toolbar_damage_rect(tb: ToolbarState) -> (f32, f32, f32, f32) {
     (min_x, min_y, max_x - min_x, max_y - min_y)
 }
 
-fn item_slot_rect(tb: ToolbarState, idx: u64) -> (f32, f32, f32, f32) {
+fn item_slot_rect_for_vis(tb: ToolbarState, idx: u64, vis_count: i32) -> (f32, f32, f32, f32) {
     if tb.cfg.freedom_mode == 2 {
         (tb.x + 6.0, tb.y + 6.0 + idx.to_f32() * 34.0, 106.0, 28.0)
     } else if tb.cfg.freedom_mode == 3 {
@@ -305,21 +424,37 @@ fn item_slot_rect(tb: ToolbarState, idx: u64) -> (f32, f32, f32, f32) {
         let row = (idx / 2).to_f32()
         (tb.x + 6.0 + col * 94.0, tb.y + 6.0 + row * 34.0, 90.0, 28.0)
     } else {
+        let det_search = has_detached_search_at(tb.items, vis_count, tb.cfg.freedom_mode, tb.detach_search_pill)
+        let det_idx: u64 = if det_search { (vis_count - 1).to_u64() } else { 999999 }
         let cx = tb.x + 5.0
         for i in 0..idx {
             cx = cx + toolbar_item_width_for(tb.items[i], tb.font_family) + 4.0
-            if i + 1 == group_split_index() {
+            let next_i = i + 1
+            if next_i == group_split_index() || (det_search && next_i == det_idx && next_i != group_split_index()) {
                 cx = cx + cluster_gap() + 6.0
             }
         }
-        (cx, tb.y + 3.0, toolbar_item_width_for(tb.items[idx], tb.font_family), tb.height - 6.0)
+        let iw = toolbar_item_width_for(tb.items[idx], tb.font_family)
+        let rx = if tb.rtl {
+            tb.x + tb.width_spring.value - (cx - tb.x) - iw
+        } else {
+            cx
+        }
+        (rx, tb.y + 3.0, iw, tb.height - 6.0)
     }
 }
 
-fn cluster_end_x(tb: ToolbarState, start_idx: u64, end_idx: u64) -> (f32, f32) {
-    let (x0, _, _, _) = item_slot_rect(tb, start_idx)
-    let (x1, _, w1, _) = item_slot_rect(tb, end_idx - 1)
-    (x0 - 5.0, (x1 + w1 + 5.0) - (x0 - 5.0))
+fn item_slot_rect(tb: ToolbarState, idx: u64) -> (f32, f32, f32, f32) {
+    let vis_count = compute_visible_count_with_detach(tb.items, tb.width_spring.value, tb.cfg.freedom_mode, tb.font_family, tb.detach_search_pill)
+    item_slot_rect_for_vis(tb, idx, vis_count)
+}
+
+fn cluster_end_x(tb: ToolbarState, start_idx: u64, end_idx: u64, vis_count: i32) -> (f32, f32) {
+    let (x0, _, w0, _) = item_slot_rect_for_vis(tb, start_idx, vis_count)
+    let (x1, _, w1, _) = item_slot_rect_for_vis(tb, end_idx - 1, vis_count)
+    let left_x = min_f32(x0, x1) - 5.0
+    let right_x = max_f32(x0 + w0, x1 + w1) + 5.0
+    (left_x, right_x - left_x)
 }
 
 fn next_enabled_tb_index(items: Vec<ToolbarItem>, vis_count: i32, cur: i32, dir: i32) -> i32 {
@@ -367,26 +502,38 @@ pub fn update_toolbar_with_env(
     vitro_spike.spring.retune_accessible(mut tb.hover_spring, 0.18, 0.14, env.reduce_motion)
     vitro_spike.spring.retune_accessible(mut tb.press_spring, 0.16, 0.26, env.reduce_motion)
     vitro_spike.spring.retune_accessible(mut tb.focus_spring, 0.26, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut tb.merge_spring, 0.30, 0.20, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut tb.lens_spring, 0.22, 0.24, env.reduce_motion)
 
     vitro_spike.spring.retarget(mut tb.width_spring, tb.cfg.width)
     vitro_spike.spring.step(mut tb.width_spring, inp.dt_sec)
 
-    let vis_count = compute_visible_count_for(tb.items, tb.width_spring.value, tb.cfg.freedom_mode, tb.font_family)
+    let vis_count = compute_visible_count_with_detach(tb.items, tb.width_spring.value, tb.cfg.freedom_mode, tb.font_family, tb.detach_search_pill)
     let has_overflow = vis_count < tb.items.len().to_i32()
 
-    // Sync overflow menu items, env, & circular trigger position when narrow
+    // Sync overflow menu items, env, RTL, tint, & circular trigger position when narrow
     tb.overflow_menu.disabled = tb.disabled
     tb.overflow_menu.font_family = tb.font_family
+    tb.overflow_menu.rtl = tb.rtl
+    tb.overflow_menu.use_custom_tint = tb.use_custom_tint
+    tb.overflow_menu.tint_r = tb.tint_r
+    tb.overflow_menu.tint_g = tb.tint_g
+    tb.overflow_menu.tint_b = tb.tint_b
     if has_overflow {
         let needed = tb.items.len().to_i32() - vis_count
         if tb.overflow_menu.items.len().to_i32() != needed {
             tb.overflow_menu.items = rebuild_overflow_items(tb.items, vis_count)
             tb.overflow_menu.cfg.item_count = needed
         }
-        let (last_x, _, last_w, _) = item_slot_rect(tb, (vis_count - 1).to_u64())
-        let min_ov_x = last_x + last_w + 10.0
-        let max_ov_x = max_f32(min_ov_x, tb.x + tb.width_spring.value - tb.height)
-        let ov_x = min_f32(last_x + last_w + 13.0, max_ov_x)
+        let (last_x, _, last_w, _) = item_slot_rect_for_vis(tb, (vis_count - 1).to_u64(), vis_count)
+        let ov_x: f32 = if tb.rtl {
+            let max_ov = last_x - tb.height - 10.0
+            max_f32(tb.x, max_ov)
+        } else {
+            let min_ov_x = last_x + last_w + 10.0
+            let max_ov_x = max_f32(min_ov_x, tb.x + tb.width_spring.value - tb.height)
+            min_f32(last_x + last_w + 13.0, max_ov_x)
+        }
         vitro_spike.menu.reposition_menu(mut tb.overflow_menu, ov_x, tb.y, tb.height, tb.height)
         let (mc, mcons) = vitro_spike.menu.update_menu_with_env(mut tb.overflow_menu, inp, ui_consumed, env)
         if mc { changed = true }
@@ -423,7 +570,7 @@ pub fn update_toolbar_with_env(
         let lim = vis_count.to_u64()
         for i in 0..lim {
             if !tb.items[i].disabled {
-                let (ix, iy, iw, ih) = item_slot_rect(tb, i)
+                let (ix, iy, iw, ih) = item_slot_rect_for_vis(tb, i, vis_count)
                 if inp.mouse_x >= ix && inp.mouse_x <= ix + iw && inp.mouse_y >= iy && inp.mouse_y <= iy + ih {
                     tb.hovered_index = i.to_i32()
                     if inp.mouse_down != 0 {
@@ -456,10 +603,26 @@ pub fn update_toolbar_with_env(
         }
     }
 
-    // Keyboard navigation when Tab-focused (skips disabled items; supports vertical/grid & Home/End)
+    // Keyboard navigation when Tab-focused (skips disabled items; supports RTL, vertical/grid, Home/End,
+    // and preserves Enter/Space item activation)
     if !tb.disabled && tb.focused && !consumed && !ui_consumed && vis_count > 0 {
         let is_vertical = tb.cfg.freedom_mode == 2
         let is_grid = tb.cfg.freedom_mode == 3
+        let key_fwd = if is_vertical {
+            inp.key_right != 0 || inp.key_down != 0
+        } else if tb.rtl {
+            inp.key_left != 0
+        } else {
+            inp.key_right != 0
+        }
+        let key_bwd = if is_vertical {
+            inp.key_left != 0 || inp.key_up != 0
+        } else if tb.rtl {
+            inp.key_right != 0
+        } else {
+            inp.key_left != 0
+        }
+
         if inp.key_home != 0 {
             let first = next_enabled_tb_index(tb.items, vis_count, -1, 1)
             if first >= 0 {
@@ -474,14 +637,14 @@ pub fn update_toolbar_with_env(
                 changed = true
                 consumed = true
             }
-        } else if inp.key_right != 0 || (is_vertical && inp.key_down != 0) {
+        } else if key_fwd {
             let nxt = next_enabled_tb_index(tb.items, vis_count, tb.cfg.active_index, 1)
             if nxt >= 0 {
                 tb.cfg.active_index = nxt
                 changed = true
                 consumed = true
             }
-        } else if inp.key_left != 0 || (is_vertical && inp.key_up != 0) {
+        } else if key_bwd {
             let prv = next_enabled_tb_index(tb.items, vis_count, tb.cfg.active_index, -1)
             if prv >= 0 {
                 tb.cfg.active_index = prv
@@ -509,6 +672,7 @@ pub fn update_toolbar_with_env(
             changed = true
             consumed = true
         } else if inp.key_enter != 0 || inp.key_activate != 0 {
+            // Preserved Enter / Space activation contract
             let ai_i = clamp_f32(tb.cfg.active_index.to_f32(), 0.0, (vis_count - 1).to_f32()).to_i64().to_u64()
             if !tb.items[ai_i].disabled {
                 tb.just_triggered_id = tb.items[ai_i].id.clone()
@@ -524,10 +688,18 @@ pub fn update_toolbar_with_env(
     vitro_spike.spring.retarget(mut tb.press_spring, if tb.pressed_index >= 0 { 1.0 } else { 0.0 })
     vitro_spike.spring.retarget(mut tb.focus_spring, if tb.focused && !tb.disabled { 1.0 } else { 0.0 })
 
+    // LiquidLens lift blend activates while sliding or pressing the active tool pill, settling to 0 at idle
+    let active_sliding = vitro_spike.spring.is_moving(tb.active_spring)
+    let active_pressed = tb.pressed_index >= 0 && tb.pressed_index == tb.cfg.active_index
+    let lens_target: f32 = if !tb.disabled && (active_sliding || active_pressed) { 1.0 } else { 0.0 }
+    vitro_spike.spring.retarget(mut tb.lens_spring, lens_target)
+
     vitro_spike.spring.step(mut tb.active_spring, inp.dt_sec)
     vitro_spike.spring.step(mut tb.hover_spring, inp.dt_sec)
     vitro_spike.spring.step(mut tb.press_spring, inp.dt_sec)
     vitro_spike.spring.step(mut tb.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut tb.merge_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut tb.lens_spring, inp.dt_sec)
 
     (changed, consumed)
 }
@@ -673,12 +845,21 @@ fn draw_glass_capsule(
     disabled: bool,
     ptr_nx: f32,
     ptr_ny: f32,
+    material_preset: i32,
+    merge_k: f32,
+    group_id: i32,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     env: vitro_spike.material.GlassAppearanceEnv,
 ) needs { vitro_spike.host.VitroHost } {
-    vitro_spike.material.push_glass_shadow(x, y, w, h, radius, hov, prs * 0.4, disabled, false, env)
+    let cap_preset = if material_preset == vitro_spike.material.MATERIAL_LIQUID_LENS || material_preset == vitro_spike.material.MATERIAL_PROMINENT {
+        vitro_spike.material.MATERIAL_CHROME
+    } else {
+        material_preset
+    }
+    let is_clear = cap_preset == vitro_spike.material.MATERIAL_CLEAR
+    vitro_spike.material.push_glass_shadow(x, y, w, h, radius, hov, prs * 0.4, disabled, is_clear, env)
     let mat = vitro_spike.material.resolve_adaptive_material(
-        vitro_spike.material.MATERIAL_CHROME,
+        cap_preset,
         glass_cfg,
         1.0,
         prs * 0.35,
@@ -686,6 +867,7 @@ fn draw_glass_capsule(
         foc,
         env,
     )
+    let eff_k: f32 = if env.reduce_motion { 0.0 } else { merge_k }
     let pill = vitro_spike.material.build_pill(
         mat,
         x + w * 0.5,
@@ -696,10 +878,11 @@ fn draw_glass_capsule(
         prs * 0.35,
         hov,
         foc,
-        0.0,
+        eff_k,
         sel,
         if disabled { 1 } else { 0 },
     )
+    pill.group_id = if group_id > 0 { group_id } else { 0 }
     vitro_spike.host.VitroHost.push_pill(pill)
     vitro_spike.material.push_material_veil(mat, x, y, w, h, radius, 1.0, 1.0)
     vitro_spike.material.push_specular_rim(x, y, w, h, radius, mat.rim_intensity, hov, prs * 0.5, disabled, env)
@@ -708,23 +891,65 @@ fn draw_glass_capsule(
     }
 }
 
+// Ship Round 6 Stage 2: True LENS_ROLE_CAPSULE refracting LiquidLens active tool pill
 fn draw_active_tool_pill(
     x: f32,
     y: f32,
     w: f32,
     h: f32,
     prs: f32,
+    lens_blend: f32,
     disabled: bool,
+    use_custom_tint: bool,
+    tint_r: f32,
+    tint_g: f32,
+    tint_b: f32,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     env: vitro_spike.material.GlassAppearanceEnv,
 ) needs { vitro_spike.host.VitroHost } {
     let rad = h * 0.5
     let light_bg = vitro_spike.material.is_light_backdrop(env)
-    vitro_spike.material.push_lens_lift_shadow(x + w * 0.5, y + h * 0.5, w, h, rad, 0.35, disabled, env)
-    let (fr, fg, fb, fa, br, bg, bb, ba) = vitro_spike.material.adaptive_selection_backing_rgba(0.14, 0.50, 1.00, 0.35, disabled, env)
-    // Blend Tahoe accent blue with adaptive selection backing for crisp readability on light & dark backdrops
-    let r: f32 = if light_bg { fr * 0.72 + 0.14 * 0.28 } else { 0.14 * 0.78 + fr * 0.22 }
-    let g: f32 = if light_bg { fg * 0.72 + 0.50 * 0.28 } else { 0.50 * 0.78 + fg * 0.22 }
-    let b: f32 = if light_bg { fb * 0.72 + 1.00 * 0.28 } else { 1.00 * 0.78 + fb * 0.22 }
+    let lb = clamp_f32(lens_blend, 0.0, 1.0)
+    let tr_acc: f32 = if use_custom_tint { tint_r } else { 0.14 }
+    let tg_acc: f32 = if use_custom_tint { tint_g } else { 0.50 }
+    let tb_acc: f32 = if use_custom_tint { tint_b } else { 1.00 }
+
+    // Lifted LiquidLens micro-shadow (emits 0 rects at idle when lb <= 0.02)
+    vitro_spike.material.push_lens_lift_shadow(x + w * 0.5, y + h * 0.5, w, h, rad, lb, disabled, env)
+
+    // Refracting LENS_ROLE_CAPSULE glass pill
+    let lens_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
+        vitro_spike.material.LENS_ROLE_CAPSULE,
+        lb,
+        glass_cfg,
+        1.0,
+        prs * 0.45 + lb * 0.35,
+        0.0,
+        0.0,
+        env,
+    )
+    lens_mat = vitro_spike.material.with_tint(lens_mat, tr_acc, tg_acc, tb_acc)
+    let lens_pill = vitro_spike.material.build_pill(
+        lens_mat,
+        x + w * 0.5,
+        y + h * 0.5,
+        w * 0.5,
+        h * 0.5,
+        rad,
+        prs * 0.45,
+        0.0,
+        0.0,
+        0.0,
+        0,
+        if disabled { 1 } else { 0 },
+    )
+    vitro_spike.host.VitroHost.push_pill(lens_pill)
+
+    // Adaptive selection backing tinted with system/custom accent
+    let (fr, fg, fb, fa, br, bg, bb, ba) = vitro_spike.material.adaptive_selection_backing_rgba(tr_acc, tg_acc, tb_acc, lb, disabled, env)
+    let r: f32 = if light_bg { fr * 0.72 + tr_acc * 0.28 } else { tr_acc * 0.78 + fr * 0.22 }
+    let g: f32 = if light_bg { fg * 0.72 + tg_acc * 0.28 } else { tg_acc * 0.78 + fg * 0.22 }
+    let b: f32 = if light_bg { fb * 0.72 + tb_acc * 0.28 } else { tb_acc * 0.78 + fb * 0.22 }
     let a: f32 = clamp_f32((if light_bg { fa } else { max_f32(fa, 0.56) }) + prs * 0.10, 0.0, 0.96)
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
         x: x, y: y, w: w, h: h, radius: rad,
@@ -733,6 +958,55 @@ fn draw_active_tool_pill(
         br: br, bg: bg, bb: bb, ba: max_f32(ba, 0.42),
         _pad0: 0.0, _pad1: 0.0,
     })
+    vitro_spike.material.push_specular_rim(x, y, w, h, rad, lens_mat.rim_intensity, lb * 0.4, prs * 0.5, disabled, env)
+}
+
+// Ship Round 6 Stage 2: Prominent primary toolbar item (NSToolbarItem.style = .prominent / .glassProminent)
+fn draw_prominent_tool_pill(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    hov: f32,
+    prs: f32,
+    disabled: bool,
+    use_custom_tint: bool,
+    tint_r: f32,
+    tint_g: f32,
+    tint_b: f32,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let rad = h * 0.5
+    let mat = vitro_spike.material.resolve_adaptive_material(
+        vitro_spike.material.MATERIAL_PROMINENT,
+        glass_cfg,
+        1.0,
+        prs * 0.55,
+        hov,
+        0.0,
+        env,
+    )
+    if use_custom_tint {
+        mat = vitro_spike.material.with_tint(mat, tint_r, tint_g, tint_b)
+    }
+    let pill = vitro_spike.material.build_pill(
+        mat,
+        x + w * 0.5,
+        y + h * 0.5,
+        w * 0.5,
+        h * 0.5,
+        rad,
+        prs * 0.55,
+        hov,
+        0.0,
+        0.0,
+        0,
+        if disabled { 1 } else { 0 },
+    )
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.material.push_prominent_interaction_overlay(x, y, w, h, rad, hov, prs, disabled)
+    vitro_spike.material.push_specular_rim(x, y, w, h, rad, mat.rim_intensity, hov, prs * 0.6, disabled, env)
 }
 
 pub fn draw_toolbar(
@@ -752,59 +1026,85 @@ pub fn draw_toolbar_with_env(
     let (bx, by, bw, bh) = toolbar_bounds(tb)
     vitro_spike.meta.register_node(mut reg, tb.id, "Toolbar", bx, by, bw, bh)
 
-    let vis_count = compute_visible_count_for(tb.items, tb.width_spring.value, tb.cfg.freedom_mode, tb.font_family)
+    let vis_count = compute_visible_count_with_detach(tb.items, tb.width_spring.value, tb.cfg.freedom_mode, tb.font_family, tb.detach_search_pill)
     let has_overflow = vis_count < tb.items.len().to_i32()
     let foc = clamp_f32(tb.focus_spring.value, 0.0, 1.0)
     let hov = clamp_f32(tb.hover_spring.value, 0.0, 1.0)
     let prs = clamp_f32(tb.press_spring.value, 0.0, 1.0)
+    let lens_b = clamp_f32(tb.lens_spring.value, 0.0, 1.0)
+    let merge_k = clamp_f32(tb.merge_spring.value, 0.0, 24.0)
     let sel_i: i32 = if reg.selected_id == tb.id { 1 } else { 0 }
     let lim = vis_count.to_u64()
     let light_bg = vitro_spike.material.is_light_backdrop(env)
+    let det_search = has_detached_search_at(tb.items, vis_count, tb.cfg.freedom_mode, tb.detach_search_pill)
+    let non_search_lim: u64 = if det_search { lim - 1 } else { lim }
 
-    // 1. Floating Tahoe Grouped Adaptive Glass Capsules + Focus Ring
+    // 1. Floating Tahoe Grouped Adaptive Glass Capsules + Detached Search Capsule + Focus Ring
     if tb.cfg.freedom_mode == 2 || tb.cfg.freedom_mode == 3 {
-        draw_glass_capsule(bx, by, bw, bh, 15.0, hov * 0.28, prs, foc, sel_i, tb.disabled, tb.ptr_norm_x, tb.ptr_norm_y, glass_cfg, env)
+        draw_glass_capsule(bx, by, bw, bh, 15.0, hov * 0.28, prs, foc, sel_i, tb.disabled, tb.ptr_norm_x, tb.ptr_norm_y, tb.material_preset, merge_k, tb.group_id, glass_cfg, env)
         vitro_spike.material.push_focus_ring(bx, by, bw, bh, 15.0, foc, false, env)
     } else if lim > 0 {
-        let g1_end = if lim < group_split_index() { lim } else { group_split_index() }
-        let (g1x, g1w) = cluster_end_x(tb, 0, g1_end)
         let cap_rad = tb.height * 0.5
-        let g1_foc: f32 = if tb.cfg.active_index < g1_end.to_i32() { foc } else { 0.0 }
-        draw_glass_capsule(g1x, tb.y, g1w, tb.height, cap_rad, hov * 0.28, prs, g1_foc, sel_i, tb.disabled, tb.ptr_norm_x, tb.ptr_norm_y, glass_cfg, env)
-        vitro_spike.material.push_focus_ring(g1x, tb.y, g1w, tb.height, cap_rad, g1_foc, false, env)
+        if non_search_lim > 0 {
+            let g1_end = if non_search_lim < group_split_index() { non_search_lim } else { group_split_index() }
+            let (g1x, g1w) = cluster_end_x(tb, 0, g1_end, vis_count)
+            let g1_foc: f32 = if tb.cfg.active_index >= 0 && tb.cfg.active_index < g1_end.to_i32() { foc } else { 0.0 }
+            draw_glass_capsule(g1x, tb.y, g1w, tb.height, cap_rad, hov * 0.28, prs, g1_foc, sel_i, tb.disabled, tb.ptr_norm_x, tb.ptr_norm_y, tb.material_preset, merge_k, tb.group_id, glass_cfg, env)
+            vitro_spike.material.push_focus_ring(g1x, tb.y, g1w, tb.height, cap_rad, g1_foc, false, env)
 
-        if lim > group_split_index() {
-            let (g2x, g2w) = cluster_end_x(tb, group_split_index(), lim)
-            let g2_foc: f32 = if tb.cfg.active_index >= group_split_index().to_i32() { foc } else { 0.0 }
-            draw_glass_capsule(g2x, tb.y, g2w, tb.height, cap_rad, hov * 0.22, prs, g2_foc, 0, tb.disabled, tb.ptr_norm_x, tb.ptr_norm_y, glass_cfg, env)
-            vitro_spike.material.push_focus_ring(g2x, tb.y, g2w, tb.height, cap_rad, g2_foc, false, env)
+            if non_search_lim > group_split_index() {
+                let (g2x, g2w) = cluster_end_x(tb, group_split_index(), non_search_lim, vis_count)
+                let g2_foc: f32 = if tb.cfg.active_index >= group_split_index().to_i32() && tb.cfg.active_index < non_search_lim.to_i32() { foc } else { 0.0 }
+                draw_glass_capsule(g2x, tb.y, g2w, tb.height, cap_rad, hov * 0.22, prs, g2_foc, 0, tb.disabled, tb.ptr_norm_x, tb.ptr_norm_y, tb.material_preset, merge_k, tb.group_id, glass_cfg, env)
+                vitro_spike.material.push_focus_ring(g2x, tb.y, g2w, tb.height, cap_rad, g2_foc, false, env)
+            }
+        }
+
+        // Detached macOS 26 Search role Liquid Glass capsule
+        if det_search {
+            let s_idx = lim - 1
+            let (sx, sw) = cluster_end_x(tb, s_idx, lim, vis_count)
+            let s_hov: f32 = if tb.hovered_index == s_idx.to_i32() { hov } else { 0.0 }
+            let s_prs: f32 = if tb.pressed_index == s_idx.to_i32() { prs } else { 0.0 }
+            let s_foc: f32 = if tb.cfg.active_index == s_idx.to_i32() { foc } else { 0.0 }
+            draw_glass_capsule(sx, tb.y, sw, tb.height, cap_rad, s_hov * 0.35, s_prs, s_foc, 0, tb.disabled || tb.items[s_idx].disabled, tb.ptr_norm_x, tb.ptr_norm_y, tb.material_preset, merge_k, tb.group_id, glass_cfg, env)
+            vitro_spike.material.push_focus_ring(sx, tb.y, sw, tb.height, cap_rad, s_foc, false, env)
         }
     }
 
-    // 2. Smooth spring-sliding active tool pill inside Group 1 or Group 2 (horizontal mode)
-    if tb.cfg.freedom_mode != 2 && tb.cfg.freedom_mode != 3 && lim > 0 {
-        let g1_end = if lim < group_split_index() { lim } else { group_split_index() }
+    // 2. Smooth spring-sliding LENS_ROLE_CAPSULE active tool pill inside Group 1 or Group 2 (horizontal mode)
+    if tb.cfg.freedom_mode != 2 && tb.cfg.freedom_mode != 3 && non_search_lim > 0 {
+        let g1_end = if non_search_lim < group_split_index() { non_search_lim } else { group_split_index() }
         let act_i = tb.cfg.active_index
-        if act_i >= 0 && act_i < g1_end.to_i32() && !tb.items[act_i.to_u64()].is_search {
+        let is_prom_act = act_i == tb.prominent_index
+        if act_i >= 0 && act_i < g1_end.to_i32() && !tb.items[act_i.to_u64()].is_search && !is_prom_act {
             let af = clamp_f32(tb.active_spring.value, 0.0, (g1_end - 1).to_f32())
             let i0 = af.to_i64().to_u64()
             let i1 = if i0 + 1 < g1_end { i0 + 1 } else { i0 }
             let frac = af - i0.to_f32()
-            let (x0, y0, w0, h0) = item_slot_rect(tb, i0)
-            let (x1, _, w1, _) = item_slot_rect(tb, i1)
+            let (x0, y0, w0, h0) = item_slot_rect_for_vis(tb, i0, vis_count)
+            let (x1, _, w1, _) = item_slot_rect_for_vis(tb, i1, vis_count)
             let sx = x0 + (x1 - x0) * frac
             let sw = w0 + (w1 - w0) * frac
-            draw_active_tool_pill(sx, y0, sw, h0, if tb.pressed_index == act_i { prs } else { 0.0 }, tb.disabled, env)
-        } else if act_i >= group_split_index().to_i32() && act_i < lim.to_i32() && !tb.items[act_i.to_u64()].is_search {
-            let af = clamp_f32(tb.active_spring.value, group_split_index().to_f32(), (lim - 1).to_f32())
+            draw_active_tool_pill(
+                sx, y0, sw, h0,
+                if tb.pressed_index == act_i { prs } else { 0.0 },
+                lens_b, tb.disabled, tb.use_custom_tint, tb.tint_r, tb.tint_g, tb.tint_b, glass_cfg, env,
+            )
+        } else if act_i >= group_split_index().to_i32() && act_i < non_search_lim.to_i32() && !tb.items[act_i.to_u64()].is_search && !is_prom_act {
+            let af = clamp_f32(tb.active_spring.value, group_split_index().to_f32(), (non_search_lim - 1).to_f32())
             let i0 = af.to_i64().to_u64()
-            let i1 = if i0 + 1 < lim { i0 + 1 } else { i0 }
+            let i1 = if i0 + 1 < non_search_lim { i0 + 1 } else { i0 }
             let frac = af - i0.to_f32()
-            let (x0, y0, w0, h0) = item_slot_rect(tb, i0)
-            let (x1, _, w1, _) = item_slot_rect(tb, i1)
+            let (x0, y0, w0, h0) = item_slot_rect_for_vis(tb, i0, vis_count)
+            let (x1, _, w1, _) = item_slot_rect_for_vis(tb, i1, vis_count)
             let sx = x0 + (x1 - x0) * frac
             let sw = w0 + (w1 - w0) * frac
-            draw_active_tool_pill(sx, y0, sw, h0, if tb.pressed_index == act_i { prs } else { 0.0 }, tb.disabled, env)
+            draw_active_tool_pill(
+                sx, y0, sw, h0,
+                if tb.pressed_index == act_i { prs } else { 0.0 },
+                lens_b, tb.disabled, tb.use_custom_tint, tb.tint_r, tb.tint_g, tb.tint_b, glass_cfg, env,
+            )
         }
     }
 
@@ -815,18 +1115,42 @@ pub fn draw_toolbar_with_env(
     let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
     let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
     let (hw_r, hw_g, hw_b, hw_a) = vitro_spike.material.adaptive_hover_wash_rgba(env)
+    let tr_acc: f32 = if tb.use_custom_tint { tb.tint_r } else { 0.14 }
+    let tg_acc: f32 = if tb.use_custom_tint { tb.tint_g } else { 0.50 }
+    let tb_acc: f32 = if tb.use_custom_tint { tb.tint_b } else { 1.00 }
+    let (act_lt_r, act_lt_g, act_lt_b) = vitro_spike.material.adaptive_active_accent_rgb(tr_acc, tg_acc, tb_acc, env)
 
     for i in 0..lim {
         let it = tb.items[i]
-        let (ix, iy, iw, ih) = item_slot_rect(tb, i)
+        let (ix, iy, iw, ih) = item_slot_rect_for_vis(tb, i, vis_count)
         vitro_spike.meta.register_node(mut reg, "${tb.id}_${it.id}", "ToolbarItem", ix, iy, iw, ih)
         let is_act = tb.cfg.active_index == i.to_i32()
         let is_hov = tb.hovered_index == i.to_i32()
         let is_prs = tb.pressed_index == i.to_i32()
+        let is_prom = tb.prominent_index == i.to_i32() && !it.is_search
+        let is_det_search_item = det_search && i == lim - 1 && it.is_search
         let item_dis = tb.disabled || it.disabled
 
-        if it.is_search {
-            // Adaptive Tahoe search pill well (dark frosted on dark bg, crisp light well on light bg)
+        if is_prom {
+            draw_prominent_tool_pill(
+                ix, iy, iw, ih,
+                if is_hov { hov } else { 0.0 },
+                if is_prs { prs } else { 0.0 },
+                item_dis, tb.use_custom_tint, tb.tint_r, tb.tint_g, tb.tint_b, glass_cfg, env,
+            )
+        } else if it.is_search && is_det_search_item {
+            // Detached Search capsule already has its own Liquid Glass shell; add subtle hover/active wash only
+            if (is_hov || is_act) && !item_dis {
+                let wash_mul: f32 = if is_prs { 1.5 } else if is_act { 1.1 } else { 1.0 }
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: ix, y: iy, w: iw, h: ih, radius: ih * 0.5,
+                    r: hw_r, g: hw_g, b: hw_b, a: hw_a * max_f32(hov, if is_act { 0.65 } else { 0.0 }) * wash_mul,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        } else if it.is_search {
+            // Inline adaptive Tahoe search pill well (used in vertical/grid or when detach_search_pill=false)
             let wr: f32 = if light_bg { 0.94 } else { 0.05 }
             let wg: f32 = if light_bg { 0.95 } else { 0.07 }
             let wb: f32 = if light_bg { 0.98 } else { 0.12 }
@@ -849,7 +1173,11 @@ pub fn draw_toolbar_with_env(
                 _pad0: 0.0, _pad1: 0.0,
             })
         } else if (tb.cfg.freedom_mode == 2 || tb.cfg.freedom_mode == 3) && is_act {
-            draw_active_tool_pill(ix, iy, iw, ih, if is_prs { prs } else { 0.0 }, item_dis, env)
+            draw_active_tool_pill(
+                ix, iy, iw, ih,
+                if is_prs { prs } else { 0.0 },
+                lens_b, item_dis, tb.use_custom_tint, tb.tint_r, tb.tint_g, tb.tint_b, glass_cfg, env,
+            )
         } else if is_hov && !is_act && !item_dis {
             vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
                 x: ix, y: iy, w: iw, h: ih, radius: ih * 0.5,
@@ -859,12 +1187,13 @@ pub fn draw_toolbar_with_env(
             })
         }
 
-        // Foreground ink: crisp white on dark active pill, adaptive ink on light/idle/search
-        let use_white_act = is_act && !it.is_search && !light_bg
-        let tr: f32 = if use_white_act { 0.99 } else if it.is_search { sec_r } else { fg_r }
-        let tg: f32 = if use_white_act { 0.99 } else if it.is_search { sec_g } else { fg_g }
-        let tb_c: f32 = if use_white_act { 1.00 } else if it.is_search { sec_b } else { fg_b }
-        let alpha: f32 = if item_dis { 0.36 } else if is_act { 1.0 } else if it.is_search { 0.84 } else { 0.92 }
+        // Foreground ink: crisp white on Prominent or dark active pill; contrast-safe accent ink on light active pill
+        let use_white_act = is_prom || (is_act && !it.is_search && !light_bg)
+        let use_light_act = is_act && !it.is_search && light_bg && !is_prom
+        let tr: f32 = if use_white_act { 0.99 } else if use_light_act { act_lt_r } else if it.is_search { sec_r } else { fg_r }
+        let tg: f32 = if use_white_act { 0.99 } else if use_light_act { act_lt_g } else if it.is_search { sec_g } else { fg_g }
+        let tb_c: f32 = if use_white_act { 1.00 } else if use_light_act { act_lt_b } else if it.is_search { sec_b } else { fg_b }
+        let alpha: f32 = if item_dis { 0.36 } else if is_act || is_prom { 1.0 } else if it.is_search { 0.84 } else { 0.92 }
         let cy = iy + ih * 0.5
 
         if it.label.len() == 0 {
@@ -876,12 +1205,17 @@ pub fn draw_toolbar_with_env(
             let tw = vitro_spike.font_metrics.measure_text_width_for(tb.font_family, lbl_scale, drawn_lbl)
             let content_w = icon_span + tw
             let start_x = ix + (iw - content_w) * 0.5
-            draw_toolbar_vector_icon(it.icon, it.is_search, start_x + 4.5, cy, tr, tg, tb_c, alpha)
-            vitro_spike.host.draw_text(start_x + icon_span, cy - cap * 0.5 + opt_y, lbl_scale, drawn_lbl, tr, tg, tb_c, alpha)
+            if tb.rtl {
+                vitro_spike.host.draw_text(start_x, cy - cap * 0.5 + opt_y, lbl_scale, drawn_lbl, tr, tg, tb_c, alpha)
+                draw_toolbar_vector_icon(it.icon, it.is_search, start_x + tw + icon_span - 4.5, cy, tr, tg, tb_c, alpha)
+            } else {
+                draw_toolbar_vector_icon(it.icon, it.is_search, start_x + 4.5, cy, tr, tg, tb_c, alpha)
+                vitro_spike.host.draw_text(start_x + icon_span, cy - cap * 0.5 + opt_y, lbl_scale, drawn_lbl, tr, tg, tb_c, alpha)
+            }
         }
     }
 
-    // 4. Circular "..." Overflow Menu when toolbar is narrow (inherits adaptive GlassAppearanceEnv)
+    // 4. Circular "..." Overflow Menu when toolbar is narrow (inherits adaptive GlassAppearanceEnv & RTL)
     if has_overflow {
         vitro_spike.menu.draw_menu_with_env(tb.overflow_menu, glass_cfg, env, mut reg)
     }

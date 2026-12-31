@@ -1,12 +1,16 @@
 namespace vitro_spike.menu
 
-// Component #10: Menu (v0.8.0 — Ship Round 6 Stage 1: HIG / SwiftUI Liquid Glass Menu + Submenu)
-// - Adaptive Regular Liquid Glass trigger pill with smooth spring-flipped disclosure chevron,
-// - Origin-anchored SwiftUI Spring(duration:bounce:) popover with viewport clamping & auto-flip,
-// - Translucent Tahoe glass popover (26px HIG rows, 5px inset, 9px concentric highlight lens,
-//   adaptive divider hairlines, grounded glass shadow, dual-lobe specular rim, pointer shimmer),
+// Component #10: Menu (v0.8.1 — Ship Round 6 Stage 2: macOS 26 Liquid Glass Twin)
+// - Adaptive Liquid Glass trigger pill (Regular / Clear / Prominent / Chrome + custom SwiftUI .tint)
+//   with smooth spring-flipped disclosure chevron & GlassEffectContainer / glassEffectUnion morphing,
+// - Origin-anchored SwiftUI Spring(duration:bounce:) popover with viewport clamping, auto-flip,
+//   and bell-curve liquid morph necking that peaks mid-open and releases cleanly at rest,
+// - Translucent Tahoe glass popover (26px HIG rows, 5px inset, 9px concentric highlight lens with
+//   specular catch-light, dual checkmark + SF icon gutter, adaptive dividers, grounded glass shadow),
 // - Full 13-glyph SF-style vector icon set (shared 1:1 with Toolbar overflow), refined checkmark/chevrons,
-// - Live keyboard shortcuts (Cmd/Ctrl+key), Home/End, type-ahead jump, submenu hover-intent grace,
+// - Full RTL mirroring (trigger, gutter, shortcuts, submenu flip & arrow keys),
+// - Live keyboard shortcuts (Cmd/Ctrl+key), Home/End, type-ahead jump, Tab-to-dismiss, submenu
+//   hover-intent grace, and preserved Enter/Space activation across trigger, menu, and submenu,
 // - Destructive item semantics (HIG red ink & red highlight), disabled trigger/item states,
 // - Full Accessibility: light/dark backdrop polarity, Reduce Transparency, Increase Contrast,
 //   Reduce Motion (critical damping + zero necking), Tinted Mode, and contrast-safe Focus Ring.
@@ -61,6 +65,19 @@ pub struct MenuState {
     pub last_win_h: f32,
     pub submenu_grace_sec: f32,
     pub env: vitro_spike.material.GlassAppearanceEnv,
+    // Ship Round 6 Stage 2 Liquid Glass Twin additions:
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+    pub material_preset: i32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+    pub auto_fit_width: bool,
 }
 
 fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
@@ -73,6 +90,10 @@ fn min_f32(a: f32, b: f32) -> f32 {
 
 fn max_f32(a: f32, b: f32) -> f32 {
     if a > b { a } else { b }
+}
+
+fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
 }
 
 fn ascii_upper(b: i32) -> i32 {
@@ -257,6 +278,18 @@ pub fn menu_new(
         last_win_h: 720.0,
         submenu_grace_sec: 0.0,
         env: vitro_spike.material.default_glass_env(),
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+        material_preset: vitro_spike.material.MATERIAL_REGULAR,
+        use_custom_tint: false,
+        tint_r: 0.10,
+        tint_g: 0.48,
+        tint_b: 0.98,
+        rtl: false,
+        auto_fit_width: false,
     }
 }
 
@@ -264,11 +297,55 @@ pub fn set_menu_env(mut m: MenuState, env: vitro_spike.material.GlassAppearanceE
     m.env = env
 }
 
+pub fn set_menu_group(mut m: MenuState, group_id: i32, union_id: i32) {
+    m.group_id = group_id
+    m.union_id = union_id
+    m.in_group = group_id > 0
+}
+
+pub fn set_menu_material(mut m: MenuState, preset: i32) {
+    m.material_preset = preset
+}
+
+pub fn set_menu_tint(mut m: MenuState, use_custom: bool, r: f32, g: f32, b: f32) {
+    m.use_custom_tint = use_custom
+    m.tint_r = clamp_f32(r, 0.0, 1.0)
+    m.tint_g = clamp_f32(g, 0.0, 1.0)
+    m.tint_b = clamp_f32(b, 0.0, 1.0)
+}
+
+pub fn set_menu_rtl(mut m: MenuState, rtl: bool) {
+    m.rtl = rtl
+}
+
+pub fn set_menu_auto_fit(mut m: MenuState, auto_fit: bool) {
+    m.auto_fit_width = auto_fit
+}
+
 pub fn reposition_menu(mut m: MenuState, tx: f32, ty: f32, tw: f32, th: f32) {
     m.trigger_x = tx
     m.trigger_y = ty
     m.trigger_w = tw
     m.trigger_h = th
+}
+
+pub fn menu_edge_distance(a: MenuState, b: MenuState) -> f32 {
+    let acx = a.trigger_x + a.trigger_w * 0.5
+    let acy = a.trigger_y + a.trigger_h * 0.5
+    let bcx = b.trigger_x + b.trigger_w * 0.5
+    let bcy = b.trigger_y + b.trigger_h * 0.5
+    let dx = abs_f32(acx - bcx) - (a.trigger_w * 0.5 + b.trigger_w * 0.5)
+    let dy = abs_f32(acy - bcy) - (a.trigger_h * 0.5 + b.trigger_h * 0.5)
+    let ex = if dx > 0.0 { dx } else { 0.0 }
+    let ey = if dy > 0.0 { dy } else { 0.0 }
+    let sq = ex * ex + ey * ey
+    if sq <= 0.0001 {
+        return 0.0
+    }
+    let g = ex + ey
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
 }
 
 pub fn is_menu_animating(m: MenuState) -> bool {
@@ -281,6 +358,7 @@ pub fn is_menu_animating(m: MenuState) -> bool {
     vitro_spike.spring.is_moving(m.trigger_hover_spring) ||
     vitro_spike.spring.is_moving(m.chevron_spring) ||
     vitro_spike.spring.is_moving(m.item_press_spring) ||
+    vitro_spike.spring.is_moving(m.merge_spring) ||
     m.submenu_grace_sec > 0.0
 }
 
@@ -298,6 +376,27 @@ fn menu_has_left_gutter(items: Vec<MenuItem>) -> bool {
         }
     }
     false
+}
+
+// macOS 26 NSMenu: when any item has BOTH a state checkmark and an SF Symbol icon,
+// reserve a dual-column leading gutter so the checkmark never hides the icon.
+fn menu_has_dual_gutter(items: Vec<MenuItem>) -> bool {
+    for i in 0..items.len() {
+        if items[i].checked && items[i].icon.len() > 0 {
+            return true
+        }
+    }
+    false
+}
+
+fn menu_leading_label_offset(items: Vec<MenuItem>) -> f32 {
+    if menu_has_dual_gutter(items) {
+        44.0
+    } else if menu_has_left_gutter(items) {
+        30.0
+    } else {
+        12.0
+    }
 }
 
 fn item_row_y(items: Vec<MenuItem>, idx: u64, pop_y: f32) -> f32 {
@@ -322,34 +421,43 @@ fn total_items_height(items: Vec<MenuItem>) -> f32 {
     full_h
 }
 
-fn compute_submenu_width(items: Vec<MenuItem>, font_family: i32) -> f32 {
-    let left_pad: f32 = if menu_has_left_gutter(items) { 30.0 } else { 12.0 }
+pub fn compute_menu_width(items: Vec<MenuItem>, font_family: i32) -> f32 {
+    let lead_pad: f32 = menu_leading_label_offset(items)
     let max_w: f32 = 168.0
     for i in 0..items.len() {
         let lw = vitro_spike.font_metrics.measure_text_width_for(font_family, 1.12, items[i].label)
         let rw: f32 = if items[i].has_submenu {
-            24.0
+            26.0
         } else if items[i].shortcut.len() > 0 {
             vitro_spike.font_metrics.measure_text_width_for(font_family, 0.96, items[i].shortcut) + 22.0
         } else {
             14.0
         }
-        let row_w = left_pad + lw + rw
+        let row_w = lead_pad + lw + rw
         if row_w > max_w {
             max_w = row_w
         }
     }
-    clamp_f32(max_w, 168.0, 280.0)
+    clamp_f32(max_w, 168.0, 340.0)
+}
+
+fn compute_submenu_width(items: Vec<MenuItem>, font_family: i32) -> f32 {
+    clamp_f32(compute_menu_width(items, font_family), 168.0, 280.0)
 }
 
 // Popover expands smoothly from the trigger edge (Tahoe origin-anchored spring)
-// with viewport clamping & automatic flip-above when near the bottom edge.
+// with viewport clamping, RTL right-edge anchoring, & automatic flip-above when near bottom.
 pub fn menu_popover_rect(m: MenuState) -> (f32, f32, f32, f32) {
     let t = clamp_f32(m.open_spring.value, 0.0, 1.0)
     let full_h = total_items_height(m.items)
     let start_h = if m.trigger_h > 14.0 { m.trigger_h } else { 20.0 }
     let h = start_h + (full_h - start_h) * t
-    let target_w = clamp_f32(m.cfg.popover_width, 148.0, 360.0)
+    let cfg_w = clamp_f32(m.cfg.popover_width, 148.0, 360.0)
+    let target_w = if m.auto_fit_width {
+        max_f32(cfg_w, compute_menu_width(m.items, m.font_family))
+    } else {
+        cfg_w
+    }
     let start_w = if m.trigger_w > target_w * 0.84 { m.trigger_w } else { target_w * 0.84 }
     let w = start_w + (target_w - start_w) * t
 
@@ -357,14 +465,15 @@ pub fn menu_popover_rect(m: MenuState) -> (f32, f32, f32, f32) {
     let win_h = if m.last_win_h > 100.0 { m.last_win_h } else { 720.0 }
     let margin: f32 = 8.0
 
-    // Right-align circular overflow triggers or clamp inside viewport right edge
-    let base_x = if m.is_dot_trigger {
+    // Right-align circular overflow triggers (or RTL triggers) and clamp inside viewport
+    let anchor_right = if m.is_dot_trigger { !m.rtl } else { m.rtl }
+    let base_x = if anchor_right {
         m.trigger_x + m.trigger_w - target_w
     } else {
         m.trigger_x
     }
     let clamped_x = clamp_f32(base_x, margin, max_f32(margin, win_w - target_w - margin))
-    let x = if m.is_dot_trigger {
+    let x = if anchor_right {
         clamped_x + (target_w - w)
     } else {
         clamped_x
@@ -394,8 +503,12 @@ pub fn submenu_popover_rect(m: MenuState) -> (f32, f32, f32, f32) {
     let win_h = if m.last_win_h > 100.0 { m.last_win_h } else { 720.0 }
     let margin: f32 = 8.0
 
-    // Flip submenu to left side if opening right would clip the viewport
-    let open_left = (px + pw + 2.0 + full_w) > (win_w - margin) && (px - 2.0 - full_w) >= margin
+    // Open left in RTL (flipping right if near left edge), or right in LTR (flipping left if near right edge)
+    let open_left = if m.rtl {
+        (px - 2.0 - full_w) >= margin || (px + pw + 2.0 + full_w) > (win_w - margin)
+    } else {
+        (px + pw + 2.0 + full_w) > (win_w - margin) && (px - 2.0 - full_w) >= margin
+    }
     let x = if open_left {
         px - w + 2.0 - 4.0 * st
     } else {
@@ -407,7 +520,8 @@ pub fn submenu_popover_rect(m: MenuState) -> (f32, f32, f32, f32) {
 }
 
 pub fn menu_damage_rect(m: MenuState) -> (f32, f32, f32, f32) {
-    let pad: f32 = 12.0
+    let focus_pad: f32 = if m.focus_spring.value > 0.01 { 4.0 } else { 0.0 }
+    let pad: f32 = 12.0 + focus_pad
     let min_x = m.trigger_x - pad
     let min_y = m.trigger_y - pad
     let max_x = m.trigger_x + m.trigger_w + pad
@@ -540,6 +654,7 @@ pub fn update_menu_with_env(
     vitro_spike.spring.retune_accessible(mut m.chevron_spring, 0.22, 0.14, env.reduce_motion)
     vitro_spike.spring.retune_accessible(mut m.item_press_spring, 0.18, 0.28, env.reduce_motion)
     vitro_spike.spring.retune_accessible(mut m.focus_spring, 0.26, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut m.merge_spring, 0.30, 0.20, env.reduce_motion)
 
     let in_trigger = !ui_consumed && !m.disabled &&
         inp.mouse_x >= m.trigger_x && inp.mouse_x <= m.trigger_x + m.trigger_w &&
@@ -570,7 +685,7 @@ pub fn update_menu_with_env(
         consumed = true
     }
 
-    // 1b. Keyboard open when trigger is Tab-focused and closed
+    // 1b. Keyboard open when trigger is Tab-focused and closed (Enter / Space / Down preserved)
     if !m.disabled && !m.cfg.open && m.focused && !consumed && !ui_consumed {
         if inp.key_enter != 0 || inp.key_activate != 0 || inp.key_down != 0 {
             open_menu(mut m)
@@ -618,8 +733,16 @@ pub fn update_menu_with_env(
             }
         }
 
-        // 2b. Esc dismisses submenu first, then main menu (single-action consumption)
-        if !sc_hit && inp.key_escape != 0 {
+        // Direction-aware submenu open/close keys (swapped in RTL)
+        let key_open_sub = if m.rtl { inp.key_left != 0 } else { inp.key_right != 0 }
+        let key_close_sub = if m.rtl { inp.key_right != 0 } else { inp.key_left != 0 }
+
+        // 2b. Tab dismisses open popover cleanly without trapping focus traversal
+        if !sc_hit && inp.key_tab != 0 {
+            dismiss_menu(mut m)
+            changed = true
+        } else if !sc_hit && inp.key_escape != 0 {
+            // Esc dismisses submenu first, then main menu (single-action consumption)
             if m.submenu_open {
                 m.submenu_open = false
                 m.submenu_parent_idx = -1
@@ -629,12 +752,12 @@ pub fn update_menu_with_env(
             }
             changed = true
             consumed = true
-        } else if !sc_hit && m.submenu_open && inp.key_left != 0 {
+        } else if !sc_hit && m.submenu_open && key_close_sub {
             m.submenu_open = false
             m.submenu_parent_idx = -1
             m.submenu_grace_sec = 0.0
             consumed = true
-        } else if !sc_hit && inp.key_right != 0 && !m.submenu_open {
+        } else if !sc_hit && key_open_sub && !m.submenu_open {
             if m.highlighted_index >= 0 && m.highlighted_index < m.items.len().to_i32() {
                 let hi = m.highlighted_index.to_u64()
                 if m.items[hi].has_submenu && !m.items[hi].disabled && m.submenu_items.len() > 0 {
@@ -703,6 +826,7 @@ pub fn update_menu_with_env(
             }
             consumed = true
         } else if !sc_hit && (inp.key_enter != 0 || inp.key_activate != 0) {
+            // Preserved Enter / Space activation contract across submenu and main menu items
             if m.submenu_open && m.submenu_highlighted >= 0 && m.submenu_highlighted < m.submenu_items.len().to_i32() {
                 let si = m.submenu_highlighted.to_u64()
                 if !m.submenu_items[si].disabled {
@@ -719,7 +843,6 @@ pub fn update_menu_with_env(
                 let hi = m.highlighted_index.to_u64()
                 if !m.items[hi].disabled {
                     if m.items[hi].has_submenu && m.submenu_open && m.submenu_items.len() > 0 {
-                        // HIG: Enter/Space on a submenu parent opens the submenu rather than dismissing
                         open_submenu_for(mut m, m.highlighted_index)
                         consumed = true
                     } else {
@@ -758,7 +881,7 @@ pub fn update_menu_with_env(
         }
 
         // 2c. Pointer hover & click inside popover / submenu
-        if !consumed {
+        if !consumed && m.cfg.open {
             let (px, py, pw, ph) = menu_popover_rect(m)
             let in_pop = !ui_consumed &&
                 inp.mouse_x >= px && inp.mouse_x <= px + pw &&
@@ -867,6 +990,7 @@ pub fn update_menu_with_env(
     vitro_spike.spring.step(mut m.chevron_spring, inp.dt_sec)
     vitro_spike.spring.step(mut m.item_press_spring, inp.dt_sec)
     vitro_spike.spring.step(mut m.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut m.merge_spring, inp.dt_sec)
 
     (changed, consumed)
 }
@@ -911,6 +1035,16 @@ fn draw_vector_chevron_right(cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) n
     push_tiny_bar(cx + 0.0, cy + 0.2, 1.4, 1.4, r, g, b, a)
     push_tiny_bar(cx - 0.9, cy + 1.1, 1.4, 1.4, r, g, b, a)
     push_tiny_bar(cx - 1.8, cy + 2.0, 1.4, 1.4, r, g, b, a)
+}
+
+fn draw_vector_chevron_left(cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    push_tiny_bar(cx + 1.4, cy - 3.4, 1.4, 1.4, r, g, b, a)
+    push_tiny_bar(cx + 0.5, cy - 2.4, 1.4, 1.4, r, g, b, a)
+    push_tiny_bar(cx - 0.4, cy - 1.5, 1.4, 1.4, r, g, b, a)
+    push_tiny_bar(cx - 1.3, cy - 0.7, 1.4, 1.4, r, g, b, a)
+    push_tiny_bar(cx - 0.4, cy + 0.2, 1.4, 1.4, r, g, b, a)
+    push_tiny_bar(cx + 0.5, cy + 1.1, 1.4, 1.4, r, g, b, a)
+    push_tiny_bar(cx + 1.4, cy + 2.0, 1.4, 1.4, r, g, b, a)
 }
 
 // Shared 13-glyph SF-style vector icon set (1:1 parity with Toolbar overflow items)
@@ -1051,6 +1185,12 @@ fn draw_menu_panel(
     highlight_spring_val: f32,
     item_press_v: f32,
     font_family: i32,
+    material_preset: i32,
+    use_custom_tint: bool,
+    tint_r: f32,
+    tint_g: f32,
+    tint_b: f32,
+    rtl: bool,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     env: vitro_spike.material.GlassAppearanceEnv,
     merge_k: f32,
@@ -1058,13 +1198,19 @@ fn draw_menu_panel(
 ) needs { vitro_spike.host.VitroHost } {
     let rad = menu_outer_radius()
     let light_bg = vitro_spike.material.is_light_backdrop(env)
+    let panel_preset = if material_preset == vitro_spike.material.MATERIAL_LIQUID_LENS || material_preset == vitro_spike.material.MATERIAL_PROMINENT {
+        vitro_spike.material.MATERIAL_REGULAR
+    } else {
+        material_preset
+    }
+    let is_clear = panel_preset == vitro_spike.material.MATERIAL_CLEAR
 
     // 1. Grounded floating elevation shadow under Tahoe menu popover
-    vitro_spike.material.push_glass_shadow(px, py, pw, ph, rad, 0.35 * open_t, 0.0, false, false, env)
+    vitro_spike.material.push_glass_shadow(px, py, pw, ph, rad, 0.35 * open_t, 0.0, false, is_clear, env)
 
-    // 2. Adaptive Regular Liquid Glass Tahoe popover shell
+    // 2. Adaptive Liquid Glass Tahoe popover shell
     let pop_mat = vitro_spike.material.resolve_adaptive_material(
-        vitro_spike.material.MATERIAL_REGULAR,
+        panel_preset,
         glass_cfg,
         1.0,
         0.0,
@@ -1091,7 +1237,7 @@ fn draw_menu_panel(
     pop_pill.group_id = if eff_merge_k > 0.5 { grp } else { 0 }
     vitro_spike.host.VitroHost.push_pill(pop_pill)
 
-    // Protective frosted veil (calibrated 1.15x instead of 1.65x blowout; heavier under Reduce Transparency)
+    // Protective frosted veil (calibrated 1.12x; heavier under Reduce Transparency / Increase Contrast)
     let veil_scale: f32 = if env.reduce_transparency || env.increase_contrast { open_t * 1.18 } else { open_t * 1.12 }
     vitro_spike.material.push_material_veil(pop_mat, px, py, pw, ph, rad, veil_scale, 1.0)
     vitro_spike.material.push_specular_rim(px, py, pw, ph, rad, pop_mat.rim_intensity * open_t, 0.15, 0.0, false, env)
@@ -1105,13 +1251,13 @@ fn draw_menu_panel(
         let item_opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(font_family, item_scale)
         let sc_opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(font_family, sc_scale)
 
-        let has_gutter = menu_has_left_gutter(items)
-        let label_x_off: f32 = if has_gutter { 30.0 } else { 12.0 }
+        let dual_gutter = menu_has_dual_gutter(items)
+        let lead_off = menu_leading_label_offset(items)
         let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
         let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
         let (div_r, div_g, div_b, div_a) = vitro_spike.material.adaptive_divider_rgba(env)
 
-        // Smooth Apple spring-sliding concentric highlight lens (accent blue, or system red on destructive)
+        // Smooth Apple spring-sliding concentric highlight lens (custom/system accent, or HIG red on destructive)
         if highlighted_index >= 0 && highlighted_index < items.len().to_i32() {
             let hi_f = clamp_f32(highlight_spring_val, 0.0, (items.len() - 1).to_f32())
             let base_i = hi_f.to_i64().to_u64()
@@ -1122,26 +1268,45 @@ fn draw_menu_panel(
             let hy = y0 + (y1 - y0) * frac
             let hi_dest = is_destructive_menu_item(items[highlighted_index.to_u64()])
             let press_boost = clamp_f32(item_press_v, 0.0, 1.0) * 0.14
-            let hr: f32 = if hi_dest { 0.90 } else { 0.10 }
-            let hg: f32 = if hi_dest { 0.22 } else { 0.48 }
-            let hb: f32 = if hi_dest { 0.20 } else { 0.98 }
+            let acc_r: f32 = if use_custom_tint { tint_r } else { 0.10 }
+            let acc_g: f32 = if use_custom_tint { tint_g } else { 0.48 }
+            let acc_b: f32 = if use_custom_tint { tint_b } else { 0.98 }
+            let hr: f32 = if hi_dest { 0.90 } else { acc_r }
+            let hg: f32 = if hi_dest { 0.22 } else { acc_g }
+            let hb: f32 = if hi_dest { 0.20 } else { acc_b }
             let ha: f32 = clamp_f32((if env.increase_contrast { 0.94 } else if light_bg { 0.86 } else { 0.74 }) + press_boost, 0.0, 0.98) * ta
-            let hbr: f32 = if hi_dest { 1.00 } else if env.increase_contrast { 1.00 } else { 0.68 }
-            let hbg: f32 = if hi_dest { 0.72 } else if env.increase_contrast { 1.00 } else { 0.88 }
+            let hbr: f32 = if hi_dest { 1.00 } else if env.increase_contrast { 1.00 } else { clamp_f32(acc_r * 0.55 + 0.58, 0.0, 1.0) }
+            let hbg: f32 = if hi_dest { 0.72 } else if env.increase_contrast { 1.00 } else { clamp_f32(acc_g * 0.55 + 0.58, 0.0, 1.0) }
             let hbb: f32 = if hi_dest { 0.70 } else { 1.00 }
             let hba: f32 = (if env.increase_contrast { 0.92 } else { 0.46 }) * ta
             let inset = menu_highlight_inset()
+            let hx = px + inset
+            let hw = pw - inset * 2.0
+            let hh = menu_row_height() - 2.0
             vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-                x: px + inset,
+                x: hx,
                 y: hy + 1.0,
-                w: pw - inset * 2.0,
-                h: menu_row_height() - 2.0,
+                w: hw,
+                h: hh,
                 radius: menu_highlight_radius(),
                 r: hr, g: hg, b: hb, a: ha,
                 border_px: if env.increase_contrast { 1.5 } else { 1.0 },
                 br: hbr, bg: hbg, bb: hbb, ba: hba,
                 _pad0: 0.0, _pad1: 0.0,
             })
+            // Subtle top specular catch-light along the concentric highlight lens
+            if !env.reduce_transparency && !env.increase_contrast && hw > 24.0 {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: hx + 7.0,
+                    y: hy + 2.0,
+                    w: hw - 14.0,
+                    h: 1.2,
+                    radius: 0.6,
+                    r: 1.0, g: 1.0, b: 1.0, a: (0.24 + press_boost * 0.4) * ta,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
         }
 
         for i in 0..items.len() {
@@ -1167,40 +1332,60 @@ fn draw_menu_panel(
             let tg: f32 = if is_hi { 0.99 } else if is_dest { if light_bg { 0.14 } else { 0.30 } } else { fg_g }
             let tb: f32 = if is_hi { 1.00 } else if is_dest { if light_bg { 0.12 } else { 0.26 } } else { fg_b }
 
-            // Left gutter: crisp vector checkmark or vector SF-style icon
-            if it.checked {
-                draw_vector_checkmark(px + 16.0, row_cy, tr, tg, tb, a_mul * ta)
-            } else if it.icon.len() > 0 {
-                let ic_a: f32 = if is_hi { 0.98 } else if is_dest { 0.95 } else { 0.86 }
-                draw_menu_vector_icon(it.icon, px + 16.0, row_cy, tr, tg, tb, ic_a * a_mul * ta)
+            // Leading gutter: dual-column (checkmark + SF icon) or single-column, mirrored in RTL
+            let ic_a: f32 = if is_hi { 0.98 } else if is_dest { 0.95 } else { 0.86 }
+            if dual_gutter {
+                let ck_x = if rtl { px + pw - 13.0 } else { px + 13.0 }
+                let ic_x = if rtl { px + pw - 29.0 } else { px + 29.0 }
+                if it.checked {
+                    draw_vector_checkmark(ck_x, row_cy, tr, tg, tb, a_mul * ta)
+                }
+                if it.icon.len() > 0 {
+                    draw_menu_vector_icon(it.icon, ic_x, row_cy, tr, tg, tb, ic_a * a_mul * ta)
+                }
+            } else {
+                let gx = if rtl { px + pw - 16.0 } else { px + 16.0 }
+                if it.checked {
+                    draw_vector_checkmark(gx, row_cy, tr, tg, tb, a_mul * ta)
+                } else if it.icon.len() > 0 {
+                    draw_menu_vector_icon(it.icon, gx, row_cy, tr, tg, tb, ic_a * a_mul * ta)
+                }
             }
 
-            // Compute right-hand reserved width so truncated label NEVER collides with shortcut or chevron
-            let right_reserved: f32 = 12.0
+            // Compute trailing reserved width so truncated label NEVER collides with shortcut or chevron
+            let trail_reserved: f32 = 12.0
             let sc_w: f32 = 0.0
             if it.has_submenu {
-                right_reserved = 26.0
+                trail_reserved = 26.0
             } else if it.shortcut.len() > 0 {
                 sc_w = vitro_spike.font_metrics.measure_text_width_for(font_family, sc_scale, it.shortcut)
-                right_reserved = sc_w + 22.0
+                trail_reserved = sc_w + 22.0
             }
-            let max_lbl_w = max_f32(pw - label_x_off - right_reserved, 24.0)
+            let max_lbl_w = max_f32(pw - lead_off - trail_reserved, 24.0)
             let drawn_label = vitro_spike.font_metrics.truncate_text_for(font_family, item_scale, it.label, max_lbl_w)
-            vitro_spike.host.draw_text(px + label_x_off, ty, item_scale, drawn_label, tr, tg, tb, a_mul * ta)
+            let drawn_lbl_w = vitro_spike.font_metrics.measure_text_width_for(font_family, item_scale, drawn_label)
+            let lbl_x = if rtl { px + pw - lead_off - drawn_lbl_w } else { px + lead_off }
+            vitro_spike.host.draw_text(lbl_x, ty, item_scale, drawn_label, tr, tg, tb, a_mul * ta)
 
-            // Right-aligned vector submenu chevron or muted shortcut
+            // Trailing vector submenu chevron or muted shortcut (mirrored to left edge in RTL)
             if it.has_submenu {
                 let ch_r: f32 = if is_hi { 0.99 } else { sec_r }
                 let ch_g: f32 = if is_hi { 0.99 } else { sec_g }
                 let ch_b: f32 = if is_hi { 1.00 } else { sec_b }
-                draw_vector_chevron_right(px + pw - 15.0, row_cy, ch_r, ch_g, ch_b, (if is_hi { 0.96 } else { 0.72 }) * a_mul * ta)
+                let ch_a: f32 = (if is_hi { 0.96 } else { 0.72 }) * a_mul * ta
+                if rtl {
+                    draw_vector_chevron_left(px + 15.0, row_cy, ch_r, ch_g, ch_b, ch_a)
+                } else {
+                    draw_vector_chevron_right(px + pw - 15.0, row_cy, ch_r, ch_g, ch_b, ch_a)
+                }
             } else if it.shortcut.len() > 0 {
                 let sc_r: f32 = if is_hi { 0.96 } else { sec_r }
                 let sc_g: f32 = if is_hi { 0.98 } else { sec_g }
                 let sc_b: f32 = if is_hi { 1.00 } else { sec_b }
                 let sc_a: f32 = (if is_hi { 0.92 } else if env.increase_contrast { 0.85 } else { 0.62 }) * a_mul * ta
                 let sc_y = ry + (menu_row_height() - sc_cap) * 0.5 + sc_opt_y
-                vitro_spike.host.draw_text(px + pw - 12.0 - sc_w, sc_y, sc_scale, it.shortcut, sc_r, sc_g, sc_b, sc_a)
+                let sc_x = if rtl { px + 12.0 } else { px + pw - 12.0 - sc_w }
+                vitro_spike.host.draw_text(sc_x, sc_y, sc_scale, it.shortcut, sc_r, sc_g, sc_b, sc_a)
             }
         }
     }
@@ -1228,15 +1413,28 @@ pub fn draw_menu_with_env(
     let foc = clamp_f32(m.focus_spring.value, 0.0, 1.0)
     let eff_hov = max_f32(thov * 0.35, open_t * 0.25)
     let eff_foc = max_f32(foc, open_t * 0.45)
-    let merge_k: f32 = if env.reduce_motion { 0.0 } else { open_t * 16.0 }
-    let grp: i32 = if merge_k > 0.5 { 1 } else { 0 }
+
+    // Bell-curve morph necking peaks mid-open (t=0.5) and releases cleanly at rest (t=1.0),
+    // combined with external GlassEffectContainer smooth_min_k (zeroed under Reduce Motion).
+    let open_neck_k: f32 = if env.reduce_motion { 0.0 } else { 4.0 * open_t * (1.0 - open_t) * 16.0 }
+    let cont_k: f32 = if env.reduce_motion { 0.0 } else { clamp_f32(m.merge_spring.value, 0.0, 24.0) }
+    let trig_merge_k = max_f32(open_neck_k, cont_k)
+    let grp: i32 = if m.group_id > 0 { m.group_id } else if trig_merge_k > 0.5 { 1 } else { 0 }
     let trig_rad = m.trigger_h * 0.5
 
-    // 1. Trigger Tahoe Regular Liquid Glass pill with grounded shadow, adaptive veil, specular rim & shimmer
-    vitro_spike.material.push_glass_shadow(m.trigger_x, m.trigger_y, m.trigger_w, m.trigger_h, trig_rad, thov, tp, m.disabled, false, env)
+    let trig_preset = if m.material_preset == vitro_spike.material.MATERIAL_LIQUID_LENS {
+        vitro_spike.material.MATERIAL_REGULAR
+    } else {
+        m.material_preset
+    }
+    let is_clear = trig_preset == vitro_spike.material.MATERIAL_CLEAR
+    let is_prom = trig_preset == vitro_spike.material.MATERIAL_PROMINENT
+
+    // 1. Trigger Tahoe Liquid Glass pill with grounded shadow, adaptive veil, specular rim & shimmer
+    vitro_spike.material.push_glass_shadow(m.trigger_x, m.trigger_y, m.trigger_w, m.trigger_h, trig_rad, thov, tp, m.disabled, is_clear, env)
 
     let trig_mat = vitro_spike.material.resolve_adaptive_material(
-        vitro_spike.material.MATERIAL_REGULAR,
+        trig_preset,
         glass_cfg,
         1.0,
         tp * 0.55,
@@ -1244,6 +1442,9 @@ pub fn draw_menu_with_env(
         eff_foc,
         env,
     )
+    if m.use_custom_tint && is_prom {
+        trig_mat = vitro_spike.material.with_tint(trig_mat, m.tint_r, m.tint_g, m.tint_b)
+    }
     let trig_pill = vitro_spike.material.build_pill(
         trig_mat,
         m.trigger_x + m.trigger_w * 0.5,
@@ -1254,7 +1455,7 @@ pub fn draw_menu_with_env(
         tp * 0.55,
         eff_hov,
         eff_foc,
-        merge_k,
+        trig_merge_k,
         if reg.selected_id == m.id { 1 } else { 0 },
         if m.disabled { 1 } else { 0 },
     )
@@ -1263,17 +1464,22 @@ pub fn draw_menu_with_env(
     vitro_spike.material.push_material_veil(trig_mat, m.trigger_x, m.trigger_y, m.trigger_w, m.trigger_h, trig_rad, 1.0, 1.0)
 
     // Subtle accent vibrancy wash when open, or adaptive hover wash when hovered
-    if open_t > 0.02 {
+    let wash_r: f32 = if m.use_custom_tint { m.tint_r } else { 0.14 }
+    let wash_g: f32 = if m.use_custom_tint { m.tint_g } else { 0.48 }
+    let wash_b: f32 = if m.use_custom_tint { m.tint_b } else { 0.98 }
+    if open_t > 0.02 && !is_prom {
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: m.trigger_x + 1.0,
             y: m.trigger_y + 1.0,
             w: max_f32(m.trigger_w - 2.0, 0.0),
             h: max_f32(m.trigger_h - 2.0, 0.0),
             radius: max_f32(trig_rad - 1.0, 0.0),
-            r: 0.14, g: 0.48, b: 0.98, a: 0.24 * open_t,
+            r: wash_r, g: wash_g, b: wash_b, a: 0.24 * open_t,
             border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
             _pad0: 0.0, _pad1: 0.0,
         })
+    } else if is_prom {
+        vitro_spike.material.push_prominent_interaction_overlay(m.trigger_x, m.trigger_y, m.trigger_w, m.trigger_h, trig_rad, max_f32(thov, open_t * 0.5), tp, m.disabled)
     } else if thov > 0.02 && !m.disabled {
         let (wr, wg, wb, wa) = vitro_spike.material.adaptive_hover_wash_rgba(env)
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
@@ -1294,9 +1500,9 @@ pub fn draw_menu_with_env(
     }
 
     // Contrast-safe Apple HIG outer focus ring when Tab-focused
-    vitro_spike.material.push_focus_ring(m.trigger_x, m.trigger_y, m.trigger_w, m.trigger_h, trig_rad, foc, false, env)
+    vitro_spike.material.push_focus_ring(m.trigger_x, m.trigger_y, m.trigger_w, m.trigger_h, trig_rad, foc, is_prom, env)
 
-    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prom, env)
     let trig_a: f32 = if m.disabled { 0.38 } else { 0.96 }
     let t_cy = m.trigger_y + m.trigger_h * 0.5
     if m.is_dot_trigger {
@@ -1314,22 +1520,38 @@ pub fn draw_menu_with_env(
         let lw = vitro_spike.font_metrics.measure_text_width_for(m.font_family, trig_scale, drawn_trig)
         let total_w = lw + 14.0
         let sx = m.trigger_x + (m.trigger_w - total_w) * 0.5
-        vitro_spike.host.draw_text(sx, t_cy - cap * 0.5 + opt_y, trig_scale, drawn_trig, fg_r, fg_g, fg_b, trig_a)
-        draw_vector_chevron_down(sx + lw + 9.0, t_cy + 0.5, m.chevron_spring.value, fg_r, fg_g, fg_b, 0.86 * trig_a)
+        if m.rtl {
+            draw_vector_chevron_down(sx + 5.0, t_cy + 0.5, m.chevron_spring.value, fg_r, fg_g, fg_b, 0.86 * trig_a)
+            vitro_spike.host.draw_text(sx + 14.0, t_cy - cap * 0.5 + opt_y, trig_scale, drawn_trig, fg_r, fg_g, fg_b, trig_a)
+        } else {
+            vitro_spike.host.draw_text(sx, t_cy - cap * 0.5 + opt_y, trig_scale, drawn_trig, fg_r, fg_g, fg_b, trig_a)
+            draw_vector_chevron_down(sx + lw + 9.0, t_cy + 0.5, m.chevron_spring.value, fg_r, fg_g, fg_b, 0.86 * trig_a)
+        }
     }
 
     // 2. Origin-anchored Tahoe Liquid Glass popover
     if open_t > 0.06 && m.items.len() > 0 {
         let (px, py, pw, ph) = menu_popover_rect(m)
         vitro_spike.meta.register_node(mut reg, "${m.id}_popover", "MenuPopover", px, py, pw, ph)
-        draw_menu_panel(m.items, px, py, pw, ph, open_t, m.highlighted_index, m.highlight_spring.value, m.item_press_spring.value, m.font_family, glass_cfg, env, merge_k, 1)
+        let pop_grp: i32 = if open_neck_k > 0.5 { grp } else { 0 }
+        draw_menu_panel(
+            m.items, px, py, pw, ph, open_t,
+            m.highlighted_index, m.highlight_spring.value, m.item_press_spring.value,
+            m.font_family, m.material_preset, m.use_custom_tint, m.tint_r, m.tint_g, m.tint_b,
+            m.rtl, glass_cfg, env, open_neck_k, pop_grp,
+        )
 
         // 3. Cascading Tahoe glass submenu when active
         let sub_t = clamp_f32(m.submenu_spring.value, 0.0, 1.0)
         if sub_t > 0.06 && m.submenu_items.len() > 0 {
             let (sx, sy, sw, sh) = submenu_popover_rect(m)
             vitro_spike.meta.register_node(mut reg, "${m.id}_submenu", "MenuSubmenu", sx, sy, sw, sh)
-            draw_menu_panel(m.submenu_items, sx, sy, sw, sh, sub_t, m.submenu_highlighted, m.submenu_highlight_spring.value, m.item_press_spring.value, m.font_family, glass_cfg, env, 0.0, 0)
+            draw_menu_panel(
+                m.submenu_items, sx, sy, sw, sh, sub_t,
+                m.submenu_highlighted, m.submenu_highlight_spring.value, m.item_press_spring.value,
+                m.font_family, m.material_preset, m.use_custom_tint, m.tint_r, m.tint_g, m.tint_b,
+                m.rtl, glass_cfg, env, 0.0, 0,
+            )
         }
     }
 }
