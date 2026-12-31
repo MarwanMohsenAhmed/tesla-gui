@@ -1,10 +1,18 @@
 namespace vitro_spike.button
 
-// Component #2: GlassButton (Ship Round 1, Stage 1 — Apple HIG & SwiftUI Button Fixes)
-// 4 variants (Regular, Clear, Prominent, Destructive), 3 Tahoe HIG sizes (S=28px, M=36px, L=44px),
-// 3 layouts (IconAndLabel, LabelOnly, IconOnly), Apple HIG 44x44pt minimum hit targets,
-// proportional padding/typography/icon strokes, per-button material overrides, unified hover/press
-// geometry, outer focus ring across all variants, 8-dot loading indicator, and idle/damage helpers.
+// Component #2: GlassButton (Ship Round 1, Stage 2 — Liquid Glass Twin Match)
+// Full macOS 26 Tahoe / iOS 26 SwiftUI parity for .buttonStyle(.glass), .buttonStyle(.glassProminent),
+// .glassEffect(.clear), and .tint(_:) across all 4 variants, 3 Tahoe HIG sizes (S=28px, M=36px, L=44px),
+// and 3 layouts (IconAndLabel, LabelOnly, IconOnly):
+// - Preserves all 28 original GlassButtonState fields and all 16 Stage 1 public function signatures.
+// - Adds update_button_twin / draw_button_twin with GlassAppearanceEnv (backdrop luminance adaptivity,
+//   Reduce Transparency, Increase Contrast, Reduce Motion, Tinted mode), custom .tint(_:), and
+//   isEnabled / Glass.identity bypass.
+// - Unified press/hover scale & lift geometry across pill, shadow, veil, rim, shimmer, focus ring.
+// - Two-layer contact + ambient elevation shadow, dual-lobe specular rim, pointer-driven shimmer
+//   (0 rects at idle), Prominent/Destructive hover/press luminous overlay, blue-on-blue safe focus ring.
+// - Tail-ellipsis typography, Clear-over-media legibility shadow, discrete 8.3Hz loading tick check,
+//   and 14px damage rects (<1% idle / <5% motion Vega 11 GPU budget).
 
 pub const MIN_HIT_TARGET_PX: f32 = 44.0
 
@@ -140,6 +148,13 @@ pub fn button_hit_test(btn: GlassButtonState, px: f32, py: f32) -> bool {
     px >= hx && px <= hx + hw && py >= hy && py <= hy + hh
 }
 
+// Discrete 8-dot spinner step detector (~8.3 Hz) to prevent 60/120Hz redundant GPU redraws.
+pub fn button_loading_tick_changed(prev_phase: f32, curr_phase: f32) -> bool {
+    let prev_head = ((prev_phase * 1.6).to_i64().to_i32()) % 8
+    let curr_head = ((curr_phase * 1.6).to_i64().to_i32()) % 8
+    prev_head != curr_head
+}
+
 pub fn button_is_animating(btn: GlassButtonState) -> bool {
     if btn.cfg.loading {
         return true
@@ -155,11 +170,27 @@ pub fn button_is_animating(btn: GlassButtonState) -> bool {
     false
 }
 
-// Tight damage region for scissor-clipped partial redraws (10px pad for outer focus ring & rim).
+// Motion-budget-optimal redraw gate for <5% motion GPU during loading (~8.3 Hz discrete ticks).
+pub fn button_needs_redraw(btn: GlassButtonState, prev_loading_phase: f32) -> bool {
+    if vitro_spike.spring.is_moving(btn.hover_spring) { return true }
+    if vitro_spike.spring.is_moving(btn.press_spring) { return true }
+    if vitro_spike.spring.is_moving(btn.focus_spring) { return true }
+    if btn.draggable {
+        if vitro_spike.spring.is_moving(btn.pos_spring.x) { return true }
+        if vitro_spike.spring.is_moving(btn.pos_spring.y) { return true }
+        if vitro_spike.spring.is_moving(btn.merge_spring) { return true }
+    }
+    if btn.cfg.loading && button_loading_tick_changed(prev_loading_phase, btn.loading_phase) {
+        return true
+    }
+    false
+}
+
+// Tight damage region for scissor-clipped partial redraws (14px pad for shadow + outer focus ring).
 pub fn button_damage_rect(btn: GlassButtonState) -> (f32, f32, f32, f32) {
     let h = size_height(btn.cfg.size)
     let eff_w = max_btn_f32(btn.width, button_min_width(btn.cfg.size, btn.cfg.content_mode))
-    let pad: f32 = 10.0
+    let pad: f32 = 14.0
     (btn.cx - eff_w * 0.5 - pad, btn.cy - h * 0.5 - pad, eff_w + pad * 2.0, h + pad * 2.0)
 }
 
@@ -209,18 +240,18 @@ pub fn button_new(
         in_group: is_joinable,
         pointer_down: false,
         dragging: false,
-        press_start_x: 0.0,
-        press_start_y: 0.0,
+        press_start_x: cx,
+        press_start_y: cy,
         drag_off_x: 0.0,
         drag_off_y: 0.0,
         pos_spring: vitro_spike.spring.spring2d_from_response(cx, cy, 0.28, 0.78),
-        merge_spring: vitro_spike.spring.from_response(init_k, 0.22, 0.80),
+        merge_spring: vitro_spike.spring.preset_glass_morph(init_k),
         hovered: false,
         pressed: false,
         focused: false,
         font_family: 0,
         hover_spring: vitro_spike.spring.preset_hover_lift(0.0),
-        press_spring: vitro_spike.spring.preset_press_squish(0.0),
+        press_spring: vitro_spike.spring.preset_glass_interactive_press(0.0),
         focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
         loading_phase: 0.0,
         click_count: 0,
@@ -244,20 +275,24 @@ pub fn edge_distance(a: GlassButtonState, b: GlassButtonState) -> f32 {
     0.5 * (r2 + sq / r2)
 }
 
-pub fn update_button(
+// Stage 2: Accessibility & SwiftUI spring-aware button update.
+pub fn update_button_twin(
     mut btn: GlassButtonState,
     inp: vitro_spike.host.VitroInput,
     ui_consumed: bool,
     vel_x: f32,
     vel_y: f32,
     mcfg: vitro_spike.meta.MotionLensConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
 ) -> (bool, bool) {
     let resp_scale = clamp_btn_f32(mcfg.lens_expand_response / 0.22, 0.55, 1.65)
-    let hover_resp = clamp_btn_f32(0.24 * resp_scale, 0.12, 0.42)
-    let press_resp = clamp_btn_f32(0.19 * resp_scale, 0.10, 0.34)
-    let press_damp = clamp_btn_f32(mcfg.lens_expand_damping * 0.94, 0.48, 0.92)
-    vitro_spike.spring.retune_response(mut btn.hover_spring, hover_resp, 0.82)
-    vitro_spike.spring.retune_response(mut btn.press_spring, press_resp, press_damp)
+    let hover_dur = clamp_btn_f32(0.24 * resp_scale, 0.12, 0.42)
+    let press_dur = clamp_btn_f32(0.20 * resp_scale, 0.10, 0.34)
+    let press_bounce = clamp_btn_f32(1.0 - mcfg.lens_expand_damping * 0.94, 0.05, 0.48)
+
+    vitro_spike.spring.retune_accessible(mut btn.hover_spring, hover_dur, 0.15, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut btn.press_spring, press_dur, press_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut btn.focus_spring, 0.26, 0.0, env.reduce_motion)
 
     let h = size_height(btn.cfg.size)
     let eff_w = max_btn_f32(btn.width, button_min_width(btn.cfg.size, btn.cfg.content_mode))
@@ -285,6 +320,11 @@ pub fn update_button(
         btn.dragging = false
     } else {
         btn.hovered = inside || btn.dragging
+        if inside && !btn.pointer_down {
+            // Track live hover pointer position for .interactive() specular shimmer without adding struct fields.
+            btn.press_start_x = inp.mouse_x
+            btn.press_start_y = inp.mouse_y
+        }
 
         if inp.key_escape != 0 && btn.pointer_down {
             btn.pointer_down = false
@@ -331,16 +371,18 @@ pub fn update_button(
                 btn.pressed = false
                 if was_dragging {
                     released_drag = true
-                    let tx = btn.cx + vel_x * 0.06
-                    let ty = btn.cy + vel_y * 0.06
+                    let fling_scale: f32 = if env.reduce_motion { 0.0 } else { 0.06 }
+                    let vel_scale: f32 = if env.reduce_motion { 0.0 } else { 0.38 }
+                    let tx = btn.cx + vel_x * fling_scale
+                    let ty = btn.cy + vel_y * fling_scale
                     let max_x = inp.window_width.to_f32() - hw - 14.0
                     let safe_mx = if max_x < hw + 14.0 { hw + 14.0 } else { max_x }
                     let clamped_x = clamp_btn_f32(tx, hw + 14.0, safe_mx)
                     let max_y = inp.window_height.to_f32() - hh - 14.0
                     let safe_my = if max_y < hh + 14.0 { hh + 14.0 } else { max_y }
                     let clamped_y = clamp_btn_f32(ty, hh + 14.0, safe_my)
-                    vitro_spike.spring.retarget_with_velocity(mut btn.pos_spring.x, clamped_x, vel_x * 0.38)
-                    vitro_spike.spring.retarget_with_velocity(mut btn.pos_spring.y, clamped_y, vel_y * 0.38)
+                    vitro_spike.spring.retarget_with_velocity(mut btn.pos_spring.x, clamped_x, vel_x * vel_scale)
+                    vitro_spike.spring.retarget_with_velocity(mut btn.pos_spring.y, clamped_y, vel_y * vel_scale)
                 } else if inside {
                     let travel = abs_f32(inp.mouse_x - btn.press_start_x) + abs_f32(inp.mouse_y - btn.press_start_y)
                     if !btn.draggable || travel <= 6.0 {
@@ -355,7 +397,10 @@ pub fn update_button(
         if btn.focused && (inp.key_activate != 0 || inp.key_enter != 0) {
             btn.click_count += 1
             activated = true
-            vitro_spike.spring.retarget_with_velocity(mut btn.press_spring, 0.0, 18.0)
+            btn.press_start_x = btn.cx
+            btn.press_start_y = btn.cy
+            let impulse: f32 = if env.reduce_motion { 4.0 } else { 18.0 }
+            vitro_spike.spring.retarget_with_velocity(mut btn.press_spring, 0.0, impulse)
         }
     }
 
@@ -390,6 +435,17 @@ pub fn update_button(
     }
 
     (activated, released_drag)
+}
+
+pub fn update_button(
+    mut btn: GlassButtonState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    vel_x: f32,
+    vel_y: f32,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+) -> (bool, bool) {
+    update_button_twin(mut btn, inp, ui_consumed, vel_x, vel_y, mcfg, vitro_spike.material.default_glass_env())
 }
 
 fn push_icon_rect(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
@@ -523,21 +579,30 @@ fn draw_icon(kind: i32, cx: f32, cy: f32, sz: f32, r: f32, g: f32, b: f32, a: f3
     }
 }
 
-pub fn draw_button(
+// Stage 2: Full Liquid Glass Twin renderer supporting GlassAppearanceEnv (backdrop luminance
+// adaptivity + accessibility modes), custom .tint(_:), pointer illumination, and isEnabled bypass.
+pub fn draw_button_twin(
     btn: GlassButtonState,
     global_cfg: vitro_spike.meta.GlassSurfaceConfig,
     mcfg: vitro_spike.meta.MotionLensConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
     win_w: f32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    ptr_x: f32,
+    ptr_y: f32,
+    use_custom_tint: bool,
+    tint_r: f32,
+    tint_g: f32,
+    tint_b: f32,
+    glass_enabled: bool,
 ) needs { vitro_spike.host.VitroHost } {
     let _ = win_w
     let h = size_height(btn.cfg.size)
     let eff_w = max_btn_f32(btn.width, button_min_width(btn.cfg.size, btn.cfg.content_mode))
-    let hw = eff_w * 0.5
-    let hh = h * 0.5
-    let eff_r = effective_corner_radius(eff_w, h, btn.cfg.corner_radius)
+    let base_hw = eff_w * 0.5
+    let base_hh = h * 0.5
 
-    vitro_spike.meta.register_node(mut reg, btn.id, "GlassButton", btn.cx - hw, btn.cy - hh, eff_w, h)
+    vitro_spike.meta.register_node(mut reg, btn.id, "GlassButton", btn.cx - base_hw, btn.cy - base_hh, eff_w, h)
 
     let is_sel: i32 = if reg.selected_id == btn.id { 1 } else { 0 }
     let dis_i: i32 = if btn.cfg.disabled { 1 } else { 0 }
@@ -546,95 +611,175 @@ pub fn draw_button(
     let hover_v = btn.hover_spring.value * (mcfg.hover_lift_px / 2.5)
     let press_v = btn.press_spring.value * (mcfg.press_squish_amount / 0.05)
     let focus_v = btn.focus_spring.value
-    // Unified vertical offset for pill, veil, focus ring, icon, and label (zero drift).
-    let draw_cy = btn.cy - hover_v * 1.4 + press_v * 0.9
 
-    // Select shared GlassMaterial preset by semantic button variant
-    let preset = if btn.cfg.variant == 1 {
-        vitro_spike.material.MATERIAL_CLEAR
-    } else if btn.cfg.variant == 2 || btn.cfg.variant == 3 {
-        vitro_spike.material.MATERIAL_PROMINENT
-    } else {
-        vitro_spike.material.MATERIAL_REGULAR
-    }
-    let mat = vitro_spike.material.resolve_material(preset, global_cfg, mcfg.lens_refraction_gain, press_v, hover_v, focus_v)
+    // Unified animated geometry (exact lockstep across pill, shadow, veil, rim, shimmer, focus ring, content)
+    let motion_mult: f32 = if env.reduce_motion { 0.0 } else { 1.0 }
+    let draw_cy = btn.cy + (0.0 - hover_v * 1.4 + press_v * 0.9) * motion_mult
+    let scale_x: f32 = 1.0 + press_v * 0.016 * motion_mult
+    let scale_y: f32 = 1.0 - press_v * 0.028 * motion_mult
+    let anim_w = eff_w * scale_x
+    let anim_h = h * scale_y
+    let anim_hw = anim_w * 0.5
+    let anim_hh = anim_h * 0.5
+    let draw_x = btn.cx - anim_hw
+    let draw_y = draw_cy - anim_hh
+    let eff_r = effective_corner_radius(anim_w, anim_h, btn.cfg.corner_radius)
 
-    // Wire per-button refraction_strength & rim_intensity config overrides (relative to default_button_config).
-    let ref_ratio = clamp_btn_f32(btn.cfg.refraction_strength / 24.0, 0.0, 2.5)
-    let rim_ratio = clamp_btn_f32(btn.cfg.rim_intensity / 1.20, 0.0, 2.0)
-    mat.refraction_strength = mat.refraction_strength * ref_ratio
-    mat.rim_intensity = mat.rim_intensity * rim_ratio
-    // Prevent bevel collision on compact 28px Small buttons.
-    mat.bevel_width_px = min_btn_f32(mat.bevel_width_px, h * 0.36)
+    let is_clear = btn.cfg.variant == 1
+    let is_prominent = btn.cfg.variant == 2
+    let is_destructive = btn.cfg.variant == 3
+    let is_prom_or_dest = is_prominent || is_destructive
 
-    if btn.cfg.variant == 3 {
-        mat.shader_variant = 3
-        mat = vitro_spike.material.with_tint(mat, 0.96, 0.24, 0.28)
-    }
-
-    // Desaturate and calm disabled buttons across all variants (including Prominent & Destructive).
-    if btn.cfg.disabled {
-        mat.tint_alpha = mat.tint_alpha * 0.42
-        mat.rim_intensity = mat.rim_intensity * 0.55
-        mat.refraction_strength = mat.refraction_strength * 0.65
-    }
-
-    let eff_group: i32 = if btn.group_id == 1 && btn.smooth_min_k > 0.5 { 1 } else { 0 }
-    let pill = vitro_spike.material.build_pill(
-        mat,
-        btn.cx,
-        draw_cy,
-        hw,
-        hh,
-        eff_r,
-        press_v,
-        hover_v,
-        focus_v,
-        btn.smooth_min_k,
-        is_sel,
-        dis_i,
-    )
-    pill.loading_phase = load_p
-    pill.group_id = eff_group
-    vitro_spike.host.VitroHost.push_pill(pill)
-
-    // Subtle Tahoe vibrancy veil on Regular & Clear buttons; Clear is visibly lighter than Regular.
-    if btn.cfg.variant == 0 || btn.cfg.variant == 1 {
-        let variant_veil: f32 = if btn.cfg.variant == 1 { 0.58 } else { 1.0 }
-        let dis_veil: f32 = if btn.cfg.disabled { 0.55 } else { 1.0 }
-        let press_veil: f32 = 1.0 + press_v * 0.16
-        vitro_spike.material.push_material_veil(
-            mat,
-            btn.cx - hw,
-            draw_cy - hh,
-            eff_w,
-            h,
-            eff_r,
-            variant_veil * dis_veil * press_veil,
-            1.0,
+    if glass_enabled {
+        let preset = if is_clear {
+            vitro_spike.material.MATERIAL_CLEAR
+        } else if is_prom_or_dest {
+            vitro_spike.material.MATERIAL_PROMINENT
+        } else {
+            vitro_spike.material.MATERIAL_REGULAR
+        }
+        let mat = vitro_spike.material.resolve_adaptive_material(
+            preset,
+            global_cfg,
+            mcfg.lens_refraction_gain,
+            press_v,
+            hover_v,
+            focus_v,
+            env,
         )
+
+        // Wire per-button refraction_strength & rim_intensity config overrides (relative to default_button_config).
+        let ref_ratio = clamp_btn_f32(btn.cfg.refraction_strength / 24.0, 0.0, 2.5)
+        let rim_ratio = clamp_btn_f32(btn.cfg.rim_intensity / 1.20, 0.0, 2.0)
+        mat.refraction_strength = mat.refraction_strength * ref_ratio
+        mat.rim_intensity = mat.rim_intensity * rim_ratio
+        // Prevent bevel collision on compact 28px Small buttons.
+        mat.bevel_width_px = min_btn_f32(mat.bevel_width_px, anim_h * 0.36)
+
+        if is_destructive {
+            mat.shader_variant = 3
+            mat = vitro_spike.material.with_tint(mat, 0.96, 0.24, 0.28)
+        } else if use_custom_tint {
+            mat = vitro_spike.material.with_tint(mat, tint_r, tint_g, tint_b)
+        }
+
+        // Desaturate and calm disabled buttons across all variants (including Prominent & Destructive).
+        if btn.cfg.disabled {
+            mat.tint_alpha = mat.tint_alpha * 0.42
+            mat.rim_intensity = mat.rim_intensity * 0.55
+            mat.refraction_strength = mat.refraction_strength * 0.65
+        }
+
+        // 1. Two-layer contact + ambient elevation shadow
+        vitro_spike.material.push_glass_shadow(
+            draw_x,
+            draw_y,
+            anim_w,
+            anim_h,
+            eff_r,
+            hover_v * motion_mult,
+            press_v * motion_mult,
+            btn.cfg.disabled,
+            is_clear,
+            env,
+        )
+
+        // 2. Refractive Liquid Glass SDF pill
+        let eff_group: i32 = if btn.group_id > 0 && btn.smooth_min_k > 0.5 { btn.group_id } else { 0 }
+        let pill = vitro_spike.material.build_pill(
+            mat,
+            btn.cx,
+            draw_cy,
+            anim_hw,
+            anim_hh,
+            eff_r,
+            press_v * motion_mult,
+            hover_v * motion_mult,
+            focus_v,
+            btn.smooth_min_k,
+            is_sel,
+            dis_i,
+        )
+        pill.loading_phase = load_p
+        pill.group_id = eff_group
+        vitro_spike.host.VitroHost.push_pill(pill)
+
+        // 3. Adaptive vibrancy veil (Regular & Clear) OR interactive luminous wash (Prominent & Destructive)
+        if !is_prom_or_dest {
+            let dis_veil: f32 = if btn.cfg.disabled { 0.55 } else { 1.0 }
+            let press_veil: f32 = 1.0 + press_v * 0.16
+            let border_w: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+            vitro_spike.material.push_material_veil(
+                mat,
+                draw_x,
+                draw_y,
+                anim_w,
+                anim_h,
+                eff_r,
+                dis_veil * press_veil,
+                border_w,
+            )
+        } else {
+            vitro_spike.material.push_prominent_interaction_overlay(
+                draw_x,
+                draw_y,
+                anim_w,
+                anim_h,
+                eff_r,
+                hover_v,
+                press_v,
+                btn.cfg.disabled,
+            )
+        }
+
+        // 4. Dual-lobe directional specular rim (top catch-light + bottom counter-light)
+        vitro_spike.material.push_specular_rim(
+            draw_x,
+            draw_y,
+            anim_w,
+            anim_h,
+            eff_r,
+            mat.rim_intensity,
+            hover_v,
+            press_v,
+            btn.cfg.disabled,
+            env,
+        )
+
+        // 5. Pointer-driven .interactive() illumination shimmer (0 rects at idle)
+        if !btn.cfg.disabled && !btn.cfg.loading {
+            let pnx = clamp_btn_f32((ptr_x - draw_x) / max_btn_f32(anim_w, 1.0), 0.0, 1.0)
+            let pny = clamp_btn_f32((ptr_y - draw_y) / max_btn_f32(anim_h, 1.0), 0.0, 1.0)
+            vitro_spike.material.push_pointer_shimmer(
+                draw_x,
+                draw_y,
+                anim_w,
+                anim_h,
+                pnx,
+                pny,
+                hover_v,
+                press_v,
+                env,
+            )
+        }
     }
 
-    // Apple HIG outer focus ring on ALL variants (Regular, Clear, Prominent, Destructive).
-    if focus_v > 0.01 {
-        let outset: f32 = 2.0
-        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-            x: btn.cx - hw - outset,
-            y: draw_cy - hh - outset,
-            w: eff_w + outset * 2.0,
-            h: h + outset * 2.0,
-            radius: eff_r + outset,
-            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
-            border_px: 2.5,
-            br: 0.28, bg: 0.62, bb: 1.00, ba: 0.85 * clamp_btn_f32(focus_v, 0.0, 1.0),
-            _pad0: 0.0, _pad1: 0.0,
-        })
-    }
+    // 6. Contrast-safe concentric Apple HIG outer focus ring on ALL variants (blue-on-blue safe on Prominent)
+    vitro_spike.material.push_focus_ring(
+        draw_x,
+        draw_y,
+        anim_w,
+        anim_h,
+        eff_r,
+        focus_v,
+        is_prominent,
+        env,
+    )
 
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prom_or_dest, env)
     let alpha: f32 = if btn.cfg.disabled { 0.44 } else { 0.98 }
-    let fg_r: f32 = 0.98
-    let fg_g: f32 = 0.99
-    let fg_b: f32 = 1.00
+    let light_ink = fg_r > 0.5
+    let clear_shadow = glass_enabled && is_clear && light_ink && !btn.cfg.disabled
 
     let text_scale = size_text_scale(btn.cfg.size)
     let icon_sz = size_icon_px(btn.cfg.size)
@@ -645,25 +790,61 @@ pub fn draw_button(
         return
     }
 
-    let pad_x = if btn.cfg.content_mode == 2 { 2.0 } else { min_btn_f32(size_padding_x(btn.cfg.size) * 0.6, eff_w * 0.2) }
-    let clip_w = max_btn_f32(eff_w - pad_x * 2.0, 0.0)
-    vitro_spike.host.VitroHost.set_ui_clip(btn.cx - hw + pad_x, draw_cy - hh, clip_w, h)
+    let pad_x = if btn.cfg.content_mode == 2 { 2.0 } else { min_btn_f32(size_padding_x(btn.cfg.size) * 0.6, anim_w * 0.2) }
+    let clip_w = max_btn_f32(anim_w - pad_x * 2.0, 0.0)
+    vitro_spike.host.VitroHost.set_ui_clip(draw_x + pad_x, draw_y, clip_w, anim_h)
 
-    let label_w = vitro_spike.font_metrics.measure_text_width_for(btn.font_family, text_scale, btn.label)
     let cap_h = vitro_spike.font_metrics.text_cap_height_for(btn.font_family, text_scale)
-    let text_y = draw_cy - cap_h * 0.5
+    let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(btn.font_family, text_scale)
+    let text_y = draw_cy - cap_h * 0.5 + opt_y
 
     if btn.cfg.content_mode == 2 {
         draw_icon(btn.icon_kind, btn.cx, draw_cy, icon_sz, fg_r, fg_g, fg_b, alpha)
     } else if btn.cfg.content_mode == 1 {
-        vitro_spike.host.draw_text(btn.cx - label_w * 0.5, text_y, text_scale, btn.label, fg_r, fg_g, fg_b, alpha)
+        let disp_label = vitro_spike.font_metrics.truncate_text_for(btn.font_family, text_scale, btn.label, clip_w)
+        let label_w = vitro_spike.font_metrics.measure_text_width_for(btn.font_family, text_scale, disp_label)
+        let tx = btn.cx - label_w * 0.5
+        if clear_shadow {
+            vitro_spike.host.draw_text(tx, text_y + 1.0, text_scale, disp_label, 0.0, 0.0, 0.0, alpha * 0.28)
+        }
+        vitro_spike.host.draw_text(tx, text_y, text_scale, disp_label, fg_r, fg_g, fg_b, alpha)
     } else {
         let gap = size_icon_gap(btn.cfg.size)
+        let text_budget = max_btn_f32(clip_w - icon_sz - gap, 0.0)
+        let disp_label = vitro_spike.font_metrics.truncate_text_for(btn.font_family, text_scale, btn.label, text_budget)
+        let label_w = vitro_spike.font_metrics.measure_text_width_for(btn.font_family, text_scale, disp_label)
         let total_w = icon_sz + gap + label_w
         let start_x = btn.cx - total_w * 0.5
         draw_icon(btn.icon_kind, start_x + icon_sz * 0.5, draw_cy, icon_sz, fg_r, fg_g, fg_b, alpha)
-        vitro_spike.host.draw_text(start_x + icon_sz + gap, text_y, text_scale, btn.label, fg_r, fg_g, fg_b, alpha)
+        if clear_shadow {
+            vitro_spike.host.draw_text(start_x + icon_sz + gap, text_y + 1.0, text_scale, disp_label, 0.0, 0.0, 0.0, alpha * 0.28)
+        }
+        vitro_spike.host.draw_text(start_x + icon_sz + gap, text_y, text_scale, disp_label, fg_r, fg_g, fg_b, alpha)
     }
 
     vitro_spike.host.VitroHost.clear_ui_clip()
+}
+
+pub fn draw_button(
+    btn: GlassButtonState,
+    global_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    win_w: f32,
+) needs { vitro_spike.host.VitroHost } {
+    draw_button_twin(
+        btn,
+        global_cfg,
+        mcfg,
+        mut reg,
+        win_w,
+        vitro_spike.material.default_glass_env(),
+        btn.press_start_x,
+        btn.press_start_y,
+        false,
+        0.14,
+        0.52,
+        1.00,
+        true,
+    )
 }

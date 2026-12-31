@@ -1,0 +1,240 @@
+namespace vitro_spike.container
+
+// Stage 2 Liquid Glass Twin Match: SwiftUI GlassEffectContainer(spacing:), glassEffectUnion,
+// and glassEffectID morphing coordinator.
+//
+// Matches Apple SwiftUI Liquid Glass semantics:
+// - GlassEffectContainer(spacing:) groups nearby Liquid Glass shapes into a shared sampling region
+//   (group_id = container.group_id) and blends/morphs their SDFs via smooth-min when their nearest
+//   edge distance is <= spacing_px.
+// - glassEffectUnion(id:) keeps members joined into a single continuous glass shape even at rest.
+// - glassEffectID(id:) tracks identity for smooth spring morph transitions.
+// - Provides container_is_animating() and tight union container_damage_rect() for <1% idle / <5%
+//   motion Vega 11 GPU budgets.
+
+pub const DEFAULT_CONTAINER_SPACING_PX: f32 = 32.0
+pub const DEFAULT_MAX_SMOOTH_MIN_K: f32 = 24.0
+
+@derive(Copy, Eq)
+pub struct GlassEffectContainerConfig {
+    pub group_id: i32,
+    pub spacing_px: f32,
+    pub max_smooth_min_k: f32,
+    pub morph_duration_sec: f32,
+    pub morph_bounce: f32,
+}
+
+pub struct GlassEffectContainer {
+    pub id: str,
+    pub cfg: GlassEffectContainerConfig,
+    pub member_count: i32,
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+    pub has_bounds: bool,
+    pub any_animating: bool,
+}
+
+fn clamp_c_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_c_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_c_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn abs_c_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+pub fn default_container_config(group_id: i32, spacing_px: f32) -> GlassEffectContainerConfig {
+    let sp = if spacing_px < 0.0 { 0.0 } else { spacing_px }
+    GlassEffectContainerConfig {
+        group_id: if group_id <= 0 { 1 } else { group_id },
+        spacing_px: sp,
+        max_smooth_min_k: DEFAULT_MAX_SMOOTH_MIN_K,
+        morph_duration_sec: 0.30,
+        morph_bounce: 0.20,
+    }
+}
+
+pub fn container_new(id: str, group_id: i32, spacing_px: f32) -> GlassEffectContainer {
+    GlassEffectContainer {
+        id: id.clone(),
+        cfg: default_container_config(group_id, spacing_px),
+        member_count: 0,
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 0.0,
+        max_y: 0.0,
+        has_bounds: false,
+        any_animating: false,
+    }
+}
+
+pub fn container_begin_frame(mut c: GlassEffectContainer) {
+    c.member_count = 0
+    c.has_bounds = false
+    c.any_animating = false
+}
+
+// Compute smooth-min SDF blending kernel k for two shapes separated by edge distance dist_px.
+// - If same non-zero union_id (SwiftUI glassEffectUnion): always returns max_k at rest.
+// - If dist_px <= spacing_px: smooth cubic falloff from max_k (at contact) to 0.0 (at spacing_px).
+// - Otherwise: 0.0 (distinct non-blended shapes).
+pub fn container_compute_smooth_min_k(
+    dist_px: f32,
+    spacing_px: f32,
+    max_k: f32,
+    union_id_a: i32,
+    union_id_b: i32,
+) -> f32 {
+    if union_id_a != 0 && union_id_a == union_id_b {
+        return max_k
+    }
+    if spacing_px <= 0.001 || dist_px >= spacing_px {
+        return 0.0
+    }
+    let t = clamp_c_f32(1.0 - (dist_px / spacing_px), 0.0, 1.0)
+    // Smoothstep (3t^2 - 2t^3) for organic liquid neck onset
+    let s = t * t * (3.0 - 2.0 * t)
+    s * max_k
+}
+
+// Edge-to-edge Euclidean distance between two axis-aligned rects (cx, cy, half_w, half_h).
+pub fn rect_edge_distance(
+    ax: f32, ay: f32, ahw: f32, ahh: f32,
+    bx: f32, by: f32, bhw: f32, bhh: f32,
+) -> f32 {
+    let dx = abs_c_f32(ax - bx) - (ahw + bhw)
+    let dy = abs_c_f32(ay - by) - (ahh + bhh)
+    let ex = if dx > 0.0 { dx } else { 0.0 }
+    let ey = if dy > 0.0 { dy } else { 0.0 }
+    let sq = ex * ex + ey * ey
+    if sq <= 0.0001 {
+        return 0.0
+    }
+    let g = ex + ey
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
+}
+
+pub fn container_accumulate_bounds(
+    mut c: GlassEffectContainer,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    animating: bool,
+) {
+    c.member_count += 1
+    if animating {
+        c.any_animating = true
+    }
+    if !c.has_bounds {
+        c.min_x = x
+        c.min_y = y
+        c.max_x = x + w
+        c.max_y = y + h
+        c.has_bounds = true
+    } else {
+        c.min_x = min_c_f32(c.min_x, x)
+        c.min_y = min_c_f32(c.min_y, y)
+        c.max_x = max_c_f32(c.max_x, x + w)
+        c.max_y = max_c_f32(c.max_y, y + h)
+    }
+}
+
+// Coordinate a pair of GlassButtons inside a GlassEffectContainer:
+// assigns shared group_id, computes spacing-driven smooth_min_k, retunes merge_spring
+// (respecting Reduce Motion), and accumulates tight container damage bounds.
+pub fn container_sync_button_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.button.GlassButtonState,
+    mut b: vitro_spike.button.GlassButtonState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.button.edge_distance(a, b)
+    let target_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.button.button_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.button.button_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.button.button_is_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.button.button_is_animating(b))
+    target_k
+}
+
+// Coordinate a GlassSurface + GlassButton pair inside a GlassEffectContainer.
+pub fn container_sync_surface_and_button(
+    mut c: GlassEffectContainer,
+    mut s: vitro_spike.surface.GlassSurfaceState,
+    mut b: vitro_spike.button.GlassButtonState,
+    union_id_s: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let (sw, sh) = vitro_spike.surface.effective_surface_size(s.width, s.height)
+    let scx = s.x + sw * 0.5
+    let scy = s.y + sh * 0.5
+    let bh = vitro_spike.button.size_height(b.cfg.size)
+    let dist = rect_edge_distance(scx, scy, sw * 0.5, sh * 0.5, b.cx, b.cy, b.width * 0.5, bh * 0.5)
+    let target_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_s,
+        union_id_b,
+    )
+    s.group_id = c.cfg.group_id
+    s.smooth_min_k = target_k
+    b.group_id = c.cfg.group_id
+    b.in_group = target_k > 0.5
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (sx, sy, sdw, sdh) = vitro_spike.surface.surface_damage_rect(s)
+    let (bx, by, bdw, bdh) = vitro_spike.button.button_damage_rect(b)
+    container_accumulate_bounds(mut c, sx, sy, sdw, sdh, vitro_spike.surface.surface_is_animating(s))
+    container_accumulate_bounds(mut c, bx, by, bdw, bdh, vitro_spike.button.button_is_animating(b))
+    target_k
+}
+
+pub fn container_is_animating(c: GlassEffectContainer) -> bool {
+    c.any_animating
+}
+
+// Tight union damage rect covering all container members + morph bridge margin.
+pub fn container_damage_rect(c: GlassEffectContainer) -> (f32, f32, f32, f32) {
+    if !c.has_bounds {
+        return (0.0, 0.0, 0.0, 0.0)
+    }
+    let bridge_pad: f32 = 8.0
+    let x = c.min_x - bridge_pad
+    let y = c.min_y - bridge_pad
+    let w = (c.max_x - c.min_x) + bridge_pad * 2.0
+    let h = (c.max_y - c.min_y) + bridge_pad * 2.0
+    (x, y, w, h)
+}

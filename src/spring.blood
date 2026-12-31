@@ -1,10 +1,19 @@
 namespace vitro_spike.spring
 
-// Apple-calibrated response / damping_ratio damped harmonic oscillator.
+// Apple-calibrated response / damping_ratio and SwiftUI duration / bounce damped harmonic oscillator.
 // Zero linear easing anywhere. 120Hz/144Hz-ready via fixed 1/240s sub-stepping:
 //   omega = 2*pi / response
 //   stiffness (k) = omega * omega
 //   damping   (c) = 2 * damping_ratio * omega
+//
+// Stage 2 Liquid Glass Twin Match:
+// - Added SwiftUI Spring(duration:bounce:) parameterization & .smooth / .snappy / .bouncy presets
+// - Added Liquid Glass morph & interactive press spring presets + Reduce Motion critical damping
+// - Aligned is_moving() and step() settle thresholds (SPRING_EPS_POS / SPRING_EPS_VEL) so idle
+//   GPU sleep (<1% Vega 11) never freezes a spring off-target.
+
+pub const SPRING_EPS_POS: f32 = 0.0015
+pub const SPRING_EPS_VEL: f32 = 0.025
 
 @derive(Copy, Eq)
 pub struct Spring1D {
@@ -13,6 +22,22 @@ pub struct Spring1D {
     pub target: f32,
     pub stiffness: f32,
     pub damping: f32,
+}
+
+fn clamp_sp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+// Convert SwiftUI bounce (-0.95..0.95) to physical damping ratio:
+//   bounce >= 0: damping_ratio = 1.0 - bounce (0.0 -> critically damped, 0.15 -> snappy, 0.30 -> bouncy)
+//   bounce <  0: damping_ratio = 1.0 / (1.0 + bounce) (overdamped)
+pub fn bounce_to_damping_ratio(bounce: f32) -> f32 {
+    let b = clamp_sp_f32(bounce, 0.0 - 0.95, 0.95)
+    if b >= 0.0 {
+        1.0 - b
+    } else {
+        1.0 / (1.0 + b)
+    }
 }
 
 pub fn from_response(initial: f32, response_sec: f32, damping_ratio: f32) -> Spring1D {
@@ -27,6 +52,12 @@ pub fn from_response(initial: f32, response_sec: f32, damping_ratio: f32) -> Spr
     }
 }
 
+// SwiftUI iOS 17–26 / macOS 14–26 Spring(duration:bounce:) initializer.
+pub fn from_duration_bounce(initial: f32, duration_sec: f32, bounce: f32) -> Spring1D {
+    let dr = bounce_to_damping_ratio(bounce)
+    from_response(initial, duration_sec, dr)
+}
+
 pub fn spring_new(initial: f32, stiffness: f32, damping: f32) -> Spring1D {
     Spring1D {
         value: initial,
@@ -37,7 +68,29 @@ pub fn spring_new(initial: f32, stiffness: f32, damping: f32) -> Spring1D {
     }
 }
 
-// Named Apple-tuned presets:
+// SwiftUI built-in named spring presets (.smooth, .snappy, .bouncy):
+pub fn preset_smooth(initial: f32, duration_sec: f32) -> Spring1D {
+    from_duration_bounce(initial, duration_sec, 0.0)
+}
+
+pub fn preset_snappy(initial: f32, duration_sec: f32) -> Spring1D {
+    from_duration_bounce(initial, duration_sec, 0.15)
+}
+
+pub fn preset_bouncy(initial: f32, duration_sec: f32) -> Spring1D {
+    from_duration_bounce(initial, duration_sec, 0.30)
+}
+
+// Liquid Glass Stage 2 presets:
+pub fn preset_glass_morph(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.20)
+}
+
+pub fn preset_glass_interactive_press(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.20, 0.28)
+}
+
+// Named Apple-tuned presets (preserved for all 12 components):
 pub fn preset_hover_lift(initial: f32) -> Spring1D {
     from_response(initial, 0.24, 0.82)
 }
@@ -51,7 +104,7 @@ pub fn preset_drag_follow(initial: f32) -> Spring1D {
 }
 
 pub fn preset_focus_ring(initial: f32) -> Spring1D {
-    from_response(initial, 0.30, 0.86)
+    from_response(initial, 0.26, 1.00)
 }
 
 // LiquidLens & Toggle/Slider presets (Apple-calibrated, zero linear easing):
@@ -75,7 +128,6 @@ pub fn preset_stretch_decay(initial: f32) -> Spring1D {
     from_response(initial, 0.20, 0.70)
 }
 
-
 // SegmentedControl & GlassTabBar presets (v0.5.0):
 // - segment_slide: response=0.24s, damping=0.72 -> k=685.4, c=37.70 (crisp iOS picker slide with subtle overshoot)
 // - tab_droplet:   response=0.28s, damping=0.74 -> k=503.6, c=33.21 (fluid bottom-bar droplet glide)
@@ -95,7 +147,7 @@ pub fn preset_tab_neck(initial: f32) -> Spring1D {
 pub fn is_moving(s: Spring1D) -> bool {
     let diff = if s.value > s.target { s.value - s.target } else { s.target - s.value }
     let spd = if s.velocity > 0.0 { s.velocity } else { 0.0 - s.velocity }
-    diff > 0.003 || spd > 0.04
+    diff > SPRING_EPS_POS || spd > SPRING_EPS_VEL
 }
 
 pub fn retarget(mut s: Spring1D, new_target: f32) {
@@ -121,7 +173,7 @@ pub fn step(mut s: Spring1D, dt_in: f32) {
     }
     let diff = if s.value > s.target { s.value - s.target } else { s.target - s.value }
     let spd = if s.velocity > 0.0 { s.velocity } else { 0.0 - s.velocity }
-    if diff < 0.0008 && spd < 0.012 {
+    if diff <= SPRING_EPS_POS && spd <= SPRING_EPS_VEL {
         s.value = s.target
         s.velocity = 0.0
     }
@@ -150,4 +202,20 @@ pub fn retune_response(mut s: Spring1D, response_sec: f32, damping_ratio: f32) {
     let omega: f32 = 6.2831853 / resp
     s.stiffness = omega * omega
     s.damping = 2.0 * damping_ratio * omega
+}
+
+pub fn retune_duration_bounce(mut s: Spring1D, duration_sec: f32, bounce: f32) {
+    let dr = bounce_to_damping_ratio(bounce)
+    retune_response(mut s, duration_sec, dr)
+}
+
+// Accessibility-aware retuning: under Reduce Motion, forces critical damping (zero bounce)
+// and caps duration to a calm, snappy cross-fade feel.
+pub fn retune_accessible(mut s: Spring1D, duration_sec: f32, bounce: f32, reduce_motion: bool) {
+    if reduce_motion {
+        let fast_dur = if duration_sec > 0.14 { 0.14 } else { duration_sec }
+        retune_response(mut s, fast_dur, 1.00)
+    } else {
+        retune_duration_bounce(mut s, duration_sec, bounce)
+    }
 }

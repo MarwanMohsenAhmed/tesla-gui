@@ -1,10 +1,10 @@
 namespace vitro_spike.material
 
-// Shared GlassMaterial Preset System (v0.7.2)
-// Single source of truth for macOS Tahoe Liquid Glass optical tokens and vibrancy veils.
-// Components select a named material preset (Regular, Clear, Prominent, Chrome, LiquidLens)
-// and pass semantic interaction state (active/press, hover, focus) — never hand-tuning raw
-// refraction/bevel/blur/tint constants per widget.
+// Shared GlassMaterial Preset System (v0.7.2 + Ship Round 1 Stage 2 Liquid Glass Twin Match)
+// Single source of truth for macOS 26 Tahoe / iOS 26 Liquid Glass optical tokens, adaptive
+// backdrop contrast, system accessibility modes (Reduce Transparency, Increase Contrast,
+// Reduce Motion, Tinted Mode), dual-lobe directional specular rims, pointer-driven illumination
+// shimmer, grounded contact + elevation shadows, and contrast-safe focus rings.
 
 pub const MATERIAL_REGULAR: i32 = 0
 pub const MATERIAL_CLEAR: i32 = 1
@@ -16,6 +16,53 @@ pub const MATERIAL_LIQUID_LENS: i32 = 4
 pub const LENS_ROLE_THUMB: i32 = 0
 pub const LENS_ROLE_CAPSULE: i32 = 1
 pub const LENS_ROLE_DROPLET: i32 = 2
+
+// Backdrop luminance threshold where Liquid Glass flips from dark-backdrop (white ink)
+// to light-backdrop (dark ink + bright frosted veil).
+pub const LIGHT_BACKDROP_LUMA_THRESHOLD: f32 = 0.56
+
+@derive(Copy, Eq)
+pub struct GlassAppearanceEnv {
+    pub backdrop_luma: f32,        // 0.0 = pitch dark, 1.0 = pure white
+    pub reduce_transparency: bool, // macOS/iOS Accessibility -> Reduce Transparency
+    pub increase_contrast: bool,   // macOS/iOS Accessibility -> Increase Contrast
+    pub reduce_motion: bool,       // macOS/iOS Accessibility -> Reduce Motion
+    pub tinted_mode: bool,         // iOS 26.1+ / macOS Tahoe Liquid Glass "Tinted" look
+}
+
+pub fn default_glass_env() -> GlassAppearanceEnv {
+    GlassAppearanceEnv {
+        backdrop_luma: 0.18,
+        reduce_transparency: false,
+        increase_contrast: false,
+        reduce_motion: false,
+        tinted_mode: false,
+    }
+}
+
+pub fn dark_glass_env() -> GlassAppearanceEnv {
+    GlassAppearanceEnv {
+        backdrop_luma: 0.14,
+        reduce_transparency: false,
+        increase_contrast: false,
+        reduce_motion: false,
+        tinted_mode: false,
+    }
+}
+
+pub fn light_glass_env() -> GlassAppearanceEnv {
+    GlassAppearanceEnv {
+        backdrop_luma: 0.88,
+        reduce_transparency: false,
+        increase_contrast: false,
+        reduce_motion: false,
+        tinted_mode: false,
+    }
+}
+
+pub fn is_light_backdrop(env: GlassAppearanceEnv) -> bool {
+    env.backdrop_luma > LIGHT_BACKDROP_LUMA_THRESHOLD
+}
 
 @derive(Copy)
 pub struct GlassMaterialTokens {
@@ -46,6 +93,14 @@ fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
     if v < lo { lo } else if v > hi { hi } else { v }
 }
 
+fn min_m_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_m_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
 pub fn preset_name(preset: i32) -> str {
     match preset {
         1 => "Clear",
@@ -70,38 +125,41 @@ pub fn resolve_material(
     let foc = clamp_f32(focus, 0.0, 1.2)
 
     if preset == MATERIAL_CLEAR {
-        // Tahoe Clear: ultra-light glass with subtle protective contrast veil
+        // Tahoe Clear: ultra-transparent Liquid Glass for media-rich backdrops.
+        // Stage 2 fix: genuinely lighter veil (0.12) and lower blur than Regular (0.24),
+        // emphasizing edge lensing & crisp interior clarity over uniform frosting.
         GlassMaterialTokens {
             preset: MATERIAL_CLEAR,
             shader_variant: 1,
             group_id: 0,
-            refraction_strength: global_cfg.refraction_strength * 0.48 * g_gain * (1.0 + act * 0.25),
-            bevel_width_px: clamp_f32(global_cfg.bevel_width_px * 0.55, 8.0, 16.0),
-            blur_mix: clamp_f32(global_cfg.blur_mix * 0.58, 0.24, 0.68),
-            rim_intensity: global_cfg.rim_intensity * (1.05 + 0.20 * hov + 0.30 * foc),
-            dispersion: global_cfg.dispersion * 0.45,
-            tint_alpha: clamp_f32(global_cfg.tint_alpha * 0.45, 0.06, 0.16),
-            clarity: clamp_f32(global_cfg.clarity + 0.18, 0.15, 0.95),
+            refraction_strength: global_cfg.refraction_strength * 0.52 * g_gain * (1.0 + act * 0.25),
+            bevel_width_px: clamp_f32(global_cfg.bevel_width_px * 0.55, 7.0, 15.0),
+            blur_mix: clamp_f32(global_cfg.blur_mix * 0.48, 0.18, 0.48),
+            rim_intensity: global_cfg.rim_intensity * (1.08 + 0.22 * hov + 0.28 * foc),
+            dispersion: global_cfg.dispersion * 0.48,
+            tint_alpha: clamp_f32(global_cfg.tint_alpha * 0.38, 0.04, 0.12),
+            clarity: clamp_f32(global_cfg.clarity + 0.26, 0.25, 0.96),
             tint_r: 0.96, tint_g: 0.98, tint_b: 1.00,
-            veil_r: 0.08, veil_g: 0.11, veil_b: 0.17, veil_a: 0.28 + 0.08 * hov,
-            border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.26 + 0.12 * hov + 0.22 * foc,
+            veil_r: 0.07, veil_g: 0.10, veil_b: 0.16, veil_a: 0.12 + 0.04 * hov,
+            border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.24 + 0.12 * hov + 0.20 * foc,
         }
     } else if preset == MATERIAL_PROMINENT {
-        // Tahoe Prominent: vibrant Apple-tinted primary/destructive glass CTA
+        // Tahoe Prominent: saturated Apple-tinted primary/destructive Liquid Glass CTA
+        // matching SwiftUI .buttonStyle(.glassProminent).
         GlassMaterialTokens {
             preset: MATERIAL_PROMINENT,
             shader_variant: 2,
             group_id: 0,
-            refraction_strength: global_cfg.refraction_strength * 0.66 * g_gain * (1.0 + act * 0.30),
+            refraction_strength: global_cfg.refraction_strength * 0.64 * g_gain * (1.0 + act * 0.28),
             bevel_width_px: clamp_f32(global_cfg.bevel_width_px * 0.62, 10.0, 18.0),
-            blur_mix: clamp_f32(global_cfg.blur_mix * 0.92, 0.45, 0.88),
-            rim_intensity: global_cfg.rim_intensity * (1.18 + 0.18 * hov + 0.32 * foc),
-            dispersion: global_cfg.dispersion * 0.65,
-            tint_alpha: clamp_f32(global_cfg.tint_alpha * 1.15, 0.20, 0.42),
-            clarity: clamp_f32(global_cfg.clarity + 0.08, 0.10, 0.90),
+            blur_mix: clamp_f32(global_cfg.blur_mix * 0.88, 0.42, 0.84),
+            rim_intensity: global_cfg.rim_intensity * (1.22 + 0.20 * hov + 0.30 * foc),
+            dispersion: global_cfg.dispersion * 0.62,
+            tint_alpha: clamp_f32(global_cfg.tint_alpha * 1.65, 0.34, 0.58),
+            clarity: clamp_f32(global_cfg.clarity + 0.10, 0.14, 0.90),
             tint_r: 0.14, tint_g: 0.52, tint_b: 1.00,
             veil_r: 0.0, veil_g: 0.0, veil_b: 0.0, veil_a: 0.0,
-            border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.28 + 0.14 * hov,
+            border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.30 + 0.14 * hov,
         }
     } else if preset == MATERIAL_CHROME {
         // Tahoe Chrome: luminous frosted shell for bars, pickers, steppers, fields, settings cards
@@ -111,33 +169,147 @@ pub fn resolve_material(
             group_id: 0,
             refraction_strength: global_cfg.refraction_strength * 0.56 * g_gain * (1.0 + act * 0.20 + foc * 0.18),
             bevel_width_px: clamp_f32(global_cfg.bevel_width_px * 0.54, 10.0, 15.0),
-            blur_mix: clamp_f32(global_cfg.blur_mix * 1.12, 0.64, 0.92),
+            blur_mix: clamp_f32(global_cfg.blur_mix * 1.08, 0.60, 0.90),
             rim_intensity: global_cfg.rim_intensity * (1.14 + 0.14 * hov + 0.34 * foc),
             dispersion: global_cfg.dispersion * 0.52,
             tint_alpha: clamp_f32(0.20 + 0.06 * act + 0.06 * foc, 0.16, 0.36),
             clarity: clamp_f32(global_cfg.clarity + 0.12, 0.15, 0.92),
             tint_r: 0.91, tint_g: 0.95, tint_b: 1.00,
-            veil_r: 0.08, veil_g: 0.11, veil_b: 0.17, veil_a: 0.42 + 0.06 * foc,
+            veil_r: 0.08, veil_g: 0.11, veil_b: 0.17, veil_a: 0.38 + 0.06 * foc,
             border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.25 + 0.10 * hov + 0.18 * foc,
         }
     } else if preset == MATERIAL_LIQUID_LENS {
         resolve_liquid_lens(LENS_ROLE_THUMB, global_cfg, lens_gain, active, hover, focus)
     } else {
-        // Tahoe Regular (default): balanced Liquid Glass for cards, popovers, sidebars, buttons
+        // Tahoe Regular (default): balanced Liquid Glass for controls, popovers, sidebars, buttons
         GlassMaterialTokens {
             preset: MATERIAL_REGULAR,
             shader_variant: 0,
             group_id: 0,
-            refraction_strength: global_cfg.refraction_strength * 0.62 * g_gain * (1.0 + act * 0.28),
-            bevel_width_px: clamp_f32(global_cfg.bevel_width_px * 0.60, 11.0, 17.0),
-            blur_mix: clamp_f32(global_cfg.blur_mix * 1.05, 0.58, 0.90),
-            rim_intensity: global_cfg.rim_intensity * (1.16 + 0.16 * hov + 0.30 * foc),
+            refraction_strength: global_cfg.refraction_strength * 0.64 * g_gain * (1.0 + act * 0.28),
+            bevel_width_px: clamp_f32(global_cfg.bevel_width_px * 0.60, 10.0, 17.0),
+            blur_mix: clamp_f32(global_cfg.blur_mix * 0.92, 0.48, 0.84),
+            rim_intensity: global_cfg.rim_intensity * (1.16 + 0.18 * hov + 0.28 * foc),
             dispersion: global_cfg.dispersion * 0.58,
-            tint_alpha: clamp_f32(global_cfg.tint_alpha * 0.92, 0.16, 0.30),
-            clarity: clamp_f32(global_cfg.clarity + 0.10, 0.12, 0.92),
+            tint_alpha: clamp_f32(global_cfg.tint_alpha * 0.90, 0.14, 0.28),
+            clarity: clamp_f32(global_cfg.clarity + 0.14, 0.18, 0.92),
             tint_r: 0.92, tint_g: 0.95, tint_b: 1.00,
-            veil_r: 0.09, veil_g: 0.12, veil_b: 0.18, veil_a: 0.26 + 0.06 * hov,
+            veil_r: 0.09, veil_g: 0.12, veil_b: 0.18, veil_a: 0.24 + 0.06 * hov,
             border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.26 + 0.12 * hov + 0.20 * foc,
+        }
+    }
+}
+
+// Stage 2: Backdrop-luminance adaptive + Accessibility-aware material resolution.
+// Adapts veil polarity (smoked dark over dark wallpapers vs bright frosted white over light
+// wallpapers), plus iOS 26.1+ Tinted mode, Reduce Transparency, and Increase Contrast.
+pub fn resolve_adaptive_material(
+    preset: i32,
+    global_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    lens_gain: f32,
+    active: f32,
+    hover: f32,
+    focus: f32,
+    env: GlassAppearanceEnv,
+) -> GlassMaterialTokens {
+    let out = resolve_material(preset, global_cfg, lens_gain, active, hover, focus)
+    let light_bg = is_light_backdrop(env)
+
+    // 1. Continuous backdrop-luminance polarity adaptation (non-Prominent glass)
+    if preset != MATERIAL_PROMINENT {
+        if light_bg {
+            out.veil_r = 0.96
+            out.veil_g = 0.97
+            out.veil_b = 0.99
+            if preset == MATERIAL_CLEAR {
+                out.veil_a = clamp_f32(out.veil_a + 0.10, 0.16, 0.34)
+            } else {
+                out.veil_a = clamp_f32(out.veil_a + 0.18, 0.34, 0.56)
+            }
+            out.border_r = 0.08
+            out.border_g = 0.10
+            out.border_b = 0.14
+            out.border_a = clamp_f32(out.border_a * 0.55, 0.12, 0.36)
+        } else {
+            // Mid-bright dark backdrops (0.35..0.56) get a slight protective darkening bump
+            let mid_boost = clamp_f32((env.backdrop_luma - 0.32) * 0.25, 0.0, 0.08)
+            out.veil_a = clamp_f32(out.veil_a + mid_boost, 0.08, 0.55)
+        }
+    }
+
+    // 2. iOS 26.1+ / macOS Tahoe Tinted Liquid Glass preference (increases frost/opacity)
+    if env.tinted_mode {
+        if preset == MATERIAL_PROMINENT {
+            out.tint_alpha = clamp_f32(out.tint_alpha + 0.16, 0.45, 0.78)
+        } else {
+            out.veil_a = clamp_f32(out.veil_a + 0.14, 0.20, 0.72)
+            out.blur_mix = clamp_f32(out.blur_mix + 0.12, 0.35, 0.94)
+        }
+    }
+
+    // 3. System Accessibility: Reduce Transparency (heavier frost, minimal refraction)
+    if env.reduce_transparency {
+        out.refraction_strength = out.refraction_strength * 0.30
+        out.dispersion = out.dispersion * 0.25
+        out.blur_mix = max_m_f32(out.blur_mix, 0.88)
+        if preset == MATERIAL_PROMINENT {
+            out.tint_alpha = max_m_f32(out.tint_alpha, 0.78)
+        } else {
+            out.veil_a = clamp_f32(out.veil_a + 0.40, 0.62, 0.86)
+        }
+    }
+
+    // 4. System Accessibility: Increase Contrast (stark fill + crisp high-contrast border)
+    if env.increase_contrast {
+        out.refraction_strength = out.refraction_strength * 0.45
+        if preset == MATERIAL_PROMINENT {
+            out.tint_alpha = max_m_f32(out.tint_alpha, 0.88)
+            out.border_r = 1.0
+            out.border_g = 1.0
+            out.border_b = 1.0
+            out.border_a = 0.92
+        } else if light_bg {
+            out.veil_r = 0.99
+            out.veil_g = 0.99
+            out.veil_b = 1.00
+            out.veil_a = max_m_f32(out.veil_a, 0.84)
+            out.border_r = 0.04
+            out.border_g = 0.05
+            out.border_b = 0.08
+            out.border_a = 0.88
+        } else {
+            out.veil_r = 0.05
+            out.veil_g = 0.06
+            out.veil_b = 0.09
+            out.veil_a = max_m_f32(out.veil_a, 0.84)
+            out.border_r = 1.0
+            out.border_g = 1.0
+            out.border_b = 1.0
+            out.border_a = 0.90
+        }
+    }
+
+    out
+}
+
+// Adaptive vibrant foreground RGB matching Apple HIG contrast rules:
+// - Prominent (2) & Destructive (3): always crisp white over saturated tint
+// - Regular (0), Clear (1), Chrome/Identity: dark ink on light backdrops, white ink on dark backdrops
+pub fn adaptive_foreground_rgb(is_prominent_or_destructive: bool, env: GlassAppearanceEnv) -> (f32, f32, f32) {
+    if is_prominent_or_destructive {
+        return (0.99, 0.99, 1.00)
+    }
+    if is_light_backdrop(env) {
+        if env.increase_contrast {
+            (0.00, 0.00, 0.00)
+        } else {
+            (0.07, 0.08, 0.11)
+        }
+    } else {
+        if env.increase_contrast {
+            (1.00, 1.00, 1.00)
+        } else {
+            (0.98, 0.99, 1.00)
         }
     }
 }
@@ -292,5 +464,265 @@ pub fn push_material_veil(
         ba: tokens.border_a * alpha_scale,
         _pad0: 0.0,
         _pad1: 0.0,
+    })
+}
+
+// Stage 2: Two-layer Apple Liquid Glass shadow (tight contact shadow + soft ambient elevation).
+// Expands gently on hover lift and compresses on press. Zero heap allocations.
+pub fn push_glass_shadow(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+    is_clear: bool,
+    env: GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let hov = clamp_f32(hover_v, 0.0, 1.2)
+    let prs = clamp_f32(press_v, 0.0, 1.2)
+    let dis_scale: f32 = if disabled { 0.45 } else { 1.0 }
+    let clear_scale: f32 = if is_clear { 0.68 } else { 1.0 }
+    // Light backdrops need slightly crisper shadow depth; dark backdrops use deeper ambient grounding
+    let luma_scale: f32 = if is_light_backdrop(env) { 0.85 } else { 1.10 }
+    let base_scale = dis_scale * clear_scale * luma_scale
+
+    // Layer 1: Soft ambient elevation shadow (expands on hover, tightens on press)
+    let amb_spread = clamp_f32(2.8 + hov * 1.4 - prs * 1.1, 1.0, 5.5)
+    let amb_dy = clamp_f32(3.6 + hov * 1.8 - prs * 1.6, 1.0, 7.0)
+    let amb_a = clamp_f32((0.11 + hov * 0.03 - prs * 0.025) * base_scale, 0.0, 0.24)
+    if amb_a > 0.005 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x - amb_spread,
+            y: y + amb_dy - amb_spread * 0.5,
+            w: w + amb_spread * 2.0,
+            h: h + amb_spread * 1.4,
+            radius: radius + amb_spread,
+            r: 0.02, g: 0.03, b: 0.06, a: amb_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // Layer 2: Tight perimeter contact shadow hugging the glass rim
+    let con_spread = clamp_f32(0.8 + hov * 0.3 - prs * 0.3, 0.3, 1.6)
+    let con_dy = clamp_f32(1.2 + hov * 0.4 - prs * 0.5, 0.4, 2.2)
+    let con_a = clamp_f32((0.16 - prs * 0.03) * base_scale, 0.0, 0.28)
+    if con_a > 0.005 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x - con_spread,
+            y: y + con_dy - con_spread * 0.25,
+            w: w + con_spread * 2.0,
+            h: h + con_spread * 0.8,
+            radius: radius + con_spread,
+            r: 0.01, g: 0.02, b: 0.04, a: con_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+// Stage 2: Directional dual-lobe specular rim (top overhead catch-light + bottom counter-reflection
+// + crisp hairline edge), matching macOS 26 / iOS 26 Liquid Glass optical bevel.
+pub fn push_specular_rim(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    rim_intensity: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+    env: GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let rim = clamp_f32(rim_intensity, 0.0, 2.2)
+    if rim <= 0.01 {
+        return
+    }
+    let hov = clamp_f32(hover_v, 0.0, 1.2)
+    let prs = clamp_f32(press_v, 0.0, 1.2)
+    let dis_scale: f32 = if disabled { 0.45 } else { 1.0 }
+    let light_bg = is_light_backdrop(env)
+
+    // Top specular catch-light lobe (inset along top bevel, stops cleanly before corner curves)
+    let curve_inset = min_m_f32(radius * 0.72, w * 0.28)
+    let top_w = max_m_f32(w - curve_inset * 2.0, w * 0.34)
+    let top_x = x + (w - top_w) * 0.5
+    let top_h: f32 = 1.5
+    let top_a = clamp_f32((0.32 + 0.14 * hov + 0.16 * prs) * (rim / 1.15) * dis_scale, 0.0, 0.72)
+    if top_a > 0.008 && top_w > 4.0 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: top_x,
+            y: y + 1.0,
+            w: top_w,
+            h: top_h,
+            radius: top_h * 0.5,
+            r: 1.0, g: 1.0, b: 1.0, a: if light_bg { top_a * 1.12 } else { top_a },
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // Bottom counter-light specular reflection (gentler bounce light along lower rim)
+    let bot_w = max_m_f32(w - curve_inset * 2.3, w * 0.28)
+    let bot_x = x + (w - bot_w) * 0.5
+    let bot_h: f32 = 1.2
+    let bot_a = top_a * 0.38
+    if bot_a > 0.008 && bot_w > 4.0 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bot_x,
+            y: y + h - bot_h - 1.0,
+            w: bot_w,
+            h: bot_h,
+            radius: bot_h * 0.5,
+            r: 0.94, g: 0.97, b: 1.0, a: bot_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // Crisp outer hairline edge when Increase Contrast is active (or subtle separation on light bg)
+    if env.increase_contrast {
+        let br: f32 = if light_bg { 0.04 } else { 1.0 }
+        let bg: f32 = if light_bg { 0.05 } else { 1.0 }
+        let bb: f32 = if light_bg { 0.08 } else { 1.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x,
+            y: y,
+            w: w,
+            h: h,
+            radius: radius,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.5,
+            br: br, bg: bg, bb: bb, ba: 0.85 * dis_scale,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+// Stage 2: Pointer-driven / touch-point illumination shimmer for SwiftUI .interactive().
+// Emits ZERO rects at idle (hover_v <= 0.02 && press_v <= 0.02) to preserve <1% idle GPU.
+pub fn push_pointer_shimmer(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    ptr_norm_x: f32,
+    ptr_norm_y: f32,
+    hover_v: f32,
+    press_v: f32,
+    env: GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    if hover_v <= 0.02 && press_v <= 0.02 {
+        return
+    }
+    if env.reduce_motion && press_v <= 0.02 {
+        return
+    }
+    let nx = clamp_f32(ptr_norm_x, 0.08, 0.92)
+    let ny = clamp_f32(ptr_norm_y, 0.12, 0.88)
+    let px = x + nx * w
+    let py = y + ny * h
+
+    let base_d = clamp_f32(min_m_f32(w, h) * (1.15 + press_v * 0.45), 24.0, 96.0)
+    let shimmer_a = clamp_f32(hover_v * 0.075 + press_v * 0.145, 0.0, 0.24)
+    if shimmer_a <= 0.006 {
+        return
+    }
+
+    vitro_spike.host.VitroHost.set_ui_clip(x + 1.0, y + 1.0, max_m_f32(w - 2.0, 0.0), max_m_f32(h - 2.0, 0.0))
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: px - base_d * 0.5,
+        y: py - base_d * 0.5,
+        w: base_d,
+        h: base_d,
+        radius: base_d * 0.5,
+        r: 1.0, g: 1.0, b: 1.0, a: shimmer_a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    vitro_spike.host.VitroHost.clear_ui_clip()
+}
+
+// Stage 2: Prominent / Destructive hover & press luminous wash (0 rects at rest).
+pub fn push_prominent_interaction_overlay(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+) needs { vitro_spike.host.VitroHost } {
+    if disabled || (hover_v <= 0.01 && press_v <= 0.01) {
+        return
+    }
+    let wash_a = clamp_f32(hover_v * 0.075 + press_v * 0.135, 0.0, 0.24)
+    if wash_a <= 0.005 {
+        return
+    }
+    let inset: f32 = 1.0
+    let iw = if w > inset * 2.0 { w - inset * 2.0 } else { w }
+    let ih = if h > inset * 2.0 { h - inset * 2.0 } else { h }
+    let ir = if radius > inset { radius - inset } else { radius }
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: x + inset,
+        y: y + inset,
+        w: iw,
+        h: ih,
+        radius: ir,
+        r: 1.0, g: 1.0, b: 1.0, a: wash_a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+// Stage 2: Contrast-safe concentric Apple HIG outer focus ring.
+// Adds a crisp 1px white separator halo on Prominent blue buttons & Increase Contrast mode
+// so the blue focus ring never blends into a blue CTA or light wallpaper. Emits 0 rects at rest.
+pub fn push_focus_ring(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    focus_v: f32,
+    is_prominent: bool,
+    env: GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    if focus_v <= 0.01 {
+        return
+    }
+    let fv = clamp_f32(focus_v, 0.0, 1.0)
+    if is_prominent || env.increase_contrast {
+        let sep_out: f32 = 1.0
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x - sep_out,
+            y: y - sep_out,
+            w: w + sep_out * 2.0,
+            h: h + sep_out * 2.0,
+            radius: radius + sep_out,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.2,
+            br: 1.0, bg: 1.0, bb: 1.0, ba: 0.85 * fv,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    let outset: f32 = if is_prominent || env.increase_contrast { 2.6 } else { 2.0 }
+    let stroke: f32 = if env.increase_contrast { 3.0 } else { 2.5 }
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: x - outset,
+        y: y - outset,
+        w: w + outset * 2.0,
+        h: h + outset * 2.0,
+        radius: radius + outset,
+        r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+        border_px: stroke,
+        br: 0.24, bg: 0.58, bb: 1.00, ba: (if env.increase_contrast { 0.98 } else { 0.88 }) * fv,
+        _pad0: 0.0, _pad1: 0.0,
     })
 }
