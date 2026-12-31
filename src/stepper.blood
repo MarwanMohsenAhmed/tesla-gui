@@ -1,17 +1,27 @@
 namespace vitro_spike.stepper
 
-// Component #9: GlassStepper (Ship Round 3, Stage 1 -- Apple HIG / SwiftUI Stepper Fixes)
-// macOS 26 Tahoe / iOS 26 SwiftUI Stepper Liquid Glass control with:
+// Component #9: GlassStepper (Ship Round 3, Stage 2 -- Liquid Glass Twin Match)
+// macOS 26 Tahoe / iOS 26 SwiftUI Stepper Liquid Glass twin with:
 // - HIG-proportioned Small / Regular / Large presets (both 3-part [-] | [val] | [+] and
 //   pure 2-segment [- | +] capsule via show_value)
-// - Concentric clipped left/right segment highlights flush against hairline dividers,
-//   per-segment hover & press SwiftUI Spring(duration:bounce:) physics (zero linear easing)
+// - Full Liquid Glass material system: Regular / Clear / Prominent / Chrome presets via
+//   resolve_glass_segment_material, glass_enabled toggle (.glassEffect(isEnabled:)), custom
+//   .tint(_:) RGB, grounded dual-layer shadow, dual-lobe directional specular rim, prominent
+//   luminous interaction wash, and pointer-driven illumination shimmer (.interactive())
+// - Interactive Liquid Glass segments: pressed minus/plus segments emit concentric refractive
+//   LiquidLens capsules (resolve_adaptive_liquid_lens LENS_ROLE_CAPSULE) paired with concentric
+//   clipped segment highlights & catch-lights flush against adaptive hairline dividers (0 idle cost)
+// - GlassEffectContainer(spacing:) / glassEffectUnion(id:) / glassEffectID smooth-min union
+//   with merge_spring morphing and stepper_edge_distance()
+// - Full GlassAppearanceEnv accessibility: continuous backdrop_luma, adaptive_foreground_rgb
+//   polarity (Prominent white vs backdrop-adaptive dark/light ink), Tinted Mode (iOS 26.1+ /
+//   macOS Tahoe), Reduce Transparency, Increase Contrast, Reduce Motion, Clear-over-media text
+//   legibility shadow, and contrast-safe concentric focus ring (with Prominent separator halo)
+// - Pure SwiftUI Spring(duration:bounce:) parameterization across all 8 springs (zero linear easing)
 // - Apple UIStepper-grade hold-to-repeat (0.45s delay, smooth acceleration 0.15s -> 0.045s,
 //   drag-away pause/resume, Escape cancel, optional autorepeat & wraps, idle GPU gating)
 // - >= 44x44pt non-overlapping interactive hit targets for minus & plus segments + optional label hit
 // - Full keyboard accessibility (Left/Down, Right/Up, Shift 10x, Home/End, +/- keys, Escape)
-// - Adaptive light/dark ink, contrast-safe concentric focus ring, Reduce Motion, Increase Contrast,
-//   and Reduce Transparency support via shared GlassAppearanceEnv.
 
 pub const STEPPER_SIZE_SMALL: i32 = 0
 pub const STEPPER_SIZE_REGULAR: i32 = 1
@@ -56,6 +66,37 @@ pub struct GlassStepperState {
     pub reduce_transparency: bool,
     pub label_hit_x: f32,
     pub label_hit_w: f32,
+    // Stage 2 Liquid Glass Twin additions (safe defaults in stepper_new)
+    pub glass_variant: i32,
+    pub glass_enabled: bool,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub backdrop_luma: f32,
+    pub use_env_luma: bool,
+    pub tinted_mode: bool,
+    pub clear_text_shadow: bool,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub use_custom_springs: bool,
+    pub morph_duration: f32,
+    pub morph_bounce: f32,
+    pub press_duration: f32,
+    pub press_bounce: f32,
+    pub hover_duration: f32,
+    pub hover_bounce: f32,
+    pub seg_hover_duration: f32,
+    pub seg_hover_bounce: f32,
+    pub focus_duration: f32,
+    pub focus_bounce: f32,
+    pub merge_duration: f32,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+    pub glass_effect_id: str,
 }
 
 fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
@@ -158,10 +199,30 @@ pub fn stepper_hit_rect(st: GlassStepperState) -> (f32, f32, f32, f32) {
     }
 }
 
-// Tight GPU scissor damage rect covering capsule, elevation shadow, and outer focus ring.
+// Tight GPU scissor damage rect covering capsule, grounded ambient shadow, and outer focus ring.
 pub fn stepper_damage_rect(st: GlassStepperState) -> (f32, f32, f32, f32) {
-    let pad: f32 = 10.0
+    let pad: f32 = 12.0
     (st.x - pad, st.y - pad, st.width + pad * 2.0, st.height + pad * 2.0)
+}
+
+// Edge-to-edge Euclidean distance between two GlassStepper capsules for GlassEffectContainer morphing.
+pub fn stepper_edge_distance(a: GlassStepperState, b: GlassStepperState) -> f32 {
+    let acx = a.x + a.width * 0.5
+    let acy = a.y + a.height * 0.5
+    let bcx = b.x + b.width * 0.5
+    let bcy = b.y + b.height * 0.5
+    let dx = abs_f32(acx - bcx) - (a.width * 0.5 + b.width * 0.5)
+    let dy = abs_f32(acy - bcy) - (a.height * 0.5 + b.height * 0.5)
+    let ex = if dx > 0.0 { dx } else { 0.0 }
+    let ey = if dy > 0.0 { dy } else { 0.0 }
+    let sq = ex * ex + ey * ey
+    if sq <= 0.0001 {
+        return 0.0
+    }
+    let g = ex + ey
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
 }
 
 fn point_in_rect(px: f32, py: f32, rx: f32, ry: f32, rw: f32, rh: f32) -> bool {
@@ -250,8 +311,8 @@ pub fn stepper_new(
         plus_press_spring: vitro_spike.spring.preset_stepper_press(0.0),
         hover_spring: vitro_spike.spring.preset_hover_lift(0.0),
         focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
-        minus_hover_spring: vitro_spike.spring.preset_hover_lift(0.0),
-        plus_hover_spring: vitro_spike.spring.preset_hover_lift(0.0),
+        minus_hover_spring: vitro_spike.spring.preset_stepper_segment_hover(0.0),
+        plus_hover_spring: vitro_spike.spring.preset_stepper_segment_hover(0.0),
         size_preset: infer_size_preset(eff_h),
         show_value: true,
         autorepeat: true,
@@ -262,6 +323,36 @@ pub fn stepper_new(
         reduce_transparency: false,
         label_hit_x: 0.0,
         label_hit_w: 0.0,
+        glass_variant: vitro_spike.material.MATERIAL_CHROME,
+        glass_enabled: true,
+        use_custom_tint: false,
+        custom_tint_r: 0.14,
+        custom_tint_g: 0.52,
+        custom_tint_b: 1.00,
+        backdrop_luma: 0.18,
+        use_env_luma: false,
+        tinted_mode: false,
+        clear_text_shadow: true,
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        use_custom_springs: false,
+        morph_duration: 0.20,
+        morph_bounce: 0.22,
+        press_duration: 0.16,
+        press_bounce: 0.28,
+        hover_duration: 0.24,
+        hover_bounce: 0.18,
+        seg_hover_duration: 0.22,
+        seg_hover_bounce: 0.15,
+        focus_duration: 0.26,
+        focus_bounce: 0.0,
+        merge_duration: 0.30,
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+        glass_effect_id: "",
     }
 }
 
@@ -308,14 +399,74 @@ pub fn stepper_set_label_hit_bounds(mut st: GlassStepperState, label_x: f32, lab
     st.label_hit_w = if label_w > 0.0 { label_w } else { 0.0 }
 }
 
+// Resolve effective GlassAppearanceEnv (supports both continuous backdrop_luma and legacy dark_ink).
 pub fn stepper_appearance_env(st: GlassStepperState) -> vitro_spike.material.GlassAppearanceEnv {
+    let eff_luma = if st.use_env_luma {
+        clamp_f32(st.backdrop_luma, 0.0, 1.0)
+    } else if st.dark_ink {
+        0.88
+    } else {
+        clamp_f32(st.backdrop_luma, 0.0, 1.0)
+    }
     vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: if st.dark_ink { 0.88 } else { 0.18 },
+        backdrop_luma: eff_luma,
         reduce_transparency: st.reduce_transparency,
         increase_contrast: st.increase_contrast,
         reduce_motion: st.reduce_motion,
-        tinted_mode: false,
+        tinted_mode: st.tinted_mode,
     }
+}
+
+pub fn stepper_set_appearance_env(mut st: GlassStepperState, env: vitro_spike.material.GlassAppearanceEnv) {
+    st.backdrop_luma = clamp_f32(env.backdrop_luma, 0.0, 1.0)
+    st.use_env_luma = true
+    st.dark_ink = vitro_spike.material.is_light_backdrop(env)
+    st.reduce_transparency = env.reduce_transparency
+    st.increase_contrast = env.increase_contrast
+    st.reduce_motion = env.reduce_motion
+    st.tinted_mode = env.tinted_mode
+}
+
+pub fn stepper_set_backdrop_luma(mut st: GlassStepperState, luma: f32) {
+    let cl = clamp_f32(luma, 0.0, 1.0)
+    st.backdrop_luma = cl
+    st.use_env_luma = true
+    st.dark_ink = cl > vitro_spike.material.LIGHT_BACKDROP_LUMA_THRESHOLD
+}
+
+pub fn stepper_set_material(mut st: GlassStepperState, glass_variant: i32, glass_enabled: bool) {
+    st.glass_variant = if glass_variant < 0 { 0 } else if glass_variant > 3 { 3 } else { glass_variant }
+    st.glass_enabled = glass_enabled
+}
+
+pub fn stepper_set_custom_tint(mut st: GlassStepperState, enabled: bool, r: f32, g: f32, b: f32) {
+    st.use_custom_tint = enabled
+    st.custom_tint_r = clamp_f32(r, 0.0, 1.0)
+    st.custom_tint_g = clamp_f32(g, 0.0, 1.0)
+    st.custom_tint_b = clamp_f32(b, 0.0, 1.0)
+}
+
+pub fn stepper_set_spring_params(
+    mut st: GlassStepperState,
+    morph_dur: f32,
+    morph_bounce: f32,
+    press_dur: f32,
+    press_bounce: f32,
+) {
+    st.use_custom_springs = true
+    st.morph_duration = clamp_f32(morph_dur, 0.08, 0.60)
+    st.morph_bounce = clamp_f32(morph_bounce, 0.0 - 0.50, 0.60)
+    st.press_duration = clamp_f32(press_dur, 0.08, 0.60)
+    st.press_bounce = clamp_f32(press_bounce, 0.0 - 0.50, 0.60)
+}
+
+pub fn stepper_set_container_group(mut st: GlassStepperState, group_id: i32, union_id: i32) {
+    st.group_id = if group_id < 0 { 0 } else { group_id }
+    st.union_id = if union_id < 0 { 0 } else { union_id }
+}
+
+pub fn stepper_set_glass_effect_id(mut st: GlassStepperState, effect_id: str) {
+    st.glass_effect_id = effect_id.clone()
 }
 
 pub fn set_stepper_value(mut st: GlassStepperState, val: f32) {
@@ -402,7 +553,8 @@ pub fn is_stepper_animating(st: GlassStepperState) -> bool {
     vitro_spike.spring.is_moving(st.hover_spring) ||
     vitro_spike.spring.is_moving(st.focus_spring) ||
     vitro_spike.spring.is_moving(st.minus_hover_spring) ||
-    vitro_spike.spring.is_moving(st.plus_hover_spring)
+    vitro_spike.spring.is_moving(st.plus_hover_spring) ||
+    vitro_spike.spring.is_moving(st.merge_spring)
 }
 
 fn clear_stepper_hold(mut st: GlassStepperState) {
@@ -418,14 +570,20 @@ pub fn update_stepper(
     inp: vitro_spike.host.VitroInput,
     ui_consumed: bool,
 ) -> (bool, bool) {
-    // SwiftUI Spring(duration:bounce:) retuning with Reduce Motion critical damping
-    vitro_spike.spring.retune_accessible(mut st.morph_spring, 0.20, 0.22, st.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut st.minus_press_spring, 0.16, 0.28, st.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut st.plus_press_spring, 0.16, 0.28, st.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut st.hover_spring, 0.24, 0.18, st.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut st.minus_hover_spring, 0.22, 0.15, st.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut st.plus_hover_spring, 0.22, 0.15, st.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut st.focus_spring, 0.26, 0.0, st.reduce_motion)
+    // SwiftUI Spring(duration:bounce:) retuning across all 8 springs with Reduce Motion critical damping
+    let eff_morph_dur = if st.use_custom_springs { st.morph_duration } else { 0.20 }
+    let eff_morph_bounce = if st.use_custom_springs { st.morph_bounce } else { 0.22 }
+    let eff_press_dur = if st.use_custom_springs { st.press_duration } else { 0.16 }
+    let eff_press_bounce = if st.use_custom_springs { st.press_bounce } else { 0.28 }
+
+    vitro_spike.spring.retune_accessible(mut st.morph_spring, eff_morph_dur, eff_morph_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.minus_press_spring, eff_press_dur, eff_press_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.plus_press_spring, eff_press_dur, eff_press_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.hover_spring, st.hover_duration, st.hover_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.minus_hover_spring, st.seg_hover_duration, st.seg_hover_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.plus_hover_spring, st.seg_hover_duration, st.seg_hover_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.focus_spring, st.focus_duration, st.focus_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.merge_spring, st.merge_duration, 0.20, st.reduce_motion)
 
     let changed = false
     let consumed = false
@@ -437,6 +595,14 @@ pub fn update_stepper(
     let in_minus = !ui_consumed && point_in_rect(inp.mouse_x, inp.mouse_y, mx, my, mw, mh)
     let in_plus = !ui_consumed && !in_minus && point_in_rect(inp.mouse_x, inp.mouse_y, px, py, pw, ph)
     let inside = !ui_consumed && point_in_rect(inp.mouse_x, inp.mouse_y, hx, hy, hw, hh)
+
+    // Track pointer-relative coordinates for Liquid Glass interactive illumination shimmer
+    if inside || st.held_side != 0 {
+        let sw = max_f32(st.width, 1.0)
+        let sh = max_f32(st.height, 1.0)
+        st.ptr_norm_x = clamp_f32((inp.mouse_x - st.x) / sw, 0.0, 1.0)
+        st.ptr_norm_y = clamp_f32((inp.mouse_y - st.y) / sh, 0.0, 1.0)
+    }
 
     if st.cfg.disabled {
         st.hovered_side = 0
@@ -587,6 +753,7 @@ pub fn update_stepper(
     vitro_spike.spring.step(mut st.minus_hover_spring, inp.dt_sec)
     vitro_spike.spring.step(mut st.plus_hover_spring, inp.dt_sec)
     vitro_spike.spring.step(mut st.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut st.merge_spring, inp.dt_sec)
 
     (changed, consumed)
 }
@@ -619,7 +786,13 @@ pub fn draw_stepper(
 ) needs { vitro_spike.host.VitroHost } {
     let env = stepper_appearance_env(st)
     let light_bg = vitro_spike.material.is_light_backdrop(env)
-    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
+    let is_prominent = st.glass_variant == vitro_spike.material.MATERIAL_PROMINENT
+    let is_clear = st.glass_variant == vitro_spike.material.MATERIAL_CLEAR
+
+    // Inside-capsule ink: white over Prominent saturated glass, adaptive dark/light ink otherwise.
+    // Outside-capsule label ink: always backdrop-adaptive.
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prominent, env)
+    let (lbl_r, lbl_g, lbl_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
 
     let foc = clamp_f32(st.focus_spring.value, 0.0, 1.0)
     let hov = clamp_f32(st.hover_spring.value, 0.0, 1.0)
@@ -629,51 +802,193 @@ pub fn draw_stepper(
     let pp = clamp_f32(st.plus_press_spring.value, 0.0, 1.0)
     let max_p = if mp > pp { mp } else { pp }
     let cap_r = st.height * 0.5
+    let eff_smooth_k = if st.in_group { max_f32(st.merge_spring.value, st.smooth_min_k) } else { st.smooth_min_k }
 
-    // 1. Adaptive Tahoe Chrome Liquid Glass capsule (respects dark/light ink & a11y modes)
-    let st_mat = vitro_spike.material.resolve_adaptive_material(
-        vitro_spike.material.MATERIAL_CHROME,
-        glass_cfg,
-        1.0,
-        max_p * 0.45,
-        hov * 0.35,
-        foc,
-        env,
-    )
-    let st_pill = vitro_spike.material.build_pill(
-        st_mat,
-        st.x + st.width * 0.5,
-        st.y + st.height * 0.5,
-        st.width * 0.5,
-        st.height * 0.5,
-        cap_r,
-        max_p * 0.45,
-        hov * 0.35,
-        foc,
-        0.0,
-        if reg.selected_id == st.id { 1 } else { 0 },
-        if st.cfg.disabled { 1 } else { 0 },
-    )
-    vitro_spike.host.VitroHost.push_pill(st_pill)
-    let border_px: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
-    let veil_scale: f32 = if st.cfg.disabled { 0.55 } else { 0.94 }
-    vitro_spike.material.push_material_veil(st_mat, st.x, st.y, st.width, st.height, cap_r, veil_scale, border_px)
+    // 1. Liquid Glass Capsule (Regular / Clear / Prominent / Chrome) or non-glass fallback
+    if st.glass_enabled {
+        vitro_spike.material.push_glass_shadow(
+            st.x,
+            st.y,
+            st.width,
+            st.height,
+            cap_r,
+            hov * 0.45,
+            max_p * 0.55,
+            st.cfg.disabled,
+            is_clear,
+            env,
+        )
+        let st_mat = vitro_spike.material.resolve_glass_segment_material(
+            st.glass_variant,
+            st.use_custom_tint,
+            st.custom_tint_r,
+            st.custom_tint_g,
+            st.custom_tint_b,
+            glass_cfg,
+            1.0,
+            max_p * 0.45,
+            hov * 0.35,
+            foc,
+            st.cfg.disabled,
+            env,
+        )
+        st_mat.group_id = st.group_id
+        let st_pill = vitro_spike.material.build_pill(
+            st_mat,
+            st.x + st.width * 0.5,
+            st.y + st.height * 0.5,
+            st.width * 0.5,
+            st.height * 0.5,
+            cap_r,
+            max_p * 0.45,
+            hov * 0.35,
+            foc,
+            eff_smooth_k,
+            if reg.selected_id == st.id { 1 } else { 0 },
+            if st.cfg.disabled { 1 } else { 0 },
+        )
+        vitro_spike.host.VitroHost.push_pill(st_pill)
+
+        let border_px: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+        let veil_scale: f32 = if st.cfg.disabled { 0.55 } else { 0.94 }
+        vitro_spike.material.push_material_veil(st_mat, st.x, st.y, st.width, st.height, cap_r, veil_scale, border_px)
+
+        vitro_spike.material.push_specular_rim(
+            st.x,
+            st.y,
+            st.width,
+            st.height,
+            cap_r,
+            st_mat.rim_intensity * 0.90,
+            hov * 0.65,
+            max_p * 0.55,
+            st.cfg.disabled,
+            env,
+        )
+        if is_prominent {
+            vitro_spike.material.push_prominent_interaction_overlay(
+                st.x,
+                st.y,
+                st.width,
+                st.height,
+                cap_r,
+                hov * 0.65,
+                max_p * 0.70,
+                st.cfg.disabled,
+            )
+        }
+        vitro_spike.material.push_pointer_shimmer(
+            st.x,
+            st.y,
+            st.width,
+            st.height,
+            st.ptr_norm_x,
+            st.ptr_norm_y,
+            hov * 0.65,
+            max_p * 0.60,
+            env,
+        )
+    } else {
+        // Non-glass fallback (SwiftUI .glassEffect(isEnabled: false))
+        let base_r: f32 = if is_prominent {
+            if st.use_custom_tint { st.custom_tint_r } else { 0.14 }
+        } else if light_bg {
+            0.94
+        } else {
+            0.18
+        }
+        let base_g: f32 = if is_prominent {
+            if st.use_custom_tint { st.custom_tint_g } else { 0.52 }
+        } else if light_bg {
+            0.95
+        } else {
+            0.20
+        }
+        let base_b: f32 = if is_prominent {
+            if st.use_custom_tint { st.custom_tint_b } else { 1.00 }
+        } else if light_bg {
+            0.97
+        } else {
+            0.25
+        }
+        let base_a: f32 = if is_prominent {
+            if env.increase_contrast || env.reduce_transparency { 0.96 } else { 0.90 }
+        } else if env.increase_contrast || env.reduce_transparency {
+            if light_bg { 0.92 } else { 0.88 }
+        } else {
+            if light_bg { 0.78 } else { 0.68 }
+        }
+        let eff_a: f32 = if st.cfg.disabled { base_a * 0.45 } else { base_a }
+        let br: f32 = if is_prominent { 1.0 } else if light_bg { 0.08 } else { 1.0 }
+        let bg: f32 = if is_prominent { 1.0 } else if light_bg { 0.10 } else { 1.0 }
+        let bb: f32 = if is_prominent { 1.0 } else if light_bg { 0.14 } else { 1.0 }
+        let ba: f32 = if env.increase_contrast {
+            if st.cfg.disabled { 0.40 } else { 0.88 }
+        } else {
+            (0.24 + 0.10 * hov) * (if st.cfg.disabled { 0.45 } else { 1.0 })
+        }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: st.x,
+            y: st.y,
+            w: st.width,
+            h: st.height,
+            radius: cap_r,
+            r: base_r, g: base_g, b: base_b, a: eff_a,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: br, bg: bg, bb: bb, ba: ba,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
 
     let seg_w = stepper_segment_width(st)
     let min_dis = at_min(st)
     let max_dis = at_max(st)
 
-    // 2. Concentric clipped left/right segment highlights (flush against inner divider, rounded on outer edge)
-    let hl_r: f32 = if light_bg { 0.06 } else { 1.0 }
-    let hl_g: f32 = if light_bg { 0.08 } else { 1.0 }
-    let hl_b: f32 = if light_bg { 0.12 } else { 1.0 }
+    // 2. Interactive Liquid Glass segments: refractive LiquidLens press pill + concentric clipped
+    //    highlights & specular catch-light flush against inner divider (0 pills/rects at idle).
+    let light_inside = light_bg && !is_prominent
+    let hl_r: f32 = if light_inside { 0.06 } else { 1.0 }
+    let hl_g: f32 = if light_inside { 0.08 } else { 1.0 }
+    let hl_b: f32 = if light_inside { 0.12 } else { 1.0 }
     let a11y_hl_boost: f32 = if env.increase_contrast { 1.45 } else if env.reduce_transparency { 1.25 } else { 1.0 }
     let inner_inset: f32 = 1.5
     let inner_h = max_f32(st.height - inner_inset * 2.0, 4.0)
     let inner_r = inner_h * 0.5
 
     if (mp > 0.02 || mh_v > 0.02) && !min_dis {
-        let base_a = if light_bg { mh_v * 0.08 + mp * 0.16 } else { mh_v * 0.14 + mp * 0.24 }
+        if st.glass_enabled && mp > 0.04 {
+            let seg_lens_hw = max_f32((seg_w - inner_inset * 2.0) * 0.5, 4.0)
+            let seg_lens_hh = inner_h * 0.5
+            let seg_lens_r = min_f32(seg_lens_hw, seg_lens_hh)
+            let seg_lens_cx = st.x + inner_inset + seg_lens_hw
+            let seg_lens_cy = st.y + st.height * 0.5
+            let seg_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
+                vitro_spike.material.LENS_ROLE_CAPSULE,
+                mp,
+                glass_cfg,
+                1.0,
+                mp,
+                mh_v,
+                foc,
+                env,
+            )
+            let seg_pill = vitro_spike.material.build_pill(
+                seg_mat,
+                seg_lens_cx,
+                seg_lens_cy,
+                seg_lens_hw,
+                seg_lens_hh,
+                seg_lens_r,
+                mp,
+                mh_v,
+                foc,
+                0.0,
+                0,
+                0,
+            )
+            vitro_spike.host.VitroHost.push_pill(seg_pill)
+        }
+        let base_a = if light_inside { mh_v * 0.08 + mp * 0.16 } else { mh_v * 0.14 + mp * 0.24 }
         let a = clamp_f32(base_a * a11y_hl_boost, 0.0, 0.48)
         let clip_w = max_f32(seg_w - inner_inset - 0.5, 0.0)
         vitro_spike.host.VitroHost.set_ui_clip(st.x + inner_inset, st.y + inner_inset, clip_w, inner_h)
@@ -685,13 +1000,57 @@ pub fn draw_stepper(
             radius: inner_r,
             r: hl_r, g: hl_g, b: hl_b, a: a,
             border_px: if mp > 0.03 { 0.8 } else { 0.0 },
-            br: hl_r, bg: hl_g, bb: hl_b, ba: (if light_bg { 0.22 } else { 0.30 }) * mp,
+            br: hl_r, bg: hl_g, bb: hl_b, ba: (if light_inside { 0.22 } else { 0.30 }) * mp,
             _pad0: 0.0, _pad1: 0.0,
         })
+        if st.glass_enabled && mp > 0.04 && clip_w > 8.0 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: st.x + inner_inset + 4.0,
+                y: st.y + inner_inset + 1.0,
+                w: max_f32(clip_w - 8.0, 2.0),
+                h: 1.3,
+                radius: 0.65,
+                r: 1.0, g: 1.0, b: 1.0, a: clamp_f32(0.32 * mp, 0.0, 0.40),
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
         vitro_spike.host.VitroHost.clear_ui_clip()
     }
     if (pp > 0.02 || ph_v > 0.02) && !max_dis {
-        let base_a = if light_bg { ph_v * 0.08 + pp * 0.16 } else { ph_v * 0.14 + pp * 0.24 }
+        if st.glass_enabled && pp > 0.04 {
+            let seg_lens_hw = max_f32((seg_w - inner_inset * 2.0) * 0.5, 4.0)
+            let seg_lens_hh = inner_h * 0.5
+            let seg_lens_r = min_f32(seg_lens_hw, seg_lens_hh)
+            let seg_lens_cx = (st.x + st.width - inner_inset) - seg_lens_hw
+            let seg_lens_cy = st.y + st.height * 0.5
+            let seg_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
+                vitro_spike.material.LENS_ROLE_CAPSULE,
+                pp,
+                glass_cfg,
+                1.0,
+                pp,
+                ph_v,
+                foc,
+                env,
+            )
+            let seg_pill = vitro_spike.material.build_pill(
+                seg_mat,
+                seg_lens_cx,
+                seg_lens_cy,
+                seg_lens_hw,
+                seg_lens_hh,
+                seg_lens_r,
+                pp,
+                ph_v,
+                foc,
+                0.0,
+                0,
+                0,
+            )
+            vitro_spike.host.VitroHost.push_pill(seg_pill)
+        }
+        let base_a = if light_inside { ph_v * 0.08 + pp * 0.16 } else { ph_v * 0.14 + pp * 0.24 }
         let a = clamp_f32(base_a * a11y_hl_boost, 0.0, 0.48)
         let clip_x = st.x + st.width - seg_w + 0.5
         let clip_w = max_f32(seg_w - inner_inset - 0.5, 0.0)
@@ -706,9 +1065,21 @@ pub fn draw_stepper(
             radius: inner_r,
             r: hl_r, g: hl_g, b: hl_b, a: a,
             border_px: if pp > 0.03 { 0.8 } else { 0.0 },
-            br: hl_r, bg: hl_g, bb: hl_b, ba: (if light_bg { 0.22 } else { 0.30 }) * pp,
+            br: hl_r, bg: hl_g, bb: hl_b, ba: (if light_inside { 0.22 } else { 0.30 }) * pp,
             _pad0: 0.0, _pad1: 0.0,
         })
+        if st.glass_enabled && pp > 0.04 && clip_w > 8.0 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: clip_x + 4.0,
+                y: st.y + inner_inset + 1.0,
+                w: max_f32(clip_w - 8.0, 2.0),
+                h: 1.3,
+                radius: 0.65,
+                r: 1.0, g: 1.0, b: 1.0, a: clamp_f32(0.32 * pp, 0.0, 0.40),
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
         vitro_spike.host.VitroHost.clear_ui_clip()
     }
 
@@ -716,13 +1087,15 @@ pub fn draw_stepper(
     let div_h = clamp_f32(st.height * 0.54, 12.0, st.height - 8.0)
     let div_y = st.y + (st.height - div_h) * 0.5
     let div_w: f32 = if env.increase_contrast { 1.25 } else { 1.0 }
-    let div_r: f32 = if light_bg { 0.08 } else { 1.0 }
-    let div_g: f32 = if light_bg { 0.10 } else { 1.0 }
-    let div_b: f32 = if light_bg { 0.14 } else { 1.0 }
+    let div_r: f32 = if light_inside { 0.08 } else { 1.0 }
+    let div_g: f32 = if light_inside { 0.10 } else { 1.0 }
+    let div_b: f32 = if light_inside { 0.14 } else { 1.0 }
     let div_base_a: f32 = if env.increase_contrast {
         if st.cfg.disabled { 0.34 } else { 0.62 }
-    } else if light_bg {
+    } else if light_inside {
         if st.cfg.disabled { 0.12 } else { 0.20 }
+    } else if is_prominent {
+        if st.cfg.disabled { 0.18 } else { 0.32 }
     } else {
         if st.cfg.disabled { 0.12 } else { 0.22 }
     }
@@ -771,6 +1144,7 @@ pub fn draw_stepper(
         let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(st.font_family, val_scale)
         let base_y = st.y + (st.height - val_cap) * 0.5 + opt_y
         let roll_amp: f32 = if st.reduce_motion { 0.0 } else { st.height * 0.46 }
+        let use_clear_shadow = is_clear && st.clear_text_shadow && !light_bg && !env.increase_contrast
 
         let clip_pad = clamp_f32(st.height * 0.09, 2.0, 4.0)
         vitro_spike.host.VitroHost.set_ui_clip(well_x, st.y + clip_pad, well_w, max_f32(st.height - clip_pad * 2.0, 4.0))
@@ -781,7 +1155,11 @@ pub fn draw_stepper(
             let old_dy = (0.0 - st.morph_dir) * mt * roll_amp
             let old_a = clamp_f32(1.0 - mt * 1.25, 0.0, 1.0) * 0.85
             if old_a > 0.02 {
-                vitro_spike.host.draw_text(well_x + (well_w - ow) * 0.5, base_y + old_dy, val_scale, old_str, fg_r, fg_g, fg_b, old_a)
+                let ox = well_x + (well_w - ow) * 0.5
+                if use_clear_shadow {
+                    vitro_spike.host.draw_text(ox, base_y + old_dy + 1.0, val_scale, old_str, 0.0, 0.0, 0.0, 0.36 * old_a)
+                }
+                vitro_spike.host.draw_text(ox, base_y + old_dy, val_scale, old_str, fg_r, fg_g, fg_b, old_a)
             }
         }
         let cur_raw = format_stepper_value(st.cfg.value, st.cfg.step)
@@ -795,11 +1173,15 @@ pub fn draw_stepper(
         } else {
             clamp_f32(0.25 + 0.75 * mt, 0.0, 1.0)
         }
-        vitro_spike.host.draw_text(well_x + (well_w - cw) * 0.5, base_y + cur_dy, val_scale, cur_str, fg_r, fg_g, fg_b, cur_a)
+        let cx_val = well_x + (well_w - cw) * 0.5
+        if use_clear_shadow {
+            vitro_spike.host.draw_text(cx_val, base_y + cur_dy + 1.0, val_scale, cur_str, 0.0, 0.0, 0.0, 0.36 * cur_a)
+        }
+        vitro_spike.host.draw_text(cx_val, base_y + cur_dy, val_scale, cur_str, fg_r, fg_g, fg_b, cur_a)
         vitro_spike.host.VitroHost.clear_ui_clip()
     }
 
-    // 6. Contrast-safe concentric Apple HIG outer focus ring (0 rects at idle)
+    // 6. Contrast-safe concentric Apple HIG outer focus ring (with Prominent separator halo; 0 rects at idle)
     vitro_spike.material.push_focus_ring(
         st.x,
         st.y,
@@ -807,11 +1189,11 @@ pub fn draw_stepper(
         st.height,
         cap_r,
         foc,
-        false,
+        is_prominent,
         env,
     )
 
-    // 7. Optically centered inline label to the left (only if label non-empty)
+    // 7. Optically centered inline label to the left (backdrop-adaptive ink + Clear-over-media shadow)
     if st.label.len() > 0 {
         let lbl_scale = clamp_f32(st.height * 0.034, 0.96, 1.24)
         let lcap = vitro_spike.font_metrics.text_cap_height_for(st.font_family, lbl_scale)
@@ -826,7 +1208,12 @@ pub fn draw_stepper(
         } else {
             0.86
         }
-        vitro_spike.host.draw_text(st.x - lw - 8.0, st.y + (st.height - lcap) * 0.5 + lopt, lbl_scale, st.label, fg_r, fg_g, fg_b, la)
+        let lx = st.x - lw - 8.0
+        let ly = st.y + (st.height - lcap) * 0.5 + lopt
+        if is_clear && st.clear_text_shadow && !light_bg && !env.increase_contrast {
+            vitro_spike.host.draw_text(lx, ly + 1.0, lbl_scale, st.label, 0.0, 0.0, 0.0, 0.36 * la)
+        }
+        vitro_spike.host.draw_text(lx, ly, lbl_scale, st.label, lbl_r, lbl_g, lbl_b, la)
     }
 
     // 8. Register >= 44x44pt Apple HIG hit targets in SceneRegistry

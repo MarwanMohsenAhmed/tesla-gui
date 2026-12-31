@@ -1090,3 +1090,65 @@ pub fn resolve_glass_track_material(
 
     out
 }
+
+// --- Ship Round 3 Stage 2: Shared Liquid Glass Segmented Capsule Material ---
+// Used by GlassStepper (and segmented controls) to resolve Regular / Clear / Prominent / Chrome
+// Liquid Glass capsules with optional SwiftUI .tint(_:) RGB, calibrated capsule bevel/refraction,
+// backdrop-luma polarity, Tinted Mode, Reduce Transparency, Increase Contrast, and disabled attenuation.
+pub fn resolve_glass_segment_material(
+    preset: i32,
+    use_custom_tint: bool,
+    tint_r: f32,
+    tint_g: f32,
+    tint_b: f32,
+    global_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    lens_gain: f32,
+    active: f32,
+    hover: f32,
+    focus: f32,
+    disabled: bool,
+    env: GlassAppearanceEnv,
+) -> GlassMaterialTokens {
+    let base_preset = if preset == MATERIAL_LIQUID_LENS { MATERIAL_CHROME } else { preset }
+    let out = resolve_adaptive_material(base_preset, global_cfg, lens_gain, active, hover, focus, env)
+
+    // Calibrate segmented capsule optics (crisp bevel without distorting center value text)
+    out.bevel_width_px = clamp_f32(out.bevel_width_px * 0.78, 6.0, 14.0)
+    out.dispersion = out.dispersion * 0.75
+
+    if use_custom_tint {
+        out.tint_r = clamp_f32(tint_r, 0.0, 1.0)
+        out.tint_g = clamp_f32(tint_g, 0.0, 1.0)
+        out.tint_b = clamp_f32(tint_b, 0.0, 1.0)
+        if base_preset == MATERIAL_PROMINENT {
+            let prom_a: f32 = if env.increase_contrast {
+                0.90
+            } else if env.reduce_transparency {
+                0.80
+            } else if env.tinted_mode {
+                0.66
+            } else {
+                0.52
+            }
+            out.tint_alpha = max_m_f32(out.tint_alpha, prom_a)
+        } else {
+            let tint_floor: f32 = if env.increase_contrast {
+                0.46
+            } else if env.tinted_mode {
+                0.34
+            } else {
+                0.24
+            }
+            out.tint_alpha = max_m_f32(out.tint_alpha, tint_floor)
+        }
+    }
+
+    if disabled {
+        out.tint_alpha = out.tint_alpha * 0.50
+        out.veil_a = out.veil_a * 0.55
+        out.border_a = out.border_a * 0.50
+        out.rim_intensity = out.rim_intensity * 0.50
+    }
+
+    out
+}
