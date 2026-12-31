@@ -1,6 +1,21 @@
-# Vitro (`tesla-gui`) — v0.8.0
+# Vitro (`tesla-gui`) — v0.9.0
 
 GPU-accelerated Liquid Glass UI component library & interactive **Tesla Studio** sandbox written in **Blood** (`v0.0.28`) with a C11 + `wgpu-native` host (`Vulkan` / `DX12` / `Metal`).
+
+## What's New in v0.9.0 (Wallpaper Backdrop + Randomizer + Local Cache + Crossfade)
+- **Runtime Wallpaper Discovery & Photo Backdrop (`src/wallpaper.blood`, `native/vitro_host.c`, `native/shaders.h`)**:
+  - Discovers wallpapers at runtime from `assets/wallpapers/` (both CWD-relative and exe-relative, reading optional `manifest.json` metadata plus recursive directory scan for `.jpg`/`.jpeg`/`.png`/`.bmp`) and `<exe_dir>/wallpaper-cache/` without hard-coding repo files.
+  - Decodes 4K wallpapers natively in C via single-header `native/stb_image.h` (zero external dependencies on Windows & Linux) with aspect-preserving cover-fit UVs in `WGSL_SCENE_GEN`.
+  - **Photo** is now the primary studio/sandbox backdrop (`Photo | 4Q | Dusk | Light | Dark` in the Top Toolbar), keeping **4Q Quadrants** one click away; all Liquid Glass surfaces refract and frost the live wallpaper through the shared `T_scene` + Dual-Kawase `T_blur` pipeline.
+- **Randomizer, Category Filter & Auto-Rotate (`src/wallpaper.blood`, `src/inspector.blood`)**:
+  - Top Toolbar **`Shuffle`** button and dedicated Right Inspector **`Wall`** tab (`Node | Glass | Motion | Wall`).
+  - Category filter (`All | Nature | Animals | Galaxy | Planets`), `Shuffle` (non-repeating random pick), `Next`, and `Auto-Rotate` toggle with `10s | 30s | 60s` timer intervals.
+- **Local Cache & "Fetch More" (`wallpaper-cache/`)**:
+  - Loads `assets/wallpapers/` first, then `<exe_dir>/wallpaper-cache/` (deduplicated by filename so repo assets take precedence and existing files are never re-downloaded).
+  - **`Fetch More 4K Wallpapers`** downloads new curated 4K SFW wallpapers into `<exe_dir>/wallpaper-cache/`, validates each image with `stbi_info` before atomic promotion, updates `wallpaper-cache/cache_manifest.json`, and adds them immediately to rotation.
+- **Smooth Crossfade & GPU Budget**:
+  - Dual-texture (`wp_tex_a`, `wp_tex_b`) `smoothstep` crossfade inside the existing `scene_pipe` pass (zero extra GPU passes).
+  - Static wallpapers never set `scene_dirty`: idle frames skip 100% of GPU work, and interactive drags hit the damage-region scissor pass (`p50 = 0.84 ms`, `29/30` partial hits at 1080p llvmpipe).
 
 ## What's New in v0.8.0 (Sandbox Canvas + Dogfooded Studio Shell + GPU Budget Optimization)
 - **Interactive Sandbox Canvas (`src/sandbox.blood`)**:

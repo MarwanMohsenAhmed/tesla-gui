@@ -112,6 +112,16 @@ typedef struct VitroFrameStats {
 /* mode: 0 = auto (Vulkan-first on Windows/Linux), 1 = d3d12, 2 = vulkan */
 void vitro_host_set_backend(int32_t mode);
 void vitro_host_set_wallpaper(int32_t wallpaper_id);
+int32_t vitro_host_load_wallpaper_image(const char* path);
+void vitro_host_set_wallpaper_fade(float fade_t);
+int32_t vitro_host_scan_dir(const char* dir_path);
+int32_t vitro_host_scan_entry_len(int32_t idx);
+int32_t vitro_host_scan_entry_byte(int32_t idx, int32_t byte_idx);
+int32_t vitro_host_get_exe_dir_len(void);
+int32_t vitro_host_get_exe_dir_byte(int32_t idx);
+int32_t vitro_host_file_exists(const char* path);
+int32_t vitro_host_mkdir(const char* path);
+int32_t vitro_host_download_file(const char* url, const char* dest_path);
 int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless);
 void vitro_host_shutdown(void);
 void vitro_host_poll_input(VitroInput* out_input);

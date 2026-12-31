@@ -1,0 +1,713 @@
+namespace vitro_spike.wallpaper
+
+// ============================================================================
+// Vitro v0.9.0 — Wallpaper Backdrop, Runtime Discovery, Randomizer & Cache
+// ============================================================================
+// Discovers wallpapers at runtime from assets/wallpapers/ (with optional
+// manifest.json metadata) and <exe_dir>/wallpaper-cache/, supports category
+// filtering (All / Nature / Animals / Galaxy / Planets), shuffle, auto-rotate
+// timer, smooth GPU crossfade, and "Fetch More" 4K SFW caching without
+// re-downloading existing files.
+
+pub fn cat_all() -> i32 { 0 }
+pub fn cat_nature() -> i32 { 1 }
+pub fn cat_animals() -> i32 { 2 }
+pub fn cat_galaxy() -> i32 { 3 }
+pub fn cat_planets() -> i32 { 4 }
+
+pub fn mode_dusk() -> i32 { 0 }
+pub fn mode_quadrants() -> i32 { 1 }
+pub fn mode_light() -> i32 { 2 }
+pub fn mode_dark() -> i32 { 3 }
+pub fn mode_photo() -> i32 { 4 }
+
+pub fn category_name(cat: i32) -> str {
+    if cat == 1 { "Nature" }
+    else if cat == 2 { "Animals" }
+    else if cat == 3 { "Galaxy" }
+    else if cat == 4 { "Planets" }
+    else { "All" }
+}
+
+pub struct WallpaperEntry {
+    pub filename: str,
+    pub path: str,
+    pub category: i32,
+    pub title: str,
+    pub source: str,
+    pub from_cache: bool,
+}
+
+pub struct RemoteWallpaperSpec {
+    pub filename: str,
+    pub category: i32,
+    pub title: str,
+    pub url: str,
+}
+
+pub struct WallpaperManager {
+    pub entries: Vec<WallpaperEntry>,
+    pub active_index: i32,
+    pub category_filter: i32,
+    pub backdrop_mode: i32,
+    pub auto_rotate: bool,
+    pub rotate_interval_sec: f32,
+    pub rotate_elapsed: f32,
+    pub crossfade_t: f32,
+    pub crossfade_duration: f32,
+    pub rng_state: i64,
+    pub assets_dir: str,
+    pub cache_dir: str,
+    pub assets_count: i32,
+    pub cache_count: i32,
+    pub status_note: str,
+}
+
+pub fn wallpaper_manager_new() -> WallpaperManager {
+    WallpaperManager {
+        entries: [],
+        active_index: -1,
+        category_filter: 0,
+        backdrop_mode: 0,
+        auto_rotate: false,
+        rotate_interval_sec: 30.0,
+        rotate_elapsed: 0.0,
+        crossfade_t: 1.0,
+        crossfade_duration: 0.55,
+        rng_state: 987654321,
+        assets_dir: "assets/wallpapers",
+        cache_dir: "./wallpaper-cache",
+        assets_count: 0,
+        cache_count: 0,
+        status_note: "No photos loaded",
+    }
+}
+
+// ============================================================================
+// Pure String / Category / Manifest Helpers (Unit-Testable in Blood VM)
+// ============================================================================
+
+fn ascii_lower_str(s: str) -> str {
+    let upper: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let lower: str = "abcdefghijklmnopqrstuvwxyz"
+    let out: str = ""
+    let n = s.len()
+    for i in 0..n {
+        let ch = s[i..i + 1]
+        let mapped = ch
+        for j in 0..26 {
+            if ch == upper[j..j + 1] {
+                mapped = lower[j..j + 1]
+            }
+        }
+        out = "${out}${mapped}"
+    }
+    out
+}
+
+pub fn str_contains(haystack: str, needle: str) -> bool {
+    let hlen = haystack.len()
+    let nlen = needle.len()
+    if nlen == 0 { return true }
+    if nlen > hlen { return false }
+    let limit = hlen - nlen + 1
+    for i in 0..limit {
+        if haystack[i..i + nlen] == needle {
+            return true
+        }
+    }
+    false
+}
+
+pub fn basename_of(path: str) -> str {
+    let n = path.len()
+    let last_sep: i32 = -1
+    for i in 0..n {
+        let ch = path[i..i + 1]
+        if ch == "/" || ch == "\\" {
+            last_sep = i.to_i32()
+        }
+    }
+    if last_sep < 0 {
+        path.clone()
+    } else {
+        let start = (last_sep + 1).to_u64()
+        if start >= n { "" } else { path[start..n].clone() }
+    }
+}
+
+pub fn pretty_title_from_filename(filename: str) -> str {
+    let n = filename.len()
+    let dot: i32 = -1
+    for i in 0..n {
+        if filename[i..i + 1] == "." {
+            dot = i.to_i32()
+        }
+    }
+    let stem = if dot > 0 { filename[0..dot.to_u64()] } else { filename }
+    let out: str = ""
+    let sn = stem.len()
+    for i in 0..sn {
+        let ch = stem[i..i + 1]
+        if ch == "_" || ch == "-" {
+            out = "${out} "
+        } else {
+            out = "${out}${ch}"
+        }
+    }
+    if out.len() == 0 { filename.clone() } else { out }
+}
+
+pub fn infer_category_from_text(s: str) -> i32 {
+    let low = ascii_lower_str(s)
+    if str_contains(low, "animal") || str_contains(low, "wildlife") || str_contains(low, "fox")
+        || str_contains(low, "owl") || str_contains(low, "wolf") || str_contains(low, "eagle")
+        || str_contains(low, "deer") || str_contains(low, "tiger") || str_contains(low, "lion")
+        || str_contains(low, "bird") || str_contains(low, "whale") || str_contains(low, "bear")
+        || str_contains(low, "cat") || str_contains(low, "leopard") {
+        return 2
+    }
+    if str_contains(low, "planet") || str_contains(low, "saturn") || str_contains(low, "mars")
+        || str_contains(low, "jupiter") || str_contains(low, "earth") || str_contains(low, "moon")
+        || str_contains(low, "eclipse") || str_contains(low, "venus") || str_contains(low, "neptune") {
+        return 4
+    }
+    if str_contains(low, "galaxy") || str_contains(low, "nebula") || str_contains(low, "milky")
+        || str_contains(low, "cosmos") || str_contains(low, "space") || str_contains(low, "star")
+        || str_contains(low, "andromeda") || str_contains(low, "astro") {
+        return 3
+    }
+    if str_contains(low, "nature") || str_contains(low, "forest") || str_contains(low, "mountain")
+        || str_contains(low, "ocean") || str_contains(low, "lake") || str_contains(low, "valley")
+        || str_contains(low, "aurora") || str_contains(low, "sunset") || str_contains(low, "alpine")
+        || str_contains(low, "waterfall") || str_contains(low, "canyon") {
+        return 1
+    }
+    1
+}
+
+// Extract a JSON string value for a given key inside an object slice
+fn extract_json_str_field(obj: str, key: str) -> str {
+    let pat = "\"${key}\""
+    let olen = obj.len()
+    let plen = pat.len()
+    if plen >= olen { return "" }
+    let lim = olen - plen
+    for i in 0..lim {
+        if obj[i..i + plen] == pat {
+            // Find ':' then opening '"'
+            let k = i + plen
+            let saw_colon = false
+            while k < olen {
+                let ch = obj[k..k + 1]
+                if ch == ":" {
+                    saw_colon = true
+                    k = k + 1
+                    break
+                }
+                k = k + 1
+            }
+            if !saw_colon { return "" }
+            while k < olen && (obj[k..k + 1] == " " || obj[k..k + 1] == "\t" || obj[k..k + 1] == "\n" || obj[k..k + 1] == "\r") {
+                k = k + 1
+            }
+            if k < olen && obj[k..k + 1] == "\"" {
+                k = k + 1
+                let val: str = ""
+                while k < olen {
+                    let c = obj[k..k + 1]
+                    if c == "\\" && k + 1 < olen {
+                        let nxt = obj[k + 1..k + 2]
+                        val = "${val}${nxt}"
+                        k = k + 2
+                    } else if c == "\"" {
+                        return val
+                    } else {
+                        val = "${val}${c}"
+                        k = k + 1
+                    }
+                }
+            }
+        }
+    }
+    ""
+}
+
+// Parse any manifest.json array of objects (flexible field names: file/filename/path, category, title/name, source/url)
+pub fn parse_manifest_json(json_text: str, base_dir: str, from_cache: bool) -> Vec<WallpaperEntry> {
+    let out: Vec<WallpaperEntry> = []
+    let n = json_text.len()
+    if n == 0 { return out }
+    let i: u64 = 0
+    while i < n {
+        if json_text[i..i + 1] == "{" {
+            let depth: i32 = 1
+            let j = i + 1
+            let in_str = false
+            while j < n && depth > 0 {
+                let ch = json_text[j..j + 1]
+                if ch == "\\" && in_str && j + 1 < n {
+                    j = j + 2
+                    continue
+                }
+                if ch == "\"" {
+                    in_str = !in_str
+                } else if !in_str {
+                    if ch == "{" { depth = depth + 1 }
+                    else if ch == "}" { depth = depth - 1 }
+                }
+                j = j + 1
+            }
+            let obj = json_text[i..j]
+            let f_val = extract_json_str_field(obj, "file")
+            if f_val.len() == 0 { f_val = extract_json_str_field(obj, "filename") }
+            if f_val.len() == 0 { f_val = extract_json_str_field(obj, "path") }
+            if f_val.len() > 0 {
+                let fname = basename_of(f_val)
+                let full_path = if str_contains(f_val, "/") || str_contains(f_val, "\\") {
+                    if str_contains(f_val, base_dir) { f_val } else { "${base_dir}/${f_val}" }
+                } else {
+                    "${base_dir}/${f_val}"
+                }
+                let cat_s = extract_json_str_field(obj, "category")
+                let cat = if cat_s.len() > 0 {
+                    infer_category_from_text(cat_s)
+                } else {
+                    infer_category_from_text(full_path)
+                }
+                let title = extract_json_str_field(obj, "title")
+                if title.len() == 0 { title = extract_json_str_field(obj, "name") }
+                if title.len() == 0 { title = pretty_title_from_filename(fname) }
+                let src = extract_json_str_field(obj, "source")
+                if src.len() == 0 { src = extract_json_str_field(obj, "url") }
+                if src.len() == 0 { src = if from_cache { "wallpaper-cache" } else { "assets/wallpapers" } }
+                out.push(WallpaperEntry {
+                    filename: fname,
+                    path: full_path,
+                    category: cat,
+                    title: title,
+                    source: src,
+                    from_cache: from_cache,
+                })
+            }
+            i = j
+        } else {
+            i = i + 1
+        }
+    }
+    out
+}
+
+pub fn has_filename(mgr: WallpaperManager, filename: str) -> bool {
+    let target = ascii_lower_str(filename)
+    for i in 0..mgr.entries.len() {
+        if ascii_lower_str(mgr.entries[i].filename) == target {
+            return true
+        }
+    }
+    false
+}
+
+pub fn add_or_merge_entry(mut mgr: WallpaperManager, move entry: WallpaperEntry) -> bool {
+    let target = ascii_lower_str(entry.filename)
+    for i in 0..mgr.entries.len() {
+        if ascii_lower_str(mgr.entries[i].filename) == target {
+            // Keep existing entry (assets/wallpapers takes precedence over cache)
+            return false
+        }
+    }
+    if entry.from_cache {
+        mgr.cache_count = mgr.cache_count + 1
+    } else {
+        mgr.assets_count = mgr.assets_count + 1
+    }
+    mgr.entries.push(move entry)
+    true
+}
+
+pub fn filtered_indices(mgr: WallpaperManager) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for i in 0..mgr.entries.len() {
+        if mgr.category_filter == 0 || mgr.entries[i].category == mgr.category_filter {
+            out.push(i.to_i32())
+        }
+    }
+    out
+}
+
+fn next_rand_u32(mut mgr: WallpaperManager) -> i64 {
+    let s = mgr.rng_state
+    if s <= 0 { s = 123456789 }
+    // Park-Miller LCG (overflow-safe in 64-bit)
+    let next = (s * 48271) % 2147483647
+    if next <= 0 { next = 1 }
+    mgr.rng_state = next
+    next
+}
+
+pub fn pick_random_index(mut mgr: WallpaperManager) -> i32 {
+    let pool = filtered_indices(mgr)
+    let n = pool.len()
+    if n == 0 { return -1 }
+    if n == 1 { return pool[0] }
+    let r = next_rand_u32(mut mgr)
+    let pick_pos = (r % n.to_i64()).to_u64()
+    let candidate = pool[pick_pos]
+    if candidate == mgr.active_index {
+        let alt_pos = (pick_pos + 1) % n
+        return pool[alt_pos]
+    }
+    candidate
+}
+
+pub fn pick_next_index(mgr: WallpaperManager) -> i32 {
+    let pool = filtered_indices(mgr)
+    let n = pool.len()
+    if n == 0 { return -1 }
+    for i in 0..n {
+        if pool[i] == mgr.active_index {
+            return pool[(i + 1) % n]
+        }
+    }
+    pool[0]
+}
+
+// Pure timer + crossfade state step (returns: 0 = idle/static, 1 = crossfading, 2 = auto-rotate due)
+pub fn step_wallpaper_timers(mut mgr: WallpaperManager, dt: f32) -> i32 {
+    let clamped_dt = if dt < 0.0 { 0.0 } else if dt > 0.1 { 0.1 } else { dt }
+    if mgr.crossfade_t < 1.0 {
+        let dur = if mgr.crossfade_duration > 0.05 { mgr.crossfade_duration } else { 0.55 }
+        mgr.crossfade_t = mgr.crossfade_t + clamped_dt / dur
+        if mgr.crossfade_t >= 1.0 {
+            mgr.crossfade_t = 1.0
+        }
+        return 1
+    }
+    if mgr.auto_rotate && mgr.backdrop_mode == 4 {
+        let pool = filtered_indices(mgr)
+        if pool.len() >= 2 {
+            mgr.rotate_elapsed = mgr.rotate_elapsed + clamped_dt
+            if mgr.rotate_elapsed >= mgr.rotate_interval_sec {
+                mgr.rotate_elapsed = 0.0
+                return 2
+            }
+        }
+    }
+    0
+}
+
+pub fn serialize_cache_manifest(mgr: WallpaperManager) -> str {
+    let out: str = "[\n"
+    let first = true
+    for i in 0..mgr.entries.len() {
+        let e = mgr.entries[i]
+        if e.from_cache {
+            if !first { out = "${out},\n" }
+            first = false
+            let cat_s = ascii_lower_str(category_name(e.category))
+            out = "${out}  {\"file\": \"${e.filename}\", \"category\": \"${cat_s}\", \"title\": \"${e.title}\", \"source\": \"${e.source}\"}"
+        }
+    }
+    out = "${out}\n]\n"
+    out
+}
+
+// Curated 4K SFW remote wallpaper pool for "Fetch More" (3840x2160 direct Unsplash photos)
+pub fn remote_sfw_catalog() -> Vec<RemoteWallpaperSpec> {
+    let pool: Vec<RemoteWallpaperSpec> = []
+    pool.push(RemoteWallpaperSpec {
+        filename: "cache_nature_alpine_lake.jpg",
+        category: 1,
+        title: "Alpine Lake Reflection",
+        url: "https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=3840&q=85&auto=format&fit=crop",
+    })
+    pool.push(RemoteWallpaperSpec {
+        filename: "cache_galaxy_milky_way.jpg",
+        category: 3,
+        title: "Deep Space Milky Way",
+        url: "https://images.unsplash.com/photo-1462331940025-496dfbfc7564?w=3840&q=85&auto=format&fit=crop",
+    })
+    pool.push(RemoteWallpaperSpec {
+        filename: "cache_animals_arctic_fox.jpg",
+        category: 2,
+        title: "Arctic Fox in Snow",
+        url: "https://images.unsplash.com/photo-1474511320723-9a56873867b5?w=3840&q=85&auto=format&fit=crop",
+    })
+    pool.push(RemoteWallpaperSpec {
+        filename: "cache_planets_earth_horizon.jpg",
+        category: 4,
+        title: "Earth Orbital Horizon",
+        url: "https://images.unsplash.com/photo-1451187580459-43490279c0fa?w=3840&q=85&auto=format&fit=crop",
+    })
+    pool.push(RemoteWallpaperSpec {
+        filename: "cache_nature_misty_forest.jpg",
+        category: 1,
+        title: "Misty Evergreen Ridge",
+        url: "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?w=3840&q=85&auto=format&fit=crop",
+    })
+    pool.push(RemoteWallpaperSpec {
+        filename: "cache_animals_snow_owl.jpg",
+        category: 2,
+        title: "Snowy Owl Portrait",
+        url: "https://images.unsplash.com/photo-1543549790-8b5f4a028cfb?w=3840&q=85&auto=format&fit=crop",
+    })
+    pool.push(RemoteWallpaperSpec {
+        filename: "cache_galaxy_nebula_stars.jpg",
+        category: 3,
+        title: "Starlight Nebula Field",
+        url: "https://images.unsplash.com/photo-1419242902214-272b3f66ee7a?w=3840&q=85&auto=format&fit=crop",
+    })
+    pool.push(RemoteWallpaperSpec {
+        filename: "cache_planets_lunar_eclipse.jpg",
+        category: 4,
+        title: "Lunar Surface Glow",
+        url: "https://images.unsplash.com/photo-1522030299830-16b8d3d049fe?w=3840&q=85&auto=format&fit=crop",
+    })
+    pool
+}
+
+// ============================================================================
+// Runtime Host & Filesystem Integration
+// ============================================================================
+
+fn scan_directory_into_manager(
+    mut mgr: WallpaperManager,
+    dir_path: str,
+    manifest_name: str,
+    from_cache: bool,
+) needs { vitro_spike.host.VitroHost, std.sys.Fs } {
+    // 1. Read optional manifest.json first so titles/categories/sources are preserved
+    let manifest_path = "${dir_path}/${manifest_name}"
+    let m_text = std.sys.Fs.read_text(manifest_path) catch { _ => "" }
+    if m_text.len() > 0 {
+        let parsed = parse_manifest_json(m_text, dir_path, from_cache)
+        for i in 0..parsed.len() {
+            let e = parsed[i]
+            if vitro_spike.host.host_file_exists(e.path) {
+                let _ = add_or_merge_entry(mut mgr, move WallpaperEntry {
+                    filename: e.filename.clone(),
+                    path: e.path.clone(),
+                    category: e.category,
+                    title: e.title.clone(),
+                    source: e.source.clone(),
+                    from_cache: e.from_cache,
+                })
+            }
+        }
+    }
+
+    // 2. Scan directory at runtime (catches all files even if manifest is absent or incomplete)
+    let files = vitro_spike.host.scan_image_dir(dir_path)
+    for i in 0..files.len() {
+        let full = files[i]
+        let fname = basename_of(full)
+        if fname.len() > 0 {
+            let cat = infer_category_from_text(full)
+            let title = pretty_title_from_filename(fname)
+            let src = if from_cache { "wallpaper-cache" } else { "assets/wallpapers" }
+            let _ = add_or_merge_entry(mut mgr, move WallpaperEntry {
+                filename: fname,
+                path: full.clone(),
+                category: cat,
+                title: title,
+                source: src,
+                from_cache: from_cache,
+            })
+        }
+    }
+}
+
+pub fn discover_wallpapers(mut mgr: WallpaperManager) needs { vitro_spike.host.VitroHost, std.sys.Fs } {
+    mgr.entries = []
+    mgr.assets_count = 0
+    mgr.cache_count = 0
+    mgr.active_index = -1
+
+    let exe_dir = vitro_spike.host.get_exe_dir()
+    mgr.cache_dir = "${exe_dir}/wallpaper-cache"
+
+    // 1. Load from assets/wallpapers first (both CWD-relative and exe-dir-relative)
+    scan_directory_into_manager(mut mgr, "assets/wallpapers", "manifest.json", false)
+    let exe_assets = "${exe_dir}/assets/wallpapers"
+    if exe_assets != "assets/wallpapers" {
+        scan_directory_into_manager(mut mgr, exe_assets, "manifest.json", false)
+    }
+
+    // 2. Load cached wallpapers from <exe_dir>/wallpaper-cache/ (no duplicates)
+    scan_directory_into_manager(mut mgr, mgr.cache_dir, "cache_manifest.json", true)
+
+    if mgr.entries.len() > 0 {
+        let total = mgr.entries.len().to_i32()
+        mgr.status_note = "${total} wallpapers (${mgr.assets_count} repo, ${mgr.cache_count} cache)"
+    } else {
+        mgr.status_note = "Add assets/wallpapers or click Fetch"
+    }
+}
+
+pub fn activate_wallpaper_index(mut mgr: WallpaperManager, idx: i32, instant: bool) -> bool needs { vitro_spike.host.VitroHost } {
+    if idx < 0 || idx.to_u64() >= mgr.entries.len() { return false }
+    let e = mgr.entries[idx.to_u64()]
+    if !vitro_spike.host.load_wallpaper_image(e.path) {
+        mgr.status_note = "Failed to decode ${e.filename}"
+        return false
+    }
+    mgr.active_index = idx
+    mgr.backdrop_mode = 4
+    mgr.rotate_elapsed = 0.0
+    vitro_spike.host.VitroHost.set_wallpaper(4)
+    if instant {
+        mgr.crossfade_t = 1.0
+        vitro_spike.host.set_wallpaper_fade(1.0)
+    } else {
+        mgr.crossfade_t = 0.0
+        vitro_spike.host.set_wallpaper_fade(0.0)
+    }
+    mgr.status_note = "${e.title} (${category_name(e.category)})"
+    true
+}
+
+pub fn shuffle_wallpaper(mut mgr: WallpaperManager) -> bool needs { vitro_spike.host.VitroHost } {
+    let idx = pick_random_index(mut mgr)
+    if idx < 0 {
+        mgr.status_note = "No wallpapers in ${category_name(mgr.category_filter)}"
+        return false
+    }
+    activate_wallpaper_index(mut mgr, idx, false)
+}
+
+pub fn next_wallpaper(mut mgr: WallpaperManager) -> bool needs { vitro_spike.host.VitroHost } {
+    let idx = pick_next_index(mgr)
+    if idx < 0 {
+        mgr.status_note = "No wallpapers in ${category_name(mgr.category_filter)}"
+        return false
+    }
+    activate_wallpaper_index(mut mgr, idx, false)
+}
+
+pub fn set_backdrop_mode(mut mgr: WallpaperManager, mode: i32) needs { vitro_spike.host.VitroHost } {
+    let clamped = if mode < 0 { 0 } else if mode > 4 { 4 } else { mode }
+    mgr.backdrop_mode = clamped
+    if clamped == 4 {
+        if mgr.active_index < 0 && mgr.entries.len() > 0 {
+            let idx = pick_next_index(mgr)
+            if idx >= 0 {
+                activate_wallpaper_index(mut mgr, idx, false)
+                return
+            }
+        }
+        vitro_spike.host.VitroHost.set_wallpaper(4)
+    } else {
+        vitro_spike.host.VitroHost.set_wallpaper(clamped)
+    }
+}
+
+pub fn set_category_filter(mut mgr: WallpaperManager, cat: i32) needs { vitro_spike.host.VitroHost } {
+    let c = if cat < 0 { 0 } else if cat > 4 { 4 } else { cat }
+    mgr.category_filter = c
+    let pool = filtered_indices(mgr)
+    if pool.len() == 0 {
+        mgr.status_note = "0 in ${category_name(c)} — click Fetch"
+        return
+    }
+    // If active wallpaper isn't in the newly chosen category, smoothly crossfade to one that is
+    if mgr.backdrop_mode == 4 {
+        let active_matches = false
+        for i in 0..pool.len() {
+            if pool[i] == mgr.active_index { active_matches = true }
+        }
+        if !active_matches {
+            let _ = activate_wallpaper_index(mut mgr, pool[0], false)
+        }
+    }
+}
+
+// Tick crossfade & auto-rotate. Returns true ONLY when a frame update is needed (0 GPU when static!).
+pub fn tick_wallpaper(mut mgr: WallpaperManager, dt: f32) -> bool needs { vitro_spike.host.VitroHost } {
+    let ev = step_wallpaper_timers(mut mgr, dt)
+    if ev == 1 {
+        vitro_spike.host.set_wallpaper_fade(mgr.crossfade_t)
+        return true
+    }
+    if ev == 2 {
+        return shuffle_wallpaper(mut mgr)
+    }
+    false
+}
+
+// "Fetch More": downloads up to 2 new 4K SFW wallpapers into <exe_dir>/wallpaper-cache/
+// without ever re-downloading existing files, and adds them to rotation.
+pub fn fetch_more_wallpapers(mut mgr: WallpaperManager) -> i32 needs { vitro_spike.host.VitroHost, std.sys.Fs } {
+    vitro_spike.host.host_mkdir(mgr.cache_dir)
+    let catalog = remote_sfw_catalog()
+    let downloaded: i32 = 0
+    let last_added_idx: i32 = -1
+
+    // Two passes: prefer active category filter first, then any category
+    for pass in 0..2 {
+        for i in 0..catalog.len() {
+            if downloaded >= 2 { break }
+            let spec = catalog[i]
+            if pass == 0 && mgr.category_filter != 0 && spec.category != mgr.category_filter {
+                continue
+            }
+            if has_filename(mgr, spec.filename) {
+                continue
+            }
+            let dest = "${mgr.cache_dir}/${spec.filename}"
+            // Also skip if already present in assets/wallpapers
+            let asset_dup = "${mgr.assets_dir}/${spec.filename}"
+            if vitro_spike.host.host_file_exists(asset_dup) {
+                continue
+            }
+            let rc = vitro_spike.host.host_download_file(spec.url, dest)
+            if rc == 1 || rc == 2 {
+                let added = add_or_merge_entry(mut mgr, move WallpaperEntry {
+                    filename: spec.filename.clone(),
+                    path: dest,
+                    category: spec.category,
+                    title: spec.title.clone(),
+                    source: spec.url.clone(),
+                    from_cache: true,
+                })
+                if added {
+                    last_added_idx = (mgr.entries.len() - 1).to_i32()
+                    downloaded = downloaded + 1
+                }
+            }
+        }
+    }
+
+    if downloaded > 0 {
+        let manifest_json = serialize_cache_manifest(mgr)
+        let manifest_path = "${mgr.cache_dir}/cache_manifest.json"
+        let _w = std.sys.write_text(manifest_path, manifest_json) catch { _ => () }
+        if last_added_idx >= 0 {
+            activate_wallpaper_index(mut mgr, last_added_idx, false)
+        }
+        mgr.status_note = "Cached +${downloaded} 4K (${mgr.cache_count} in cache)"
+    } else {
+        mgr.status_note = "Cache up to date (${mgr.cache_count} cached)"
+    }
+    downloaded
+}
+
+pub fn active_wallpaper_title(mgr: WallpaperManager) -> str {
+    if mgr.backdrop_mode == 0 { return "Tahoe Dusk Mesh" }
+    if mgr.backdrop_mode == 1 { return "4Q Stress Test" }
+    if mgr.backdrop_mode == 2 { return "Light Studio" }
+    if mgr.backdrop_mode == 3 { return "Midnight Obsidian" }
+    if mgr.active_index >= 0 && mgr.active_index.to_u64() < mgr.entries.len() {
+        return mgr.entries[mgr.active_index.to_u64()].title.clone()
+    }
+    "Photo (Fallback Dusk)"
+}
+
+pub fn active_wallpaper_badge(mgr: WallpaperManager) -> str {
+    if mgr.backdrop_mode != 4 { return "Procedural" }
+    if mgr.active_index >= 0 && mgr.active_index.to_u64() < mgr.entries.len() {
+        let e = mgr.entries[mgr.active_index.to_u64()]
+        let origin = if e.from_cache { "Cache" } else { "Assets" }
+        return "${category_name(e.category)} · ${origin}"
+    }
+    "No Photos"
+}

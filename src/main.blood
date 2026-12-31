@@ -164,6 +164,7 @@ fn save_and_verify_png(path: str) -> (bool, str) needs { vitro_spike.host.VitroH
 fn render_studio_frame(
     mut ist: vitro_spike.inspector.InspectorState,
     mut rt: vitro_spike.sandbox.SandboxRuntime,
+    mut wp: vitro_spike.wallpaper.WallpaperManager,
     mut cfg: vitro_spike.meta.GlassSurfaceConfig,
     mut mcfg: vitro_spike.meta.MotionLensConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
@@ -195,8 +196,8 @@ fn render_studio_frame(
     if c_sb { consumed = true }
     if m_sb.len() > 0 { out_msg = m_sb }
 
-    // 3. Right Glass Inspector (Node | Glass | Motion)
-    let (c_in, m_in) = vitro_spike.inspector.update_and_draw_studio_inspector(mut ist, mut rt, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp)
+    // 3. Right Glass Inspector (Node | Glass | Motion | Wall)
+    let (c_in, m_in) = vitro_spike.inspector.update_and_draw_studio_inspector(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp)
     if c_in { consumed = true }
     if m_in.len() > 0 { out_msg = m_in }
 
@@ -244,14 +245,33 @@ fn render_studio_frame(
             out_msg = "Deleted ${dead}"
         }
     }
+    if ist.wallpaper_changed {
+        vitro_spike.wallpaper.set_backdrop_mode(mut wp, ist.wallpaper_id)
+        ist.wallpaper_id = wp.backdrop_mode
+        ist.wallpaper_changed = false
+    }
+    if ist.wp_shuffle_requested {
+        ist.wp_shuffle_requested = false
+        let _ = vitro_spike.wallpaper.shuffle_wallpaper(mut wp)
+        ist.wallpaper_id = wp.backdrop_mode
+        rt.doc.wallpaper_id = wp.backdrop_mode
+        out_msg = wp.status_note.clone()
+    }
+    if ist.wp_next_requested {
+        ist.wp_next_requested = false
+        let _ = vitro_spike.wallpaper.next_wallpaper(mut wp)
+        ist.wallpaper_id = wp.backdrop_mode
+        rt.doc.wallpaper_id = wp.backdrop_mode
+        out_msg = wp.status_note.clone()
+    }
     if ist.reset_requested {
         cfg = vitro_spike.meta.default_glass_config()
         mcfg = vitro_spike.meta.preset_motion_balanced()
         rt.doc = vitro_spike.sandbox.sandbox_default_doc(win_w, win_h)
         rt.dirty = true
-        ist.wallpaper_id = 0
-        ist.wallpaper_changed = true
-        vitro_spike.host.VitroHost.set_wallpaper(0)
+        let def_mode = if wp.entries.len() > 0 { 4 } else { 0 }
+        ist.wallpaper_id = def_mode
+        vitro_spike.wallpaper.set_backdrop_mode(mut wp, def_mode)
         out_msg = "Reset Sandbox to Default"
     }
 
@@ -276,6 +296,9 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let motion_meta = vitro_spike.meta.motion_lens_meta()
     let reg = vitro_spike.meta.registry_new()
     let ist = vitro_spike.inspector.inspector_new()
+    let wp = vitro_spike.wallpaper.wallpaper_manager_new()
+    vitro_spike.wallpaper.discover_wallpapers(mut wp)
+
     let doc = vitro_spike.sandbox.sandbox_default_doc(w.to_f32(), h.to_f32())
     let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
 
@@ -284,19 +307,28 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     inp.window_height = h
     let stats = vitro_spike.host.empty_stats()
 
-    // 1. Initial Full Frame (Tahoe Dusk wallpaper + Palette + Sandbox + Node Inspector)
-    vitro_spike.host.VitroHost.set_wallpaper(0)
-    let _ = render_studio_frame(mut ist, mut rt, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 1, 2, "Ready", false)
+    // Activate discovered photo wallpaper if present in assets/wallpapers or wallpaper-cache
+    if wp.entries.len() > 0 {
+        let _ = vitro_spike.wallpaper.activate_wallpaper_index(mut wp, 0, true)
+        ist.wallpaper_id = 4
+        rt.doc.wallpaper_id = 4
+    } else {
+        ist.wallpaper_id = 0
+        vitro_spike.host.VitroHost.set_wallpaper(0)
+    }
+    ist.active_tab = 3 // Show Wall tab (Randomizer, Category Filter, Auto-Rotate, Cache)
+
+    // 1. Initial Full Frame (Photo Wallpaper Backdrop + Wall Inspector Tab)
+    let init_note = wp.status_note.clone()
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 1, 2, init_note, false)
     vitro_spike.host.VitroHost.render_frame(1, mut stats)
 
-    // Save Shot 1: Main Dogfooded Tahoe Studio Shell (Palette + Sandbox + Node Inspector)
-    let shot1 = "${out_dir}/shot_v080_sandbox_studio.png"
+    let shot1 = "${out_dir}/shot_v090_wallpaper_studio.png"
     let (ok1, msg1) = save_and_verify_png(shot1)
     std.sys.Stdio.eprintln("[vitro] Shot 1: ${msg1}")
     if !ok1 { vitro_spike.host.VitroHost.shutdown(); return 2 }
 
-    // 2. Benchmark A: Full-frame cached backdrop composite (N frames, scene_dirty=0, force full via slight wallpaper/full path)
-    // Also profile full-frame per-pass breakdown (blit, glass, ui_rect, glyph)
+    // 2. Benchmark A: Full-frame cached static wallpaper composite (scene_dirty=0 -> static wallpaper never redraws scene!)
     let p_blit_full: f32 = 0.0
     let p_glass_full: f32 = 0.0
     let p_ui_full: f32 = 0.0
@@ -306,20 +338,19 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let full_samples: Vec<f32> = []
     let n_frames = if bench_frames > 1 { bench_frames } else { 2 }
     for _i in 0..n_frames {
-        let _ = render_studio_frame(mut ist, mut rt, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Benchmark", false)
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Static Wallpaper", false)
         vitro_spike.host.VitroHost.render_frame(0, mut stats)
         full_samples.push(stats.cpu_ms)
     }
 
-    // 3. Benchmark B: Damage-Region Partial Redraw (dragging 1 widget btn_1 smoothly across the canvas!)
+    // 3. Benchmark B: Damage-Region Partial Redraw on Static Photo Wallpaper (dragging btn_1)
     let dmg_samples: Vec<f32> = []
     let partial_hits: i32 = 0
     let btn_idx = vitro_spike.sandbox.find_node_index(rt.doc, "btn_1")
     let orig_bx: f32 = if btn_idx >= 0 { rt.doc.nodes[btn_idx.to_u64()].x } else { 530.0 }
     let orig_by: f32 = if btn_idx >= 0 { rt.doc.nodes[btn_idx.to_u64()].y } else { 122.0 }
 
-    // Prime persistent cache cleanly
-    let _ = render_studio_frame(mut ist, mut rt, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Dragging btn_1", false)
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Dragging btn_1", false)
     vitro_spike.host.VitroHost.render_frame(0, mut stats)
 
     for i in 0..n_frames {
@@ -327,13 +358,12 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
         let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp {
             op: "set_prop", node_id: "btn_1", prop: "x", num_value: step_x, str_value: "",
         })
-        let _ = render_studio_frame(mut ist, mut rt, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 2, stats.backend_id, "Dragging btn_1", false)
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 2, stats.backend_id, "Dragging btn_1", false)
         vitro_spike.host.VitroHost.render_frame(0, mut stats)
         if stats.scene_rebuilt == 2 { partial_hits += 1 }
         dmg_samples.push(stats.cpu_ms)
     }
 
-    // Profile damage-region per-pass breakdown for a single moved component (~190x100px dirty region)
     let p_blit_dmg: f32 = 0.0
     let p_glass_dmg: f32 = 0.0
     let p_ui_dmg: f32 = 0.0
@@ -345,7 +375,39 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
         op: "set_prop", node_id: "btn_1", prop: "x", num_value: orig_bx, str_value: "",
     })
 
-    // 4. Save Git-diffable layout.json and verify round-trip restore
+    // 4. Benchmark C: Smooth Crossfade between wallpapers (if >= 2 discovered)
+    let xfade_samples: Vec<f32> = []
+    if wp.entries.len() >= 2 {
+        let _ = vitro_spike.wallpaper.shuffle_wallpaper(mut wp)
+        for fi in 1..13 {
+            let t = fi.to_f32() / 12.0
+            wp.crossfade_t = t
+            vitro_spike.host.set_wallpaper_fade(t)
+            let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Crossfading...", false)
+            vitro_spike.host.VitroHost.render_frame(0, mut stats)
+            xfade_samples.push(stats.cpu_ms)
+            if fi == 6 {
+                let shot2 = "${out_dir}/shot_v090_crossfade_mid.png"
+                let (ok2, msg2) = save_and_verify_png(shot2)
+                std.sys.Stdio.eprintln("[vitro] Shot 2 (crossfade 50%): ${msg2}")
+                if !ok2 { vitro_spike.host.VitroHost.shutdown(); return 5 }
+            }
+        }
+    } else {
+        // Fallback Shot 2 on Light Studio if no photo assets are present in this environment
+        ist.sidebar_tab = 1
+        ist.active_tab = 3
+        ist.wallpaper_id = 2
+        vitro_spike.host.VitroHost.set_wallpaper(2)
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Wall Tab", false)
+        vitro_spike.host.VitroHost.render_frame(1, mut stats)
+        let shot2 = "${out_dir}/shot_v090_crossfade_mid.png"
+        let (ok2, msg2) = save_and_verify_png(shot2)
+        std.sys.Stdio.eprintln("[vitro] Shot 2: ${msg2}")
+        if !ok2 { vitro_spike.host.VitroHost.shutdown(); return 5 }
+    }
+
+    // 5. Save Git-diffable layout.json and verify round-trip restore
     let layout_path = if layout_out.len() > 0 { layout_out } else { "${out_dir}/layout.json" }
     let saved_ok = vitro_spike.sandbox.save_sandbox_layout(layout_path.clone(), rt.doc)
     if !saved_ok {
@@ -360,45 +422,45 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
         return 4
     }
 
-    // 5. Save Shot 2: Layers Tree + Glass Tuning Tab + Light Studio Wallpaper
-    ist.sidebar_tab = 1
-    ist.active_tab = 1
-    ist.wallpaper_id = 2
-    vitro_spike.host.VitroHost.set_wallpaper(2)
     let (full_p50, full_p95) = compute_percentiles(full_samples.view_of())
     let (dmg_p50, dmg_p95) = compute_percentiles(dmg_samples.view_of())
     let dmg_fps: f32 = if dmg_p50 > 0.01 { 1000.0 / dmg_p50 } else { 60.0 }
     let full_fps: f32 = if full_p50 > 0.01 { 1000.0 / full_p50 } else { 60.0 }
 
-    let _ = render_studio_frame(mut ist, mut rt, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, dmg_fps, dmg_p50, dmg_p95, 2, stats.backend_id, "Saved layout.json", false)
-    vitro_spike.host.VitroHost.render_frame(1, mut stats)
-    let shot2 = "${out_dir}/shot_v080_layers_glass.png"
-    let (ok2, msg2) = save_and_verify_png(shot2)
-    std.sys.Stdio.eprintln("[vitro] Shot 2: ${msg2}")
-    if !ok2 { vitro_spike.host.VitroHost.shutdown(); return 5 }
-
-    // 6. Save Shot 3: Preview Mode + 4-Quadrant Stress Wallpaper + Motion Tab
+    // 6. Save Shot 3: Preview Mode + 4-Quadrant Backdrop Choice (preserved!)
     ist.sidebar_tab = 0
-    ist.active_tab = 2
+    ist.active_tab = 1
     ist.wallpaper_id = 1
     rt.preview_mode = true
-    vitro_spike.host.VitroHost.set_wallpaper(1)
-    let _ = render_studio_frame(mut ist, mut rt, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, dmg_fps, dmg_p50, dmg_p95, 2, stats.backend_id, "Preview Mode", false)
+    vitro_spike.wallpaper.set_backdrop_mode(mut wp, 1)
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, dmg_fps, dmg_p50, dmg_p95, 2, stats.backend_id, "4Q Backdrop Choice", false)
     vitro_spike.host.VitroHost.render_frame(1, mut stats)
-    let shot3 = "${out_dir}/shot_v080_preview_4q.png"
+    let shot3 = "${out_dir}/shot_v090_quadrants_preview.png"
     let (ok3, msg3) = save_and_verify_png(shot3)
     std.sys.Stdio.eprintln("[vitro] Shot 3: ${msg3}")
     if !ok3 { vitro_spike.host.VitroHost.shutdown(); return 6 }
 
     // Write verbatim frame_times.csv
-    let l1 = "v080_full_cached_1080p_frames=${full_samples.len()},p50_ms=${vitro_spike.inspector.fmt_f32_2(full_p50)},p95_ms=${vitro_spike.inspector.fmt_f32_2(full_p95)},fps=${vitro_spike.inspector.fmt_f32_2(full_fps)},backend_id=${stats.backend_id}"
-    let l2 = "v080_damage_drag_1080p_frames=${dmg_samples.len()},partial_hits=${partial_hits},p50_ms=${vitro_spike.inspector.fmt_f32_2(dmg_p50)},p95_ms=${vitro_spike.inspector.fmt_f32_2(dmg_p95)},fps=${vitro_spike.inspector.fmt_f32_2(dmg_fps)},backend_id=${stats.backend_id}"
-    let l3 = "v080_pass_profile_full_1080p_ms,blit=${vitro_spike.inspector.fmt_f32_2(p_blit_full)},glass=${vitro_spike.inspector.fmt_f32_2(p_glass_full)},ui_rect=${vitro_spike.inspector.fmt_f32_2(p_ui_full)},glyph=${vitro_spike.inspector.fmt_f32_2(p_glyph_full)}"
-    let l4 = "v080_pass_profile_damage_1080p_ms,blit=${vitro_spike.inspector.fmt_f32_2(p_blit_dmg)},glass=${vitro_spike.inspector.fmt_f32_2(p_glass_dmg)},ui_rect=${vitro_spike.inspector.fmt_f32_2(p_ui_dmg)},glyph=${vitro_spike.inspector.fmt_f32_2(p_glyph_dmg)}"
-    let csv = "${l1}\n${l2}\n${l3}\n${l4}\n"
+    let l1 = "v090_full_cached_1080p_frames=${full_samples.len()},p50_ms=${vitro_spike.inspector.fmt_f32_2(full_p50)},p95_ms=${vitro_spike.inspector.fmt_f32_2(full_p95)},fps=${vitro_spike.inspector.fmt_f32_2(full_fps)},backend_id=${stats.backend_id}"
+    let l2 = "v090_damage_drag_1080p_frames=${dmg_samples.len()},partial_hits=${partial_hits},p50_ms=${vitro_spike.inspector.fmt_f32_2(dmg_p50)},p95_ms=${vitro_spike.inspector.fmt_f32_2(dmg_p95)},fps=${vitro_spike.inspector.fmt_f32_2(dmg_fps)},backend_id=${stats.backend_id}"
+    let l3 = "v090_pass_profile_full_1080p_ms,blit=${vitro_spike.inspector.fmt_f32_2(p_blit_full)},glass=${vitro_spike.inspector.fmt_f32_2(p_glass_full)},ui_rect=${vitro_spike.inspector.fmt_f32_2(p_ui_full)},glyph=${vitro_spike.inspector.fmt_f32_2(p_glyph_full)}"
+    let l4 = "v090_pass_profile_damage_1080p_ms,blit=${vitro_spike.inspector.fmt_f32_2(p_blit_dmg)},glass=${vitro_spike.inspector.fmt_f32_2(p_glass_dmg)},ui_rect=${vitro_spike.inspector.fmt_f32_2(p_ui_dmg)},glyph=${vitro_spike.inspector.fmt_f32_2(p_glyph_dmg)}"
+    let csv = "${l1}
+${l2}
+${l3}
+${l4}
+"
+    if xfade_samples.len() > 0 {
+        let (xf_p50, xf_p95) = compute_percentiles(xfade_samples.view_of())
+        let xf_fps: f32 = if xf_p50 > 0.01 { 1000.0 / xf_p50 } else { 60.0 }
+        let l5 = "v090_crossfade_1080p_frames=${xfade_samples.len()},p50_ms=${vitro_spike.inspector.fmt_f32_2(xf_p50)},p95_ms=${vitro_spike.inspector.fmt_f32_2(xf_p95)},fps=${vitro_spike.inspector.fmt_f32_2(xf_fps)},backend_id=${stats.backend_id}"
+        csv = "${csv}${l5}
+"
+    }
 
     std.sys.write_text("${out_dir}/frame_times.csv", csv)?
-    std.sys.Stdio.eprintln("[vitro] Benchmark results:\n${csv}")
+    std.sys.Stdio.eprintln("[vitro] Benchmark results:
+${csv}")
 
     vitro_spike.host.VitroHost.shutdown()
     0
@@ -422,15 +484,24 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.Ho
     let motion_meta = vitro_spike.meta.motion_lens_meta()
     let reg = vitro_spike.meta.registry_new()
     let ist = vitro_spike.inspector.inspector_new()
+    let wp = vitro_spike.wallpaper.wallpaper_manager_new()
+    vitro_spike.wallpaper.discover_wallpapers(mut wp)
 
     // Restore layout.json on launch if present, else curated starter sandbox
     let loaded = vitro_spike.sandbox.load_sandbox_layout("layout.json")
+    let had_layout = loaded is .Some(_)
     let doc = match loaded {
         .Some(d) => d,
         .None => vitro_spike.sandbox.sandbox_default_doc(win_w.to_f32(), win_h.to_f32()),
     }
-    ist.wallpaper_id = doc.wallpaper_id
-    vitro_spike.host.VitroHost.set_wallpaper(doc.wallpaper_id)
+    if wp.entries.len() > 0 && (!had_layout || doc.wallpaper_id == 4) {
+        let _ = vitro_spike.wallpaper.activate_wallpaper_index(mut wp, 0, true)
+        ist.wallpaper_id = 4
+        doc.wallpaper_id = 4
+    } else {
+        ist.wallpaper_id = doc.wallpaper_id
+        vitro_spike.wallpaper.set_backdrop_mode(mut wp, doc.wallpaper_id)
+    }
     let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
 
     let inp = vitro_spike.host.empty_input()
@@ -453,8 +524,10 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.Ho
         if inp.should_close != 0 { break }
         if inp.resized != 0 { scene_dirty = 1 }
 
+        let _wp_anim = vitro_spike.wallpaper.tick_wallpaper(mut wp, inp.dt_sec)
+
         let (_, msg) = render_studio_frame(
-            mut ist, mut rt, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta,
+            mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta,
             inp, hud_fps, hud_p50, hud_p95, last_render_mode, last_backend,
             toast_msg.clone(), toast_err,
         )
@@ -462,8 +535,13 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.Ho
             toast_msg = msg
             toast_err = false
         }
-        if ist.wallpaper_changed {
-            scene_dirty = 1
+        if ist.wp_fetch_requested {
+            ist.wp_fetch_requested = false
+            let added = vitro_spike.wallpaper.fetch_more_wallpapers(mut wp)
+            ist.wallpaper_id = wp.backdrop_mode
+            rt.doc.wallpaper_id = wp.backdrop_mode
+            toast_msg = wp.status_note.clone()
+            toast_err = added < 0
         }
         if ist.save_layout_requested || inp.key_save != 0 {
             let ok = vitro_spike.sandbox.save_sandbox_layout("layout.json", rt.doc)

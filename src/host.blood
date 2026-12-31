@@ -161,6 +161,16 @@ pub fn empty_stats() -> VitroFrameStats {
 pub extern service VitroHost {
     fn set_backend(mode: i32) = "vitro_host_set_backend"
     fn set_wallpaper(wallpaper_id: i32) = "vitro_host_set_wallpaper"
+    fn load_wallpaper_image(path: std.ffi.CStr) -> i32 = "vitro_host_load_wallpaper_image"
+    fn set_wallpaper_fade(fade_t: f32) = "vitro_host_set_wallpaper_fade"
+    fn scan_dir(dir_path: std.ffi.CStr) -> i32 = "vitro_host_scan_dir"
+    fn scan_entry_len(idx: i32) -> i32 = "vitro_host_scan_entry_len"
+    fn scan_entry_byte(idx: i32, byte_idx: i32) -> i32 = "vitro_host_scan_entry_byte"
+    fn get_exe_dir_len() -> i32 = "vitro_host_get_exe_dir_len"
+    fn get_exe_dir_byte(idx: i32) -> i32 = "vitro_host_get_exe_dir_byte"
+    fn file_exists(path: std.ffi.CStr) -> i32 = "vitro_host_file_exists"
+    fn mkdir(path: std.ffi.CStr) -> i32 = "vitro_host_mkdir"
+    fn download_file(url: std.ffi.CStr, dest_path: std.ffi.CStr) -> i32 = "vitro_host_download_file"
     fn init(width: i32, height: i32, headless: i32) -> i32 = "vitro_host_init"
     fn shutdown() = "vitro_host_shutdown"
     fn poll_input(mut out_input: VitroInput) = "vitro_host_poll_input"
@@ -206,7 +216,7 @@ pub fn get_clipboard_text() -> str needs { VitroHost } {
         let b = VitroHost.clipboard_get_byte(i)
         if b >= 32 && b <= 126 {
             let idx = (b - 32).to_u64()
-            let ch = table[idx..idx + 1]
+            let ch = table[idx..idx + 1].clone()
             out = "${out}${ch}"
         }
     }
@@ -229,4 +239,90 @@ pub fn verify_screenshot(path: str) -> (i32, i32, i32) needs { VitroHost } {
         rc = VitroHost.verify_png(cs, mut w, mut h)
     }
     (rc, w, h)
+}
+
+fn decode_ascii_byte(b: i32) -> str {
+    let table: str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    if b >= 32 && b <= 126 {
+        let idx = (b - 32).to_u64()
+        table[idx..idx + 1].clone()
+    } else {
+        ""
+    }
+}
+
+pub fn load_wallpaper_image(path: str) -> bool needs { VitroHost } {
+    let rc: i32 = 0
+    provide { std.mem.Arena } {
+        let cs = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => c"" }
+        rc = VitroHost.load_wallpaper_image(cs)
+    }
+    rc != 0
+}
+
+pub fn set_wallpaper_fade(fade_t: f32) needs { VitroHost } {
+    VitroHost.set_wallpaper_fade(fade_t)
+}
+
+pub fn scan_image_dir(dir_path: str) -> Vec<str> needs { VitroHost } {
+    let out: Vec<str> = []
+    let count: i32 = 0
+    provide { std.mem.Arena } {
+        let cs = std.ffi.CStr.from_str(dir_path) catch { std.Malformed { .. } => c"" }
+        count = VitroHost.scan_dir(cs)
+    }
+    if count <= 0 { return out }
+    for i in 0..count {
+        let n = VitroHost.scan_entry_len(i)
+        let entry: str = ""
+        let lim = if n > 512 { 512 } else { n }
+        for j in 0..lim {
+            let ch = decode_ascii_byte(VitroHost.scan_entry_byte(i, j))
+            entry = "${entry}${ch}"
+        }
+        if entry.len() > 0 {
+            out.push(entry)
+        }
+    }
+    out
+}
+
+pub fn get_exe_dir() -> str needs { VitroHost } {
+    let n = VitroHost.get_exe_dir_len()
+    if n <= 0 { return "." }
+    let out: str = ""
+    let lim = if n > 512 { 512 } else { n }
+    for i in 0..lim {
+        let ch = decode_ascii_byte(VitroHost.get_exe_dir_byte(i))
+        out = "${out}${ch}"
+    }
+    if out.len() == 0 { "." } else { out }
+}
+
+pub fn host_file_exists(path: str) -> bool needs { VitroHost } {
+    let rc: i32 = 0
+    provide { std.mem.Arena } {
+        let cs = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => c"" }
+        rc = VitroHost.file_exists(cs)
+    }
+    rc != 0
+}
+
+pub fn host_mkdir(path: str) -> bool needs { VitroHost } {
+    let rc: i32 = 0
+    provide { std.mem.Arena } {
+        let cs = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => c"" }
+        rc = VitroHost.mkdir(cs)
+    }
+    rc != 0
+}
+
+pub fn host_download_file(url: str, dest_path: str) -> i32 needs { VitroHost } {
+    let rc: i32 = 0
+    provide { std.mem.Arena } {
+        let c_url = std.ffi.CStr.from_str(url) catch { std.Malformed { .. } => c"" }
+        let c_dst = std.ffi.CStr.from_str(dest_path) catch { std.Malformed { .. } => c"" }
+        rc = VitroHost.download_file(c_url, c_dst)
+    }
+    rc
 }

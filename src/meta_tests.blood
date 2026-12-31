@@ -1347,3 +1347,107 @@ test "dogfood_studio_shell_bounds_non_overlap" {
     assert w1080 >= 1300.0
     assert h1080 >= 900.0
 }
+
+test "wallpaper_manifest_parsing_and_category_inference" {
+    let sample_json = "[{\"file\":\"nature/alpine_peak.jpg\",\"category\":\"nature\",\"title\":\"Alpine Peak\",\"source\":\"https://example.com/1\"},{\"filename\":\"animals/red_fox.png\",\"category\":\"animals\",\"name\":\"Red Fox\"},{\"path\":\"galaxy_andromeda.jpg\"},{\"file\":\"saturn_rings.jpg\"}]"
+    let parsed = vitro_spike.wallpaper.parse_manifest_json(sample_json, "assets/wallpapers", false)
+    assert parsed.len() == 4
+    assert parsed[0].filename == "alpine_peak.jpg"
+    assert parsed[0].category == 1
+    assert parsed[0].title == "Alpine Peak"
+    assert parsed[1].filename == "red_fox.png"
+    assert parsed[1].category == 2
+    assert parsed[1].title == "Red Fox"
+    assert parsed[2].category == 3
+    assert parsed[3].category == 4
+}
+
+test "wallpaper_dedup_assets_over_cache_no_redownload" {
+    let mgr = vitro_spike.wallpaper.wallpaper_manager_new()
+    let a1 = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "nature_01.jpg", path: "assets/wallpapers/nature_01.jpg",
+        category: 1, title: "Repo Forest", source: "assets/wallpapers", from_cache: false,
+    })
+    assert a1
+    // Same filename from cache must be deduplicated (assets takes precedence, never duplicated)
+    let a2 = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "NATURE_01.JPG", path: "./wallpaper-cache/NATURE_01.JPG",
+        category: 1, title: "Dup Forest", source: "wallpaper-cache", from_cache: true,
+    })
+    assert !a2
+    assert mgr.entries.len() == 1
+    assert mgr.assets_count == 1
+    assert mgr.cache_count == 0
+    assert vitro_spike.wallpaper.has_filename(mgr, "nature_01.jpg")
+}
+
+test "wallpaper_randomizer_category_filter_and_no_repeat" {
+    let mgr = vitro_spike.wallpaper.wallpaper_manager_new()
+    let _ = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "n1.jpg", path: "assets/wallpapers/n1.jpg", category: 1, title: "N1", source: "repo", from_cache: false,
+    })
+    let _ = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "n2.jpg", path: "assets/wallpapers/n2.jpg", category: 1, title: "N2", source: "repo", from_cache: false,
+    })
+    let _ = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "g1.jpg", path: "assets/wallpapers/g1.jpg", category: 3, title: "G1", source: "repo", from_cache: false,
+    })
+    let _ = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "p1.jpg", path: "assets/wallpapers/p1.jpg", category: 4, title: "P1", source: "repo", from_cache: false,
+    })
+
+    // Filter to Nature (2 entries): shuffle must never repeat active_index
+    mgr.category_filter = 1
+    assert vitro_spike.wallpaper.filtered_indices(mgr).len() == 2
+    mgr.active_index = 0
+    let pick1 = vitro_spike.wallpaper.pick_random_index(mut mgr)
+    assert pick1 == 1
+    mgr.active_index = pick1
+    let pick2 = vitro_spike.wallpaper.pick_random_index(mut mgr)
+    assert pick2 == 0
+
+    // Filter to Galaxy (1 entry)
+    mgr.category_filter = 3
+    assert vitro_spike.wallpaper.filtered_indices(mgr).len() == 1
+    assert vitro_spike.wallpaper.pick_random_index(mut mgr) == 2
+
+    // Filter to All (4 entries)
+    mgr.category_filter = 0
+    assert vitro_spike.wallpaper.filtered_indices(mgr).len() == 4
+}
+
+test "wallpaper_crossfade_and_static_idle_timer_gate" {
+    let mgr = vitro_spike.wallpaper.wallpaper_manager_new()
+    let _ = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "a.jpg", path: "a.jpg", category: 1, title: "A", source: "repo", from_cache: false,
+    })
+    let _ = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "b.jpg", path: "b.jpg", category: 3, title: "B", source: "repo", from_cache: false,
+    })
+    mgr.backdrop_mode = 4
+    mgr.crossfade_duration = 0.50
+    mgr.crossfade_t = 0.0
+
+    // Mid-crossfade returns 1 (animating)
+    let ev1 = vitro_spike.wallpaper.step_wallpaper_timers(mut mgr, 0.10)
+    assert ev1 == 1
+    assert mgr.crossfade_t > 0.15 && mgr.crossfade_t < 0.25
+
+    // Complete crossfade
+    for _i in 0..6 {
+        let _ = vitro_spike.wallpaper.step_wallpaper_timers(mut mgr, 0.10)
+    }
+    assert mgr.crossfade_t == 1.0
+
+    // Static wallpaper with auto_rotate=false MUST return 0 (zero GPU work!)
+    let ev_idle = vitro_spike.wallpaper.step_wallpaper_timers(mut mgr, 0.016)
+    assert ev_idle == 0
+
+    // Enable auto-rotate with 10s interval -> fires at 10s (returns 2)
+    mgr.auto_rotate = true
+    mgr.rotate_interval_sec = 10.0
+    mgr.rotate_elapsed = 9.95
+    let ev_rot = vitro_spike.wallpaper.step_wallpaper_timers(mut mgr, 0.10)
+    assert ev_rot == 2
+    assert mgr.rotate_elapsed == 0.0
+}

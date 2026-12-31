@@ -11,12 +11,25 @@
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
 
+#include <ctype.h>
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
+#define STBI_ONLY_BMP
+#include "stb_image.h"
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
+#include <direct.h>
+#include <sys/stat.h>
 #else
 #include <time.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <limits.h>
 #endif
 
 static double now_sec(void) {
@@ -176,7 +189,8 @@ int32_t vitro_host_verify_png(const char* path, int32_t* out_w, int32_t* out_h) 
  * GPU Structs matching WGSL layouts
  * ============================================================================ */
 typedef struct SceneUniformsGPU {
-    float res_x, res_y, time, _pad;
+    float res_x, res_y, wallpaper_id, fade_t;
+    float aspect_a, aspect_b, has_a, has_b;
 } SceneUniformsGPU;
 
 typedef struct BlurUniformsGPU {
@@ -221,6 +235,12 @@ typedef struct VitroState {
 
     WGPUTexture scene_tex, half_tex, qtr_tex, blur_tex, offscreen_tex, ui_snap_tex, font_tex;
     WGPUTextureView scene_view, half_view, qtr_view, blur_view, offscreen_view, ui_snap_view, font_view;
+    WGPUTexture wp_tex_a, wp_tex_b;
+    WGPUTextureView wp_view_a, wp_view_b;
+    float wp_aspect_a, wp_aspect_b;
+    int32_t wp_has_a, wp_has_b;
+    float wp_fade_t;
+    int32_t wp_scene_dirty;
 
     WGPUBuffer scene_ubo, blur_down1_ubo, blur_down2_ubo, blur_up1_ubo, blur_up2_ubo;
     WGPUBuffer glass_ubo, ui_sbo;
@@ -266,19 +286,166 @@ void vitro_host_set_backend(int32_t mode) {
     g_requested_backend = mode;
 }
 
+static void upload_scene_uniforms(void) {
+    if (!G.queue || !G.scene_ubo) return;
+    SceneUniformsGPU su;
+    su.res_x = (float)G.width;
+    su.res_y = (float)G.height;
+    su.wallpaper_id = (float)G.wallpaper_id;
+    su.fade_t = G.wp_fade_t;
+    su.aspect_a = (G.wp_aspect_a > 0.01f) ? G.wp_aspect_a : 1.7777778f;
+    su.aspect_b = (G.wp_aspect_b > 0.01f) ? G.wp_aspect_b : 1.7777778f;
+    su.has_a = G.wp_has_a ? 1.0f : 0.0f;
+    su.has_b = G.wp_has_b ? 1.0f : 0.0f;
+    wgpuQueueWriteBuffer(G.queue, G.scene_ubo, 0, &su, sizeof(su));
+}
+
+static WGPUTexture create_rgba8_texture(uint32_t w, uint32_t h, const uint8_t* rgba) {
+    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    td.dimension = WGPUTextureDimension_2D;
+    td.size = (WGPUExtent3D){ w, h, 1 };
+    td.format = WGPUTextureFormat_RGBA8Unorm;
+    td.mipLevelCount = 1;
+    td.sampleCount = 1;
+    WGPUTexture tex = wgpuDeviceCreateTexture(G.device, &td);
+    if (!tex) return NULL;
+    WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    dst.texture = tex;
+    WGPUTexelCopyBufferLayout lay = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    lay.bytesPerRow = w * 4u;
+    lay.rowsPerImage = h;
+    WGPUExtent3D ext = { w, h, 1 };
+    wgpuQueueWriteTexture(G.queue, &dst, rgba, (size_t)w * (size_t)h * 4u, &lay, &ext);
+    return tex;
+}
+
+static void rebuild_scene_bg(void) {
+    if (!G.device || !G.scene_bgl || !G.scene_ubo || !G.wp_view_a || !G.wp_view_b || !G.lin_sampler) return;
+    if (G.scene_bg) { wgpuBindGroupRelease(G.scene_bg); G.scene_bg = NULL; }
+    WGPUBindGroupEntry be[4] = {
+        WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
+        WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT
+    };
+    be[0].binding = 0; be[0].buffer = G.scene_ubo; be[0].size = sizeof(SceneUniformsGPU);
+    be[1].binding = 1; be[1].textureView = G.wp_view_a;
+    be[2].binding = 2; be[2].textureView = G.wp_view_b;
+    be[3].binding = 3; be[3].sampler = G.lin_sampler;
+    WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    bd.layout = G.scene_bgl; bd.entryCount = 4; bd.entries = be;
+    G.scene_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
+}
+
 void vitro_host_set_wallpaper(int32_t wallpaper_id) {
     int32_t wp = wallpaper_id;
     if (wp < 0) wp = 0;
-    if (wp > 3) wp = 3;
+    if (wp > 4) wp = 4;
     if (G.wallpaper_id != wp) {
         G.wallpaper_id = wp;
-        if (G.queue && G.scene_ubo) {
-            SceneUniformsGPU su = { (float)G.width, (float)G.height, (float)wp, 0.0f };
-            wgpuQueueWriteBuffer(G.queue, G.scene_ubo, 0, &su, sizeof(su));
-        }
+        upload_scene_uniforms();
+        G.wp_scene_dirty = 1;
         G.comp_cache_valid = 0;
         G.force_redraw = 1;
     }
+}
+
+void vitro_host_set_wallpaper_fade(float fade_t) {
+    float clamped = fade_t;
+    if (clamped < 0.0f) clamped = 0.0f;
+    if (clamped > 1.0f) clamped = 1.0f;
+    if (fabsf(clamped - G.wp_fade_t) > 0.0005f) {
+        G.wp_fade_t = clamped;
+        upload_scene_uniforms();
+        if (G.wallpaper_id == 4) {
+            G.wp_scene_dirty = 1;
+            G.comp_cache_valid = 0;
+            G.force_redraw = 1;
+        }
+    }
+}
+
+int32_t vitro_host_load_wallpaper_image(const char* path) {
+    if (!path || !path[0] || !G.device || !G.queue) return 0;
+    int iw = 0, ih = 0, icomp = 0;
+    unsigned char* raw = stbi_load(path, &iw, &ih, &icomp, 4);
+    if (!raw || iw <= 0 || ih <= 0) {
+        if (raw) stbi_image_free(raw);
+        return 0;
+    }
+
+    /* Cap uploaded texture to <= 2560x1440 with fast bilinear downscale for 4K efficiency */
+    uint32_t tw = (uint32_t)iw;
+    uint32_t th = (uint32_t)ih;
+    uint8_t* scaled = NULL;
+    const uint8_t* upload_ptr = (const uint8_t*)raw;
+    if (tw > 2560u || th > 1440u) {
+        double sx = 2560.0 / (double)tw;
+        double sy = 1440.0 / (double)th;
+        double sc = (sx < sy) ? sx : sy;
+        tw = (uint32_t)((double)tw * sc + 0.5);
+        th = (uint32_t)((double)th * sc + 0.5);
+        if (tw < 1u) tw = 1u;
+        if (th < 1u) th = 1u;
+        scaled = (uint8_t*)malloc((size_t)tw * (size_t)th * 4u);
+        if (scaled) {
+            for (uint32_t y = 0; y < th; y++) {
+                float fy = ((float)y + 0.5f) * (float)ih / (float)th - 0.5f;
+                int y0 = (int)floorf(fy); if (y0 < 0) y0 = 0;
+                int y1 = y0 + 1; if (y1 >= ih) y1 = ih - 1;
+                float wy = fy - (float)y0; if (wy < 0.0f) wy = 0.0f; if (wy > 1.0f) wy = 1.0f;
+                for (uint32_t x = 0; x < tw; x++) {
+                    float fx = ((float)x + 0.5f) * (float)iw / (float)tw - 0.5f;
+                    int x0 = (int)floorf(fx); if (x0 < 0) x0 = 0;
+                    int x1 = x0 + 1; if (x1 >= iw) x1 = iw - 1;
+                    float wx = fx - (float)x0; if (wx < 0.0f) wx = 0.0f; if (wx > 1.0f) wx = 1.0f;
+                    const uint8_t* p00 = raw + ((size_t)y0 * (size_t)iw + (size_t)x0) * 4u;
+                    const uint8_t* p10 = raw + ((size_t)y0 * (size_t)iw + (size_t)x1) * 4u;
+                    const uint8_t* p01 = raw + ((size_t)y1 * (size_t)iw + (size_t)x0) * 4u;
+                    const uint8_t* p11 = raw + ((size_t)y1 * (size_t)iw + (size_t)x1) * 4u;
+                    uint8_t* dst = scaled + ((size_t)y * (size_t)tw + (size_t)x) * 4u;
+                    for (int ch = 0; ch < 3; ch++) {
+                        float top = (float)p00[ch] * (1.0f - wx) + (float)p10[ch] * wx;
+                        float bot = (float)p01[ch] * (1.0f - wx) + (float)p11[ch] * wx;
+                        float val = top * (1.0f - wy) + bot * wy + 0.5f;
+                        dst[ch] = (uint8_t)(val < 0.0f ? 0 : (val > 255.0f ? 255 : (int)val));
+                    }
+                    dst[3] = 255u;
+                }
+            }
+            upload_ptr = scaled;
+        } else {
+            tw = (uint32_t)iw;
+            th = (uint32_t)ih;
+        }
+    }
+
+    WGPUTexture new_tex = create_rgba8_texture(tw, th, upload_ptr);
+    if (scaled) free(scaled);
+    stbi_image_free(raw);
+    if (!new_tex) return 0;
+    WGPUTextureView new_view = wgpuTextureCreateView(new_tex, NULL);
+    if (!new_view) { wgpuTextureRelease(new_tex); return 0; }
+
+    /* Promote previous B -> A for smooth crossfade */
+    if (G.wp_view_a) wgpuTextureViewRelease(G.wp_view_a);
+    if (G.wp_tex_a) wgpuTextureRelease(G.wp_tex_a);
+    G.wp_tex_a = G.wp_tex_b;
+    G.wp_view_a = G.wp_view_b;
+    G.wp_aspect_a = G.wp_aspect_b;
+    G.wp_has_a = G.wp_has_b;
+
+    G.wp_tex_b = new_tex;
+    G.wp_view_b = new_view;
+    G.wp_aspect_b = (float)tw / (float)(th > 0u ? th : 1u);
+    G.wp_has_b = 1;
+    G.wp_fade_t = 0.0f;
+
+    rebuild_scene_bg();
+    upload_scene_uniforms();
+    G.wp_scene_dirty = 1;
+    G.comp_cache_valid = 0;
+    G.force_redraw = 1;
+    return 1;
 }
 
 static void on_uncaptured_error(WGPUDevice const* dev, WGPUErrorType type, WGPUStringView msg, void* u1, void* u2) {
@@ -549,8 +716,7 @@ static void create_render_targets(void) {
     G.blur_view  = wgpuTextureCreateView(G.blur_tex, NULL);
     G.offscreen_view = wgpuTextureCreateView(G.offscreen_tex, NULL);
 
-    SceneUniformsGPU su = { (float)w, (float)h, (float)G.wallpaper_id, 0.0f };
-    wgpuQueueWriteBuffer(G.queue, G.scene_ubo, 0, &su, sizeof(su));
+    upload_scene_uniforms();
 
     BlurUniformsGPU bd1 = { 1.0f / (float)w,  1.0f / (float)h,  1.5f, 0 };
     BlurUniformsGPU bd2 = { 1.0f / (float)hw, 1.0f / (float)hh, 2.0f, 0 };
@@ -778,17 +944,31 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     G.ui_sbo         = make_buf(sizeof(UiStorageGPU),     WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
 
     {
-        WGPUBindGroupLayoutEntry e = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-        e.binding = 0; e.visibility = WGPUShaderStage_Fragment; e.buffer.type = WGPUBufferBindingType_Uniform;
+        const uint8_t dummy_px[4] = { 20, 28, 52, 255 };
+        G.wp_tex_a = create_rgba8_texture(1, 1, dummy_px);
+        G.wp_tex_b = create_rgba8_texture(1, 1, dummy_px);
+        G.wp_view_a = wgpuTextureCreateView(G.wp_tex_a, NULL);
+        G.wp_view_b = wgpuTextureCreateView(G.wp_tex_b, NULL);
+        G.wp_aspect_a = 1.7777778f;
+        G.wp_aspect_b = 1.7777778f;
+        G.wp_has_a = 0;
+        G.wp_has_b = 0;
+        G.wp_fade_t = 1.0f;
+        G.wp_scene_dirty = 0;
+
+        WGPUBindGroupLayoutEntry e[4] = {
+            WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
+            WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT
+        };
+        e[0].binding = 0; e[0].visibility = WGPUShaderStage_Fragment; e[0].buffer.type = WGPUBufferBindingType_Uniform;
+        e[1].binding = 1; e[1].visibility = WGPUShaderStage_Fragment; e[1].texture.sampleType = WGPUTextureSampleType_Float; e[1].texture.viewDimension = WGPUTextureViewDimension_2D;
+        e[2].binding = 2; e[2].visibility = WGPUShaderStage_Fragment; e[2].texture.sampleType = WGPUTextureSampleType_Float; e[2].texture.viewDimension = WGPUTextureViewDimension_2D;
+        e[3].binding = 3; e[3].visibility = WGPUShaderStage_Fragment; e[3].sampler.type = WGPUSamplerBindingType_Filtering;
         WGPUBindGroupLayoutDescriptor d = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-        d.entryCount = 1; d.entries = &e;
+        d.entryCount = 4; d.entries = e;
         G.scene_bgl = wgpuDeviceCreateBindGroupLayout(G.device, &d);
 
-        WGPUBindGroupEntry be = WGPU_BIND_GROUP_ENTRY_INIT;
-        be.binding = 0; be.buffer = G.scene_ubo; be.size = sizeof(SceneUniformsGPU);
-        WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        bd.layout = G.scene_bgl; bd.entryCount = 1; bd.entries = &be;
-        G.scene_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
+        rebuild_scene_bg();
     }
     {
         WGPUBindGroupLayoutEntry e[3] = {
@@ -914,6 +1094,10 @@ void vitro_host_shutdown(void) {
     if (G.ui_bg) wgpuBindGroupRelease(G.ui_bg);
     if (G.font_view) wgpuTextureViewRelease(G.font_view);
     if (G.font_tex) wgpuTextureRelease(G.font_tex);
+    if (G.wp_view_a) wgpuTextureViewRelease(G.wp_view_a);
+    if (G.wp_tex_a) wgpuTextureRelease(G.wp_tex_a);
+    if (G.wp_view_b) wgpuTextureViewRelease(G.wp_view_b);
+    if (G.wp_tex_b) wgpuTextureRelease(G.wp_tex_b);
     if (G.scene_bgl) wgpuBindGroupLayoutRelease(G.scene_bgl);
     if (G.kawase_bgl) wgpuBindGroupLayoutRelease(G.kawase_bgl);
     if (G.blit_bgl) wgpuBindGroupLayoutRelease(G.blit_bgl);
@@ -1630,6 +1814,7 @@ static uint64_t compute_frame_damage_hash(void) {
     h = fnv1a_bytes(h, &G.width, sizeof(G.width));
     h = fnv1a_bytes(h, &G.height, sizeof(G.height));
     h = fnv1a_bytes(h, &G.wallpaper_id, sizeof(G.wallpaper_id));
+    h = fnv1a_bytes(h, &G.wp_fade_t, sizeof(G.wp_fade_t));
     h = fnv1a_bytes(h, &G.glass_cpu.pill_count, sizeof(G.glass_cpu.pill_count));
     if (G.glass_cpu.pill_count > 0) {
         h = fnv1a_bytes(h, G.glass_cpu.pills, (size_t)G.glass_cpu.pill_count * sizeof(VitroGlassPill));
@@ -1647,6 +1832,10 @@ static uint64_t compute_frame_damage_hash(void) {
 
 void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
     double t0 = now_sec();
+    if (G.wp_scene_dirty) {
+        scene_dirty = 1;
+        G.wp_scene_dirty = 0;
+    }
 
     uint64_t fhash = compute_frame_damage_hash();
     if (!G.headless && !scene_dirty && !G.force_redraw &&
@@ -2017,4 +2206,209 @@ int32_t vitro_host_save_png(const char* path) {
     int32_t vw = 0, vh = 0;
     if (vitro_host_verify_png(path, &vw, &vh) != 0) return -6;
     return 0;
+}
+
+/* ============================================================================
+ * Runtime Wallpaper Directory Discovery, Exe-Dir Resolution & Cache Downloader
+ * ============================================================================ */
+#define VITRO_MAX_SCAN_ENTRIES 256
+#define VITRO_MAX_PATH_LEN 512
+
+static char g_scan_entries[VITRO_MAX_SCAN_ENTRIES][VITRO_MAX_PATH_LEN];
+static int32_t g_scan_count = 0;
+static char g_exe_dir[VITRO_MAX_PATH_LEN];
+static int32_t g_exe_dir_ready = 0;
+
+static int has_image_ext(const char* name) {
+    if (!name) return 0;
+    const char* dot = strrchr(name, '.');
+    if (!dot || dot[1] == '\0') return 0;
+    char ext[12];
+    size_t i = 0;
+    for (; dot[1 + i] && i < sizeof(ext) - 1; i++) {
+        ext[i] = (char)tolower((unsigned char)dot[1 + i]);
+    }
+    ext[i] = '\0';
+    return (strcmp(ext, "jpg") == 0 || strcmp(ext, "jpeg") == 0 ||
+            strcmp(ext, "png") == 0 || strcmp(ext, "bmp") == 0);
+}
+
+static int cmp_scan_entry(const void* a, const void* b) {
+    return strcmp((const char*)a, (const char*)b);
+}
+
+static void scan_dir_recursive(const char* base_dir, int depth) {
+    if (!base_dir || !base_dir[0] || depth > 2 || g_scan_count >= VITRO_MAX_SCAN_ENTRIES) return;
+#ifdef _WIN32
+    char pattern[VITRO_MAX_PATH_LEN];
+    snprintf(pattern, sizeof(pattern), "%s\\*", base_dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        char full[VITRO_MAX_PATH_LEN];
+        snprintf(full, sizeof(full), "%s/%s", base_dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            scan_dir_recursive(full, depth + 1);
+        } else if (has_image_ext(fd.cFileName)) {
+            if (g_scan_count < VITRO_MAX_SCAN_ENTRIES) {
+                snprintf(g_scan_entries[g_scan_count], VITRO_MAX_PATH_LEN, "%s", full);
+                g_scan_count++;
+            }
+        }
+    } while (FindNextFileA(h, &fd) && g_scan_count < VITRO_MAX_SCAN_ENTRIES);
+    FindClose(h);
+#else
+    DIR* d = opendir(base_dir);
+    if (!d) return;
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL && g_scan_count < VITRO_MAX_SCAN_ENTRIES) {
+        if (ent->d_name[0] == '.') continue;
+        char full[VITRO_MAX_PATH_LEN];
+        snprintf(full, sizeof(full), "%s/%s", base_dir, ent->d_name);
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            scan_dir_recursive(full, depth + 1);
+        } else if (S_ISREG(st.st_mode) && has_image_ext(ent->d_name)) {
+            snprintf(g_scan_entries[g_scan_count], VITRO_MAX_PATH_LEN, "%s", full);
+            g_scan_count++;
+        }
+    }
+    closedir(d);
+#endif
+}
+
+int32_t vitro_host_scan_dir(const char* dir_path) {
+    g_scan_count = 0;
+    if (!dir_path || !dir_path[0]) return 0;
+    scan_dir_recursive(dir_path, 0);
+    if (g_scan_count > 1) {
+        qsort(g_scan_entries, (size_t)g_scan_count, VITRO_MAX_PATH_LEN, cmp_scan_entry);
+    }
+    return g_scan_count;
+}
+
+int32_t vitro_host_scan_entry_len(int32_t idx) {
+    if (idx < 0 || idx >= g_scan_count) return 0;
+    return (int32_t)strlen(g_scan_entries[idx]);
+}
+
+int32_t vitro_host_scan_entry_byte(int32_t idx, int32_t byte_idx) {
+    if (idx < 0 || idx >= g_scan_count) return 0;
+    int32_t len = (int32_t)strlen(g_scan_entries[idx]);
+    if (byte_idx < 0 || byte_idx >= len) return 0;
+    return (int32_t)(unsigned char)g_scan_entries[idx][byte_idx];
+}
+
+static void ensure_exe_dir(void) {
+    if (g_exe_dir_ready) return;
+    g_exe_dir[0] = '.'; g_exe_dir[1] = '\0';
+#ifdef _WIN32
+    char buf[VITRO_MAX_PATH_LEN];
+    DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)sizeof(buf) - 1);
+    if (n > 0 && n < sizeof(buf)) {
+        buf[n] = '\0';
+        for (DWORD i = 0; i < n; i++) {
+            if (buf[i] == '\\') buf[i] = '/';
+        }
+        char* slash = strrchr(buf, '/');
+        if (slash) {
+            *slash = '\0';
+            snprintf(g_exe_dir, sizeof(g_exe_dir), "%s", buf);
+        }
+    }
+#else
+    char buf[VITRO_MAX_PATH_LEN];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n > 0 && n < (ssize_t)sizeof(buf)) {
+        buf[n] = '\0';
+        char* slash = strrchr(buf, '/');
+        if (slash) {
+            *slash = '\0';
+            snprintf(g_exe_dir, sizeof(g_exe_dir), "%s", buf);
+        }
+    }
+#endif
+    g_exe_dir_ready = 1;
+}
+
+int32_t vitro_host_get_exe_dir_len(void) {
+    ensure_exe_dir();
+    return (int32_t)strlen(g_exe_dir);
+}
+
+int32_t vitro_host_get_exe_dir_byte(int32_t idx) {
+    ensure_exe_dir();
+    int32_t len = (int32_t)strlen(g_exe_dir);
+    if (idx < 0 || idx >= len) return 0;
+    return (int32_t)(unsigned char)g_exe_dir[idx];
+}
+
+int32_t vitro_host_file_exists(const char* path) {
+    if (!path || !path[0]) return 0;
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    return (st.st_size > 0) ? 1 : 0;
+}
+
+int32_t vitro_host_mkdir(const char* path) {
+    if (!path || !path[0]) return 0;
+#ifdef _WIN32
+    _mkdir(path);
+#else
+    mkdir(path, 0755);
+#endif
+    struct stat st;
+    return (stat(path, &st) == 0) ? 1 : 0;
+}
+
+static int is_safe_shell_str(const char* s) {
+    if (!s || !s[0]) return 0;
+    for (const char* p = s; *p; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (ch == '\'' || ch == '"' || ch == ';' || ch == '|' || ch == '&' ||
+            ch == '$' || ch == '`' || ch == '\n' || ch == '\r' || ch < 32) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int32_t vitro_host_download_file(const char* url, const char* dest_path) {
+    if (!url || !dest_path || !is_safe_shell_str(url) || !is_safe_shell_str(dest_path)) return 0;
+    /* Never re-download existing non-empty files */
+    if (vitro_host_file_exists(dest_path)) return 2;
+
+    char tmp_path[VITRO_MAX_PATH_LEN];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dest_path);
+
+    char cmd[2048];
+#ifdef _WIN32
+    snprintf(cmd, sizeof(cmd),
+        "curl.exe -fsSL --max-time 18 -A \"Mozilla/5.0 (compatible; Vitro-Wallpaper-Cache/0.9)\" -o \"%s\" \"%s\" >NUL 2>&1",
+        tmp_path, url);
+#else
+    snprintf(cmd, sizeof(cmd),
+        "curl -fsSL --max-time 18 -A 'Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)' -o '%s' '%s' >/dev/null 2>&1",
+        tmp_path, url);
+#endif
+    int rc = system(cmd);
+    if (rc != 0) {
+        remove(tmp_path);
+        return 0;
+    }
+
+    /* Validate that downloaded file is a real image before promoting into cache */
+    int iw = 0, ih = 0, icomp = 0;
+    if (!stbi_info(tmp_path, &iw, &ih, &icomp) || iw < 64 || ih < 64) {
+        remove(tmp_path);
+        return 0;
+    }
+    if (rename(tmp_path, dest_path) != 0) {
+        remove(tmp_path);
+        return 0;
+    }
+    return 1;
 }
