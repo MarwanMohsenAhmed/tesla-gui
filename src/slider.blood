@@ -1,17 +1,20 @@
 namespace vitro_spike.slider
 
-// Component #4: GlassSlider (Ship Round 2, Stage 1 -- Apple HIG / SwiftUI Slider Fixes)
-// macOS 26 Tahoe / iOS 26 Liquid Glass slider with:
+// Component #4: GlassSlider (Ship Round 2, Stage 2 -- macOS 26 / iOS 26 Liquid Glass Twin)
+// macOS 26 Tahoe / iOS 26 SwiftUI Slider Liquid Glass twin with:
 // - Inset-aligned thumb travel so thumb stays cleanly within [sl.x, sl.x + sl.width] at 0% and 100%
-// - Zero-width fill at 0% (no permanent left-end colored dot), 6px pill track, adaptive dark/light ink
-// - Click-on-thumb grab offset (zero value jump) vs click-on-track smooth spring glide
-// - Real LiquidLens thumb inflation + optical clarity shift (frosted rest -> clear magnifying lens)
-// - Clean release without post-commit value overshoot + asymptotic end-of-track rubber-band
-// - Non-occluded ticks aligned to thumb travel center + stepped detent micro-pulse
-// - Non-overlapping floating value bubble with static readout cross-fade & backdrop adaptation
-// - Full keyboard accessibility (Left/Right/Up/Down, Shift coarse step, Home/End, Escape cancel)
-// - 44pt minimum Apple HIG vertical hit target + concentric thumb focus ring (0 rects at idle)
-// - Stationary-hold & idle GPU gating (<1% idle, <5% motion Vega 11)
+// - Real refractive Liquid Glass track rail (Regular / Clear / Prominent / Chrome, glass_enabled,
+//   custom .tint(_:) RGB, adaptive veil, subtle specular rim, and GlassEffectContainer union)
+// - Zero-width fill at 0% with vibrant semantic/custom tint and top specular highlight
+// - Real refractive Liquid Glass floating value bubble with adaptive ink & shadow
+// - Unified Adaptive LiquidLens thumb via resolve_adaptive_liquid_lens (frosted rest -> clear
+//   magnifying lens on press/drag + dual-lobe specular rim + interactive pointer shimmer)
+// - GlassEffectContainer(spacing:) / glassEffectUnion(id:) / glassEffectID smooth-min union
+// - Full GlassAppearanceEnv accessibility: continuous backdrop_luma, adaptive_foreground_rgb /
+//   adaptive_secondary_foreground_rgb ink, Tinted Mode (iOS 26.1+ / macOS Tahoe), Reduce
+//   Transparency, Increase Contrast, Reduce Motion, and Clear-over-media legibility shadow
+// - Pure SwiftUI Spring(duration:bounce:) parameterization across all 8 springs (zero linear easing)
+// - Click-on-thumb grab offset, keyboard accessibility, 44pt hit target, <1% idle GPU gate
 
 pub const SLIDER_TRACK_H: f32 = 6.0
 pub const SLIDER_THUMB_HALF_W: f32 = 13.0
@@ -39,7 +42,7 @@ pub struct GlassSliderState {
     pub bubble_spring: vitro_spike.spring.Spring1D,
     pub hover_spring: vitro_spike.spring.Spring1D,
     pub focus_spring: vitro_spike.spring.Spring1D,
-    // Stage 1 additions (safe defaults in slider_new for 100% API compatibility)
+    // Stage 1 additions
     pub overdrag_spring: vitro_spike.spring.Spring1D,
     pub drag_grab_offset_x: f32,
     pub drag_start_val: f32,
@@ -47,6 +50,36 @@ pub struct GlassSliderState {
     pub reduce_motion: bool,
     pub increase_contrast: bool,
     pub reduce_transparency: bool,
+    // Stage 2 Liquid Glass Twin additions (safe defaults in slider_new)
+    pub glass_variant: i32,
+    pub glass_enabled: bool,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub backdrop_luma: f32,
+    pub use_env_luma: bool,
+    pub tinted_mode: bool,
+    pub clear_text_shadow: bool,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub use_custom_springs: bool,
+    pub thumb_duration: f32,
+    pub thumb_bounce: f32,
+    pub lens_duration: f32,
+    pub lens_bounce: f32,
+    pub bubble_duration: f32,
+    pub bubble_bounce: f32,
+    pub hover_duration: f32,
+    pub hover_bounce: f32,
+    pub focus_duration: f32,
+    pub focus_bounce: f32,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+    pub glass_effect_id: str,
 }
 
 fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
@@ -162,6 +195,26 @@ pub fn slider_damage_rect(sl: GlassSliderState) -> (f32, f32, f32, f32) {
     (sl.x - pad_x, sl.y - top_pad, sl.width + pad_x * 2.0, top_pad + bot_pad)
 }
 
+// Edge-to-edge distance between two GlassSlider tracks for GlassEffectContainer morphing.
+pub fn slider_edge_distance(a: GlassSliderState, b: GlassSliderState) -> f32 {
+    let acx = a.x + a.width * 0.5
+    let acy = a.y
+    let bcx = b.x + b.width * 0.5
+    let bcy = b.y
+    let dx = abs_f32(acx - bcx) - (a.width * 0.5 + b.width * 0.5)
+    let dy = abs_f32(acy - bcy) - SLIDER_TRACK_H
+    let ex = if dx > 0.0 { dx } else { 0.0 }
+    let ey = if dy > 0.0 { dy } else { 0.0 }
+    let sq = ex * ex + ey * ey
+    if sq <= 0.0001 {
+        return 0.0
+    }
+    let g = ex + ey
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
+}
+
 pub fn slider_new(
     id: str,
     label: str,
@@ -205,16 +258,45 @@ pub fn slider_new(
         thumb_spring: vitro_spike.spring.preset_slider_thumb(init_norm),
         lens_spring: vitro_spike.spring.preset_lens_expand(0.0),
         stretch_spring: vitro_spike.spring.preset_stretch_decay(0.0),
-        bubble_spring: vitro_spike.spring.from_response(0.0, 0.20, 0.80),
+        bubble_spring: vitro_spike.spring.preset_slider_bubble(0.0),
         hover_spring: vitro_spike.spring.preset_hover_lift(0.0),
         focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
-        overdrag_spring: vitro_spike.spring.from_response(0.0, 0.18, 0.78),
+        overdrag_spring: vitro_spike.spring.preset_slider_overdrag(0.0),
         drag_grab_offset_x: 0.0,
         drag_start_val: cfg.value,
         drag_moved: false,
         reduce_motion: false,
         increase_contrast: false,
         reduce_transparency: false,
+        glass_variant: vitro_spike.material.MATERIAL_REGULAR,
+        glass_enabled: true,
+        use_custom_tint: false,
+        custom_tint_r: 0.16,
+        custom_tint_g: 0.56,
+        custom_tint_b: 1.00,
+        backdrop_luma: 0.18,
+        use_env_luma: false,
+        tinted_mode: false,
+        clear_text_shadow: true,
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        use_custom_springs: false,
+        thumb_duration: 0.14,
+        thumb_bounce: 0.14,
+        lens_duration: 0.22,
+        lens_bounce: 0.28,
+        bubble_duration: 0.20,
+        bubble_bounce: 0.20,
+        hover_duration: 0.24,
+        hover_bounce: 0.15,
+        focus_duration: 0.26,
+        focus_bounce: 0.0,
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+        glass_effect_id: "",
     }
 }
 
@@ -229,12 +311,90 @@ pub fn slider_set_accessibility(
     sl.reduce_transparency = reduce_transparency
 }
 
+// Resolve effective GlassAppearanceEnv (supports both continuous backdrop_luma and legacy dark_ink).
+pub fn slider_appearance_env(sl: GlassSliderState) -> vitro_spike.material.GlassAppearanceEnv {
+    let eff_luma = if sl.use_env_luma {
+        clamp_f32(sl.backdrop_luma, 0.0, 1.0)
+    } else if sl.dark_ink {
+        0.88
+    } else {
+        clamp_f32(sl.backdrop_luma, 0.0, 1.0)
+    }
+    vitro_spike.material.GlassAppearanceEnv {
+        backdrop_luma: eff_luma,
+        reduce_transparency: sl.reduce_transparency,
+        increase_contrast: sl.increase_contrast,
+        reduce_motion: sl.reduce_motion,
+        tinted_mode: sl.tinted_mode,
+    }
+}
+
+pub fn slider_set_appearance_env(mut sl: GlassSliderState, env: vitro_spike.material.GlassAppearanceEnv) {
+    sl.backdrop_luma = clamp_f32(env.backdrop_luma, 0.0, 1.0)
+    sl.use_env_luma = true
+    sl.dark_ink = vitro_spike.material.is_light_backdrop(env)
+    sl.reduce_transparency = env.reduce_transparency
+    sl.increase_contrast = env.increase_contrast
+    sl.reduce_motion = env.reduce_motion
+    sl.tinted_mode = env.tinted_mode
+}
+
+pub fn slider_set_backdrop_luma(mut sl: GlassSliderState, luma: f32) {
+    let cl = clamp_f32(luma, 0.0, 1.0)
+    sl.backdrop_luma = cl
+    sl.use_env_luma = true
+    sl.dark_ink = cl > vitro_spike.material.LIGHT_BACKDROP_LUMA_THRESHOLD
+}
+
+pub fn slider_set_material(mut sl: GlassSliderState, glass_variant: i32, glass_enabled: bool) {
+    sl.glass_variant = glass_variant
+    sl.glass_enabled = glass_enabled
+}
+
+pub fn slider_set_custom_tint(mut sl: GlassSliderState, enabled: bool, r: f32, g: f32, b: f32) {
+    sl.use_custom_tint = enabled
+    sl.custom_tint_r = clamp_f32(r, 0.0, 1.0)
+    sl.custom_tint_g = clamp_f32(g, 0.0, 1.0)
+    sl.custom_tint_b = clamp_f32(b, 0.0, 1.0)
+}
+
+pub fn slider_set_spring_params(
+    mut sl: GlassSliderState,
+    thumb_dur: f32,
+    thumb_bounce: f32,
+    lens_dur: f32,
+    lens_bounce: f32,
+) {
+    sl.use_custom_springs = true
+    sl.thumb_duration = clamp_f32(thumb_dur, 0.06, 0.50)
+    sl.thumb_bounce = clamp_f32(thumb_bounce, 0.0 - 0.50, 0.60)
+    sl.lens_duration = clamp_f32(lens_dur, 0.08, 0.60)
+    sl.lens_bounce = clamp_f32(lens_bounce, 0.0 - 0.50, 0.60)
+}
+
+pub fn slider_set_container_group(mut sl: GlassSliderState, group_id: i32, union_id: i32) {
+    sl.group_id = if group_id < 0 { 0 } else { group_id }
+    sl.union_id = if union_id < 0 { 0 } else { union_id }
+}
+
+pub fn slider_set_glass_effect_id(mut sl: GlassSliderState, effect_id: str) {
+    sl.glass_effect_id = effect_id.clone()
+}
+
 fn slider_tint_rgb(variant: i32) -> (f32, f32, f32) {
     match variant {
         1 => (1.00, 0.64, 0.16), // Brightness Amber/Gold
         2 => (0.20, 0.80, 0.44), // Eco Green
         3 => (0.68, 0.38, 1.00), // Accent Purple
         _ => (0.16, 0.56, 1.00), // Volume Apple Blue
+    }
+}
+
+fn slider_resolved_tint(sl: GlassSliderState) -> (f32, f32, f32) {
+    if sl.use_custom_tint {
+        (sl.custom_tint_r, sl.custom_tint_g, sl.custom_tint_b)
+    } else {
+        slider_tint_rgb(sl.cfg.tint_variant)
     }
 }
 
@@ -253,7 +413,8 @@ pub fn is_slider_animating(sl: GlassSliderState) -> bool {
     vitro_spike.spring.is_moving(sl.bubble_spring) ||
     vitro_spike.spring.is_moving(sl.hover_spring) ||
     vitro_spike.spring.is_moving(sl.focus_spring) ||
-    vitro_spike.spring.is_moving(sl.overdrag_spring)
+    vitro_spike.spring.is_moving(sl.overdrag_spring) ||
+    vitro_spike.spring.is_moving(sl.merge_spring)
 }
 
 pub fn update_slider(
@@ -265,32 +426,41 @@ pub fn update_slider(
 ) -> (bool, bool) {
     sl.drag_moved = false
 
-    // Accessibility-aware spring tuning: Reduce Motion forces critical damping & zero bounce
-    if sl.reduce_motion {
-        vitro_spike.spring.retune_accessible(mut sl.thumb_spring, mcfg.slider_thumb_response, 0.0, true)
-        vitro_spike.spring.retune_accessible(mut sl.lens_spring, mcfg.lens_expand_response, 0.0, true)
-        vitro_spike.spring.retune_response(mut sl.stretch_spring, 0.12, 1.00)
-        vitro_spike.spring.retune_response(mut sl.bubble_spring, 0.14, 1.00)
-        vitro_spike.spring.retune_response(mut sl.overdrag_spring, 0.12, 1.00)
+    // SwiftUI Spring(duration:bounce:) parameterization across all 8 springs (Reduce Motion aware)
+    let base_thumb_dur = if sl.use_custom_springs { sl.thumb_duration } else { mcfg.slider_thumb_response }
+    let eff_thumb_dur = if sl.dragging && sl.cfg.step <= 0.0001 {
+        min_f32(base_thumb_dur, 0.085)
     } else {
-        // Tight tracking while dragging continuous slider; smooth cushion on track click/detent snap
-        let thumb_resp = if sl.dragging && sl.cfg.step <= 0.0001 {
-            min_f32(mcfg.slider_thumb_response, 0.085)
-        } else {
-            mcfg.slider_thumb_response
-        }
-        let thumb_damp: f32 = if sl.dragging { 0.94 } else { 0.88 }
-        vitro_spike.spring.retune_response(mut sl.thumb_spring, thumb_resp, thumb_damp)
-        vitro_spike.spring.retune_response(mut sl.lens_spring, mcfg.lens_expand_response, mcfg.lens_expand_damping)
-        vitro_spike.spring.retune_response(mut sl.stretch_spring, mcfg.stretch_decay_response, 0.70)
-        vitro_spike.spring.retune_response(mut sl.bubble_spring, 0.20, 0.80)
-        vitro_spike.spring.retune_response(mut sl.overdrag_spring, 0.18, 0.78)
+        base_thumb_dur
     }
+    let eff_thumb_bounce = if sl.dragging { 0.06 } else { sl.thumb_bounce }
+    let eff_lens_dur = if sl.use_custom_springs { sl.lens_duration } else { mcfg.lens_expand_response }
+    let eff_lens_bounce = if sl.use_custom_springs {
+        sl.lens_bounce
+    } else {
+        vitro_spike.spring.damping_ratio_to_bounce(mcfg.lens_expand_damping)
+    }
+
+    vitro_spike.spring.retune_accessible(mut sl.thumb_spring, eff_thumb_dur, eff_thumb_bounce, sl.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.lens_spring, eff_lens_dur, eff_lens_bounce, sl.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.stretch_spring, mcfg.stretch_decay_response, 0.30, sl.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.bubble_spring, sl.bubble_duration, sl.bubble_bounce, sl.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.overdrag_spring, 0.18, 0.22, sl.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.hover_spring, sl.hover_duration, sl.hover_bounce, sl.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.focus_spring, sl.focus_duration, sl.focus_bounce, sl.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.merge_spring, 0.30, 0.20, sl.reduce_motion)
 
     let (hx, hy, hw, hh) = slider_hit_rect(sl)
     let inside = !ui_consumed &&
         inp.mouse_x >= hx - 8.0 && inp.mouse_x <= hx + hw + 8.0 &&
         inp.mouse_y >= hy && inp.mouse_y <= hy + hh
+
+    // Track pointer-relative coordinates for interactive Liquid Glass illumination shimmer
+    if inside || sl.pressed || sl.dragging {
+        let sw = max_f32(sl.width, 1.0)
+        sl.ptr_norm_x = clamp_f32((inp.mouse_x - sl.x) / sw, 0.0, 1.0)
+        sl.ptr_norm_y = clamp_f32((inp.mouse_y - (sl.y - SLIDER_THUMB_HALF_H)) / (SLIDER_THUMB_HALF_H * 2.0), 0.0, 1.0)
+    }
 
     let (min_cx, max_cx) = slider_travel_bounds(sl)
     let travel = max_f32(max_cx - min_cx, 1.0)
@@ -456,6 +626,7 @@ pub fn update_slider(
     vitro_spike.spring.step(mut sl.hover_spring, inp.dt_sec)
     vitro_spike.spring.step(mut sl.focus_spring, inp.dt_sec)
     vitro_spike.spring.step(mut sl.overdrag_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut sl.merge_spring, inp.dt_sec)
 
     (changed, consumed)
 }
@@ -470,26 +641,20 @@ pub fn draw_slider(
     let hov = clamp_f32(sl.hover_spring.value, 0.0, 1.0)
     let foc = clamp_f32(sl.focus_spring.value, 0.0, 1.0)
     let bub = clamp_f32(sl.bubble_spring.value, 0.0, 1.0)
-    let (fr, fg, fb) = slider_tint_rgb(sl.cfg.tint_variant)
+    let (fr, fg, fb) = slider_resolved_tint(sl)
     let track_h: f32 = SLIDER_TRACK_H
+    let track_rad = track_h * 0.5
     let ty = sl.y - track_h * 0.5
     let alpha_mul: f32 = if sl.cfg.disabled { 0.42 } else { 1.0 }
 
-    let env = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: if sl.dark_ink { 0.88 } else { 0.16 },
-        reduce_transparency: sl.reduce_transparency,
-        increase_contrast: sl.increase_contrast,
-        reduce_motion: sl.reduce_motion,
-        tinted_mode: false,
-    }
+    let env = slider_appearance_env(sl)
+    let light_bg = vitro_spike.material.is_light_backdrop(env)
+    let eff_smooth_k = if sl.in_group { max_f32(sl.merge_spring.value, sl.smooth_min_k) } else { sl.smooth_min_k }
+    let need_clear_shadow = sl.glass_variant == vitro_spike.material.MATERIAL_CLEAR && sl.clear_text_shadow && !light_bg && !env.increase_contrast
 
-    // 1. Header: truncated label + live numeric value (cross-fades gently when floating bubble is active)
-    let lr: f32 = if sl.dark_ink { 0.08 } else { 0.96 }
-    let lg: f32 = if sl.dark_ink { 0.10 } else { 0.98 }
-    let lb: f32 = if sl.dark_ink { 0.14 } else { 1.00 }
-    let vr: f32 = if sl.dark_ink { 0.16 } else { 0.88 }
-    let vg: f32 = if sl.dark_ink { 0.20 } else { 0.92 }
-    let vb: f32 = if sl.dark_ink { 0.28 } else { 0.98 }
+    // 1. Header: truncated label + live numeric value using unified adaptive ink
+    let (lr, lg, lb) = vitro_spike.material.adaptive_foreground_rgb(false, env)
+    let (vr, vg, vb) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
 
     let val_str = format_slider_value_range(sl.cfg.value, sl.cfg.min_val, sl.cfg.max_val, sl.cfg.step, sl.unit)
     let val_w = vitro_spike.font_metrics.measure_text_width_for(sl.font_family, 1.22, val_str)
@@ -497,34 +662,101 @@ pub fn draw_slider(
     let disp_lbl = vitro_spike.font_metrics.truncate_text_for(sl.font_family, 1.28, sl.label, max_lbl_w)
     let lbl_opt = vitro_spike.font_metrics.text_optical_y_offset_for(sl.font_family, 1.28)
     let val_opt = vitro_spike.font_metrics.text_optical_y_offset_for(sl.font_family, 1.22)
+    let lbl_y = sl.y - 24.0 + lbl_opt
+    let val_y = sl.y - 23.5 + val_opt
+    let lbl_a = (if env.increase_contrast { 1.00 } else { 0.92 }) * alpha_mul
 
-    vitro_spike.host.draw_text(sl.x, sl.y - 24.0 + lbl_opt, 1.28, disp_lbl, lr, lg, lb, 0.92 * alpha_mul)
-    let static_val_a = (0.86 * (1.0 - 0.72 * bub)) * alpha_mul
+    if need_clear_shadow {
+        vitro_spike.host.draw_text(sl.x, lbl_y + 1.0, 1.28, disp_lbl, 0.0, 0.0, 0.0, 0.36 * lbl_a)
+    }
+    vitro_spike.host.draw_text(sl.x, lbl_y, 1.28, disp_lbl, lr, lg, lb, lbl_a)
+
+    let static_val_a = ((if env.increase_contrast { 0.98 } else { 0.86 }) * (1.0 - 0.72 * bub)) * alpha_mul
     if static_val_a > 0.02 {
-        vitro_spike.host.draw_text(sl.x + sl.width - val_w, sl.y - 23.5 + val_opt, 1.22, val_str, vr, vg, vb, static_val_a)
+        if need_clear_shadow {
+            vitro_spike.host.draw_text(sl.x + sl.width - val_w, val_y + 1.0, 1.22, val_str, 0.0, 0.0, 0.0, 0.34 * static_val_a)
+        }
+        vitro_spike.host.draw_text(sl.x + sl.width - val_w, val_y, 1.22, val_str, vr, vg, vb, static_val_a)
     }
 
-    // 2. Tahoe translucent pill track
-    let tr_c: f32 = if sl.dark_ink { 0.10 } else { 1.0 }
-    let tg_c: f32 = if sl.dark_ink { 0.14 } else { 1.0 }
-    let tb_c: f32 = if sl.dark_ink { 0.22 } else { 1.0 }
-    let track_base_a: f32 = if sl.reduce_transparency || sl.increase_contrast {
-        if sl.dark_ink { 0.34 } else { 0.32 }
+    // 2. Real Refractive Liquid Glass Track Rail (or flat fallback when glass_enabled == false)
+    if sl.glass_enabled {
+        let track_mat = vitro_spike.material.resolve_glass_track_material(
+            sl.glass_variant,
+            0.0,
+            fr,
+            fg,
+            fb,
+            glass_cfg,
+            mcfg.lens_refraction_gain,
+            hov,
+            foc,
+            sl.cfg.disabled,
+            env,
+        )
+        track_mat.group_id = sl.group_id
+        let track_pill = vitro_spike.material.build_pill(
+            track_mat,
+            sl.x + sl.width * 0.5,
+            sl.y,
+            sl.width * 0.5,
+            track_h * 0.5,
+            track_rad,
+            0.0,
+            hov,
+            foc,
+            eff_smooth_k,
+            if reg.selected_id == sl.id { 1 } else { 0 },
+            if sl.cfg.disabled { 1 } else { 0 },
+        )
+        vitro_spike.host.VitroHost.push_pill(track_pill)
+
+        let track_border_px: f32 = if env.increase_contrast { 1.3 } else { 0.7 }
+        vitro_spike.material.push_material_veil(
+            track_mat,
+            sl.x,
+            ty,
+            sl.width,
+            track_h,
+            track_rad,
+            0.78,
+            track_border_px,
+        )
+        // Crisp overhead track catch-light along glass rail
+        vitro_spike.material.push_specular_rim(
+            sl.x,
+            ty,
+            sl.width,
+            track_h,
+            track_rad,
+            track_mat.rim_intensity * 0.55,
+            hov * 0.5,
+            0.0,
+            sl.cfg.disabled,
+            env,
+        )
     } else {
-        if sl.dark_ink { 0.22 } else { 0.20 }
+        let tr_c: f32 = if light_bg { 0.10 } else { 1.0 }
+        let tg_c: f32 = if light_bg { 0.14 } else { 1.0 }
+        let tb_c: f32 = if light_bg { 0.22 } else { 1.0 }
+        let track_base_a: f32 = if env.reduce_transparency || env.increase_contrast {
+            if light_bg { 0.34 } else { 0.32 }
+        } else {
+            if light_bg { 0.22 } else { 0.20 }
+        }
+        let track_border_px: f32 = if env.increase_contrast { 1.2 } else { 0.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: sl.x,
+            y: ty,
+            w: sl.width,
+            h: track_h,
+            radius: track_rad,
+            r: tr_c, g: tg_c, b: tb_c, a: (track_base_a + 0.04 * hov) * alpha_mul,
+            border_px: track_border_px,
+            br: tr_c, bg: tg_c, bb: tb_c, ba: if env.increase_contrast { 0.65 * alpha_mul } else { 0.0 },
+            _pad0: 0.0, _pad1: 0.0,
+        })
     }
-    let track_border_px: f32 = if sl.increase_contrast { 1.2 } else { 0.0 }
-    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: sl.x,
-        y: ty,
-        w: sl.width,
-        h: track_h,
-        radius: track_h * 0.5,
-        r: tr_c, g: tg_c, b: tb_c, a: (track_base_a + 0.04 * hov) * alpha_mul,
-        border_px: track_border_px,
-        br: tr_c, bg: tg_c, bb: tb_c, ba: if sl.increase_contrast { 0.65 * alpha_mul } else { 0.0 },
-        _pad0: 0.0, _pad1: 0.0,
-    })
 
     // Aligned thumb travel center (zero overflow at 0% and 100%)
     let (min_cx, max_cx) = slider_travel_bounds(sl)
@@ -535,16 +767,36 @@ pub fn draw_slider(
     // 3. Vibrant Apple fill bar (cleanly hidden at 0%, reaches exact thumb_cx otherwise)
     if t > 0.001 {
         let fill_w = clamp_f32(thumb_cx - sl.x, track_h, sl.width)
+        let fill_a: f32 = if env.increase_contrast {
+            0.98
+        } else if env.tinted_mode || env.reduce_transparency {
+            0.95
+        } else {
+            0.92
+        }
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: sl.x,
             y: ty,
             w: fill_w,
             h: track_h,
-            radius: track_h * 0.5,
-            r: fr, g: fg, b: fb, a: (if sl.increase_contrast { 0.98 } else { 0.92 }) * alpha_mul,
+            radius: track_rad,
+            r: fr, g: fg, b: fb, a: fill_a * alpha_mul,
             border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
             _pad0: 0.0, _pad1: 0.0,
         })
+        // Subtle specular sheen along top edge of active fill bar
+        if sl.glass_enabled && fill_w > 10.0 && !sl.cfg.disabled {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: sl.x + 2.0,
+                y: ty + 0.8,
+                w: fill_w - 4.0,
+                h: 1.2,
+                radius: 0.6,
+                r: 1.0, g: 1.0, b: 1.0, a: 0.24 * alpha_mul,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
     }
 
     // 4. Below-thumb tick pips aligned strictly to thumb travel centers (unoccluded by thumb)
@@ -555,13 +807,13 @@ pub fn draw_slider(
             let frac = k.to_f32() / (tc - 1).to_f32()
             let tk_x = min_cx + frac * travel - 0.85
             let passed = frac <= t + 0.005
-            let tk_r: f32 = if passed { fr } else if sl.dark_ink { 0.14 } else { 1.0 }
-            let tk_g: f32 = if passed { fg } else if sl.dark_ink { 0.18 } else { 1.0 }
-            let tk_b: f32 = if passed { fb } else if sl.dark_ink { 0.26 } else { 1.0 }
-            let tk_a: f32 = if sl.increase_contrast {
-                (if passed { 0.92 } else { 0.52 }) * alpha_mul
+            let tk_r: f32 = if passed { fr } else if light_bg { 0.14 } else { 1.0 }
+            let tk_g: f32 = if passed { fg } else if light_bg { 0.18 } else { 1.0 }
+            let tk_b: f32 = if passed { fb } else if light_bg { 0.26 } else { 1.0 }
+            let tk_a: f32 = if env.increase_contrast {
+                (if passed { 0.94 } else { 0.56 }) * alpha_mul
             } else {
-                (if passed { 0.72 } else { 0.30 }) * alpha_mul
+                (if passed { 0.74 } else { 0.30 }) * alpha_mul
             }
             vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
                 x: tk_x,
@@ -576,38 +828,69 @@ pub fn draw_slider(
         }
     }
 
-    // 5. Floating frosted Tahoe value bubble (positioned cleanly above header with zero overlap)
+    // 5. Floating Liquid Glass Tahoe value bubble (positioned cleanly above header with zero overlap)
     if sl.cfg.show_bubble && bub > 0.06 {
         let b_scale: f32 = 1.15
         let btxt_w = vitro_spike.font_metrics.measure_text_width_for(sl.font_family, b_scale, val_str)
         let bw: f32 = max_f32(btxt_w + 16.0, 44.0)
         let bh: f32 = 20.0
+        let b_rad = bh * 0.5
         let bx = clamp_f32(thumb_cx - bw * 0.5, sl.x, sl.x + max_f32(sl.width - bw, 0.0))
         let by = sl.y - 46.0 - bub * 4.0
 
-        let bg_r: f32 = if sl.dark_ink { 0.96 } else { 0.10 }
-        let bg_g: f32 = if sl.dark_ink { 0.97 } else { 0.13 }
-        let bg_b: f32 = if sl.dark_ink { 0.99 } else { 0.19 }
-        let bg_a: f32 = if sl.reduce_transparency || sl.increase_contrast { 0.94 * bub } else { 0.82 * bub }
-        let br_c: f32 = if sl.dark_ink { 0.10 } else { 1.0 }
-        let br_a: f32 = if sl.increase_contrast { 0.82 * bub } else { 0.30 * bub }
-        let tx_r: f32 = if sl.dark_ink { 0.08 } else { 0.98 }
-        let tx_g: f32 = if sl.dark_ink { 0.10 } else { 0.99 }
-        let tx_b: f32 = if sl.dark_ink { 0.14 } else { 1.00 }
-
-        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-            x: bx,
-            y: by,
-            w: bw,
-            h: bh,
-            radius: bh * 0.5,
-            r: bg_r, g: bg_g, b: bg_b, a: bg_a,
-            border_px: if sl.increase_contrast { 1.4 } else { 1.0 },
-            br: br_c, bg: br_c, bb: br_c, ba: br_a,
-            _pad0: 0.0, _pad1: 0.0,
-        })
+        if sl.glass_enabled {
+            let bub_preset = if sl.glass_variant == vitro_spike.material.MATERIAL_PROMINENT {
+                vitro_spike.material.MATERIAL_REGULAR
+            } else {
+                sl.glass_variant
+            }
+            vitro_spike.material.push_glass_shadow(
+                bx, by, bw, bh, b_rad, bub * 0.6, 0.0, sl.cfg.disabled,
+                bub_preset == vitro_spike.material.MATERIAL_CLEAR, env,
+            )
+            let bub_mat = vitro_spike.material.resolve_adaptive_material(
+                bub_preset, glass_cfg, mcfg.lens_refraction_gain, bub, 0.0, 0.0, env,
+            )
+            let bub_pill = vitro_spike.material.build_pill(
+                bub_mat,
+                bx + bw * 0.5,
+                by + bh * 0.5,
+                bw * 0.5,
+                bh * 0.5,
+                b_rad,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0,
+                if sl.cfg.disabled { 1 } else { 0 },
+            )
+            vitro_spike.host.VitroHost.push_pill(bub_pill)
+            vitro_spike.material.push_material_veil(
+                bub_mat, bx, by, bw, bh, b_rad, bub,
+                if env.increase_contrast { 1.4 } else { 1.0 },
+            )
+            vitro_spike.material.push_specular_rim(
+                bx, by, bw, bh, b_rad, bub_mat.rim_intensity * bub, 0.0, 0.0, sl.cfg.disabled, env,
+            )
+        } else {
+            let bg_r: f32 = if light_bg { 0.96 } else { 0.10 }
+            let bg_g: f32 = if light_bg { 0.97 } else { 0.13 }
+            let bg_b: f32 = if light_bg { 0.99 } else { 0.19 }
+            let bg_a: f32 = if env.reduce_transparency || env.increase_contrast { 0.94 * bub } else { 0.82 * bub }
+            let br_c: f32 = if light_bg { 0.10 } else { 1.0 }
+            let br_a: f32 = if env.increase_contrast { 0.82 * bub } else { 0.30 * bub }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: bx, y: by, w: bw, h: bh, radius: b_rad,
+                r: bg_r, g: bg_g, b: bg_b, a: bg_a,
+                border_px: if env.increase_contrast { 1.4 } else { 1.0 },
+                br: br_c, bg: br_c, bb: br_c, ba: br_a,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
         let bcap = vitro_spike.font_metrics.text_cap_height_for(sl.font_family, b_scale)
         let bopt = vitro_spike.font_metrics.text_optical_y_offset_for(sl.font_family, b_scale)
+        let (tx_r, tx_g, tx_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
         vitro_spike.host.draw_text(
             bx + (bw - btxt_w) * 0.5,
             by + (bh - bcap) * 0.5 + bopt,
@@ -635,13 +918,17 @@ pub fn draw_slider(
     let thumb_hw = SLIDER_THUMB_HALF_W * (1.0 + 0.20 * lens_eff + vel_stretch * 0.45) + over_stretch
     let thumb_hh = SLIDER_THUMB_HALF_H * (1.0 + 0.16 * lens_eff - vel_stretch * 0.14)
     let thumb_rad = thumb_hh
+    let thumb_x = thumb_cx - thumb_hw
+    let thumb_y = sl.y - thumb_hh
+    let thumb_w = thumb_hw * 2.0
+    let thumb_h = thumb_hh * 2.0
 
     // Grounded 2-layer thumb shadow
     vitro_spike.material.push_glass_shadow(
-        thumb_cx - thumb_hw,
-        sl.y - thumb_hh,
-        thumb_hw * 2.0,
-        thumb_hh * 2.0,
+        thumb_x,
+        thumb_y,
+        thumb_w,
+        thumb_h,
         thumb_rad,
         max_f32(hov * 0.5, lens_eff * 0.85),
         0.0,
@@ -650,28 +937,17 @@ pub fn draw_slider(
         env,
     )
 
-    let mat = vitro_spike.material.resolve_liquid_lens(
+    let lens_blend = clamp_f32(lens_amt, 0.0, 1.0)
+    let mat = vitro_spike.material.resolve_adaptive_liquid_lens(
         vitro_spike.material.LENS_ROLE_THUMB,
+        lens_blend,
         glass_cfg,
         mcfg.lens_refraction_gain,
         lens_amt,
         hov,
         foc,
+        env,
     )
-    let lens_blend = clamp_f32(lens_amt, 0.0, 1.0)
-    if sl.reduce_transparency {
-        mat.tint_alpha = 0.84 - 0.12 * lens_blend
-        mat.clarity = 0.16 + 0.14 * lens_blend
-        mat.refraction_strength = mat.refraction_strength * 0.25
-        mat.dispersion = mat.dispersion * 0.25
-    } else {
-        mat.tint_alpha = 0.80 - 0.65 * lens_blend
-        mat.clarity = 0.16 + 0.74 * lens_blend
-        mat.refraction_strength = mat.refraction_strength * (0.28 + 0.72 * lens_blend)
-    }
-    if sl.increase_contrast {
-        mat.border_a = 0.88
-    }
 
     let pill = vitro_spike.material.build_pill(
         mat,
@@ -689,12 +965,38 @@ pub fn draw_slider(
     )
     vitro_spike.host.VitroHost.push_pill(pill)
 
+    // Dual-lobe specular catch-light + Increase Contrast outline on LiquidLens thumb
+    vitro_spike.material.push_specular_rim(
+        thumb_x,
+        thumb_y,
+        thumb_w,
+        thumb_h,
+        thumb_rad,
+        mat.rim_intensity,
+        hov * 0.6,
+        lens_eff,
+        sl.cfg.disabled,
+        env,
+    )
+    // Interactive LiquidLens touch/pointer shimmer (0 rects at idle)
+    vitro_spike.material.push_pointer_shimmer(
+        thumb_x,
+        thumb_y,
+        thumb_w,
+        thumb_h,
+        0.5,
+        0.35,
+        0.0,
+        lens_eff * 0.75,
+        env,
+    )
+
     // 7. Contrast-safe concentric Apple HIG focus ring around thumb (0 rects at idle)
     vitro_spike.material.push_focus_ring(
-        thumb_cx - thumb_hw,
-        sl.y - thumb_hh,
-        thumb_hw * 2.0,
-        thumb_hh * 2.0,
+        thumb_x,
+        thumb_y,
+        thumb_w,
+        thumb_h,
         thumb_rad,
         foc,
         false,

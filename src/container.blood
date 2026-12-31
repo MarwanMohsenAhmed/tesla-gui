@@ -238,3 +238,126 @@ pub fn container_damage_rect(c: GlassEffectContainer) -> (f32, f32, f32, f32) {
     let h = (c.max_y - c.min_y) + bridge_pad * 2.0
     (x, y, w, h)
 }
+
+// Ship Round 2 Stage 2: Coordinate a pair of GlassToggles inside a GlassEffectContainer.
+// Assigns shared group_id/union_id, computes spacing-driven smooth_min_k, retunes merge_spring
+// via SwiftUI duration/bounce (respecting Reduce Motion), and accumulates tight damage bounds.
+pub fn container_sync_toggle_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.toggle.GlassToggleState,
+    mut b: vitro_spike.toggle.GlassToggleState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.toggle.toggle_edge_distance(a, b)
+    let target_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.toggle.toggle_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.toggle.toggle_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.toggle.is_toggle_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.toggle.is_toggle_animating(b))
+    target_k
+}
+
+// Ship Round 2 Stage 2: Coordinate a pair of GlassSliders inside a GlassEffectContainer.
+pub fn container_sync_slider_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.slider.GlassSliderState,
+    mut b: vitro_spike.slider.GlassSliderState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.slider.slider_edge_distance(a, b)
+    let target_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.slider.slider_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.slider.slider_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.slider.is_slider_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.slider.is_slider_animating(b))
+    target_k
+}
+
+// Ship Round 2 Stage 2: Coordinate a GlassToggle + GlassSlider pair inside a GlassEffectContainer.
+pub fn container_sync_toggle_and_slider(
+    mut c: GlassEffectContainer,
+    mut tg: vitro_spike.toggle.GlassToggleState,
+    mut sl: vitro_spike.slider.GlassSliderState,
+    union_id_tg: i32,
+    union_id_sl: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let tcx = tg.x + tg.track_w * 0.5
+    let tcy = tg.y + tg.track_h * 0.5
+    let scx = sl.x + sl.width * 0.5
+    let scy = sl.y
+    let dist = rect_edge_distance(
+        tcx, tcy, tg.track_w * 0.5, tg.track_h * 0.5,
+        scx, scy, sl.width * 0.5, vitro_spike.slider.SLIDER_TRACK_H * 0.5,
+    )
+    let target_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_tg,
+        union_id_sl,
+    )
+    tg.group_id = c.cfg.group_id
+    sl.group_id = c.cfg.group_id
+    tg.union_id = union_id_tg
+    sl.union_id = union_id_sl
+    tg.in_group = target_k > 0.5
+    sl.in_group = target_k > 0.5
+    tg.smooth_min_k = target_k
+    sl.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut tg.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sl.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut tg.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut sl.merge_spring, target_k)
+
+    let (tx, ty, tw, th) = vitro_spike.toggle.toggle_damage_rect(tg)
+    let (sx, sy, sw, sh) = vitro_spike.slider.slider_damage_rect(sl)
+    container_accumulate_bounds(mut c, tx, ty, tw, th, vitro_spike.toggle.is_toggle_animating(tg))
+    container_accumulate_bounds(mut c, sx, sy, sw, sh, vitro_spike.slider.is_slider_animating(sl))
+    target_k
+}

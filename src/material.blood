@@ -916,3 +916,177 @@ pub fn push_pointer_shimmer_tuned(
     })
     vitro_spike.host.VitroHost.clear_ui_clip()
 }
+
+// --- Ship Round 2 Stage 2: Adaptive Secondary Ink, Adaptive LiquidLens & Glass Track Material ---
+
+// Secondary adaptive foreground RGB (e.g., slider numeric value readout / captions):
+// softer than primary ink at rest, snapping to full contrast under Increase Contrast.
+pub fn adaptive_secondary_foreground_rgb(is_prominent_or_destructive: bool, env: GlassAppearanceEnv) -> (f32, f32, f32) {
+    if is_prominent_or_destructive {
+        return (0.94, 0.96, 1.00)
+    }
+    if is_light_backdrop(env) {
+        if env.increase_contrast {
+            (0.00, 0.00, 0.00)
+        } else {
+            (0.16, 0.20, 0.28)
+        }
+    } else {
+        if env.increase_contrast {
+            (1.00, 1.00, 1.00)
+        } else {
+            (0.88, 0.92, 0.98)
+        }
+    }
+}
+
+// Single source of truth for macOS 26 / iOS 26 LiquidLens thumb/capsule/droplet optics.
+// Smoothly transitions LENS_ROLE_THUMB from tactile frosted-white Tahoe rest (lens_blend=0)
+// to clear magnifying LiquidLens on press/drag (lens_blend=1), while adapting to
+// backdrop_luma, Tinted Mode, Reduce Transparency, and Increase Contrast.
+pub fn resolve_adaptive_liquid_lens(
+    lens_role: i32,
+    lens_blend: f32,
+    global_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    lens_gain: f32,
+    active: f32,
+    hover: f32,
+    focus: f32,
+    env: GlassAppearanceEnv,
+) -> GlassMaterialTokens {
+    let out = resolve_liquid_lens(lens_role, global_cfg, lens_gain, active, hover, focus)
+    let lb = clamp_f32(lens_blend, 0.0, 1.0)
+    let hov = clamp_f32(hover, 0.0, 1.0)
+    let light_bg = is_light_backdrop(env)
+
+    if lens_role == LENS_ROLE_THUMB {
+        if env.reduce_transparency {
+            out.tint_alpha = 0.88 - 0.10 * lb
+            out.clarity = 0.16 + 0.12 * lb
+            out.blur_mix = 0.85
+            out.refraction_strength = out.refraction_strength * 0.25
+            out.dispersion = out.dispersion * 0.25
+        } else if env.tinted_mode {
+            out.tint_alpha = 0.84 - 0.44 * lb
+            out.clarity = 0.14 + 0.46 * lb
+            out.blur_mix = 0.26 - 0.08 * lb
+            out.refraction_strength = out.refraction_strength * (0.28 + 0.52 * lb)
+        } else {
+            out.tint_alpha = 0.78 - 0.62 * lb
+            out.clarity = 0.18 + 0.72 * lb
+            out.blur_mix = 0.18 - 0.10 * lb
+            out.refraction_strength = out.refraction_strength * (0.28 + 0.72 * lb)
+        }
+
+        if light_bg {
+            out.border_r = 0.08
+            out.border_g = 0.10
+            out.border_b = 0.14
+            out.border_a = clamp_f32(0.24 + 0.10 * hov + 0.08 * lb, 0.18, 0.48)
+        } else {
+            out.border_r = 1.0
+            out.border_g = 1.0
+            out.border_b = 1.0
+            out.border_a = clamp_f32(0.36 + 0.12 * hov + 0.14 * lb, 0.28, 0.66)
+        }
+    } else {
+        if env.tinted_mode {
+            out.tint_alpha = clamp_f32(out.tint_alpha + 0.14, 0.24, 0.62)
+            out.blur_mix = max_m_f32(out.blur_mix, 0.24)
+        }
+        if env.reduce_transparency {
+            out.tint_alpha = max_m_f32(out.tint_alpha, 0.78)
+            out.refraction_strength = out.refraction_strength * 0.25
+            out.dispersion = out.dispersion * 0.25
+            out.blur_mix = max_m_f32(out.blur_mix, 0.84)
+        }
+        if light_bg {
+            out.border_r = 0.08
+            out.border_g = 0.10
+            out.border_b = 0.14
+            out.border_a = clamp_f32(out.border_a * 0.70, 0.18, 0.44)
+        }
+    }
+
+    if env.increase_contrast {
+        out.tint_alpha = max_m_f32(out.tint_alpha, 0.90)
+        out.refraction_strength = out.refraction_strength * 0.40
+        if light_bg {
+            out.border_r = 0.04
+            out.border_g = 0.05
+            out.border_b = 0.08
+            out.border_a = 0.90
+        } else {
+            out.border_r = 1.0
+            out.border_g = 1.0
+            out.border_b = 1.0
+            out.border_a = 0.92
+        }
+    }
+
+    out
+}
+
+// Shared Liquid Glass track material for GlassToggle and GlassSlider rails.
+// Blends smoothly from neutral adaptive glass (on_t=0) to semantic-tinted Liquid Glass (on_t=1)
+// while preserving edge refraction, bevel, backdrop-luma polarity, and accessibility modes.
+pub fn resolve_glass_track_material(
+    preset: i32,
+    on_t: f32,
+    tint_r: f32,
+    tint_g: f32,
+    tint_b: f32,
+    global_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    lens_gain: f32,
+    hover: f32,
+    focus: f32,
+    disabled: bool,
+    env: GlassAppearanceEnv,
+) -> GlassMaterialTokens {
+    let base_preset = if preset == MATERIAL_LIQUID_LENS { MATERIAL_REGULAR } else { preset }
+    let out = resolve_adaptive_material(base_preset, global_cfg, lens_gain, on_t, hover, focus, env)
+    let t = clamp_f32(on_t, 0.0, 1.0)
+    let light_bg = is_light_backdrop(env)
+
+    // Calibrate thin capsule track optics (gentler bevel & refraction than full panels)
+    out.refraction_strength = out.refraction_strength * 0.62
+    out.bevel_width_px = clamp_f32(out.bevel_width_px * 0.52, 4.0, 11.0)
+    out.dispersion = out.dispersion * 0.50
+
+    // Semantic tint blend when active (e.g. Toggle ON state)
+    if t > 0.001 {
+        out.tint_r = out.tint_r + (tint_r - out.tint_r) * t
+        out.tint_g = out.tint_g + (tint_g - out.tint_g) * t
+        out.tint_b = out.tint_b + (tint_b - out.tint_b) * t
+        let on_tint_a: f32 = if env.increase_contrast || env.reduce_transparency {
+            0.88
+        } else if env.tinted_mode {
+            0.74
+        } else {
+            0.62
+        }
+        out.tint_alpha = out.tint_alpha + (on_tint_a - out.tint_alpha) * t
+        // Attenuate neutral veil as semantic tint takes over so ON color stays luminous
+        out.veil_a = out.veil_a * (1.0 - 0.72 * t)
+        if !env.increase_contrast {
+            out.border_r = out.border_r + (1.0 - out.border_r) * t
+            out.border_g = out.border_g + (1.0 - out.border_g) * t
+            out.border_b = out.border_b + (1.0 - out.border_b) * t
+        }
+    } else if light_bg && !env.increase_contrast && !env.reduce_transparency {
+        // Subtle recessed track contrast on light wallpapers
+        out.veil_r = 0.24
+        out.veil_g = 0.26
+        out.veil_b = 0.32
+        out.veil_a = clamp_f32(out.veil_a * 0.62, 0.16, 0.36)
+    }
+
+    if disabled {
+        out.tint_alpha = out.tint_alpha * 0.45
+        out.veil_a = out.veil_a * 0.45
+        out.border_a = out.border_a * 0.45
+        out.rim_intensity = out.rim_intensity * 0.50
+    }
+
+    out
+}

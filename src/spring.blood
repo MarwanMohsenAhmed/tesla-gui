@@ -6,9 +6,11 @@ namespace vitro_spike.spring
 //   stiffness (k) = omega * omega
 //   damping   (c) = 2 * damping_ratio * omega
 //
-// Stage 2 Liquid Glass Twin Match:
-// - Added SwiftUI Spring(duration:bounce:) parameterization & .smooth / .snappy / .bouncy presets
-// - Added Liquid Glass morph & interactive press spring presets + Reduce Motion critical damping
+// Ship Round 1 Stage 2 + Ship Round 2 Stage 2 Liquid Glass Twin Match:
+// - SwiftUI Spring(duration:bounce:) parameterization & .smooth / .snappy / .bouncy presets
+// - Inverse damping_ratio_to_bounce() conversion for legacy MotionLensConfig compatibility
+// - Liquid Glass morph, interactive press, LiquidLens, Toggle, and Slider duration/bounce presets
+// - Reduce Motion critical damping (retune_accessible, retune_2d_accessible)
 // - Aligned is_moving() and step() settle thresholds (SPRING_EPS_POS / SPRING_EPS_VEL) so idle
 //   GPU sleep (<1% Vega 11) never freezes a spring off-target.
 
@@ -37,6 +39,18 @@ pub fn bounce_to_damping_ratio(bounce: f32) -> f32 {
         1.0 - b
     } else {
         1.0 / (1.0 + b)
+    }
+}
+
+// Inverse conversion from physical damping ratio to SwiftUI bounce (-0.95..0.95):
+//   damping_ratio <= 1.0: bounce = 1.0 - damping_ratio (underdamped / critically damped)
+//   damping_ratio >  1.0: bounce = (1.0 / damping_ratio) - 1.0 (overdamped)
+pub fn damping_ratio_to_bounce(damping_ratio: f32) -> f32 {
+    let dr = if damping_ratio < 0.05 { 0.05 } else { damping_ratio }
+    if dr <= 1.0 {
+        clamp_sp_f32(1.0 - dr, 0.0 - 0.95, 0.95)
+    } else {
+        clamp_sp_f32((1.0 / dr) - 1.0, 0.0 - 0.95, 0.0)
     }
 }
 
@@ -92,56 +106,71 @@ pub fn preset_glass_interactive_press(initial: f32) -> Spring1D {
 
 // Named Apple-tuned presets (preserved for all 12 components):
 pub fn preset_hover_lift(initial: f32) -> Spring1D {
-    from_response(initial, 0.24, 0.82)
+    from_duration_bounce(initial, 0.24, 0.18)
 }
 
 pub fn preset_press_squish(initial: f32) -> Spring1D {
-    from_response(initial, 0.19, 0.68)
+    from_duration_bounce(initial, 0.19, 0.32)
 }
 
 pub fn preset_drag_follow(initial: f32) -> Spring1D {
-    from_response(initial, 0.28, 0.78)
+    from_duration_bounce(initial, 0.28, 0.22)
 }
 
 pub fn preset_focus_ring(initial: f32) -> Spring1D {
-    from_response(initial, 0.26, 1.00)
+    from_duration_bounce(initial, 0.26, 0.0)
 }
 
-// LiquidLens & Toggle/Slider presets (Apple-calibrated, zero linear easing):
-// - lens_expand:   response=0.22s, damping=0.72 -> k=815.7, c=41.1 (crisp organic lens pop)
-// - toggle_slide:  response=0.26s, damping=0.76 -> k=584.0, c=36.7 (bouncy iOS switch snap)
-// - slider_thumb:  response=0.14s, damping=0.86 -> k=2014.1, c=77.2 (tight scrub tracking with slight cushion)
-// - stretch_decay: response=0.20s, damping=0.70 -> k=987.0, c=44.0 (rubbery velocity squash/stretch decay)
+// LiquidLens & Toggle/Slider SwiftUI duration/bounce presets (Apple-calibrated, zero linear easing):
+// - lens_expand:      duration=0.22s, bounce=0.28 (dr=0.72, crisp organic lens pop)
+// - toggle_slide:     duration=0.26s, bounce=0.24 (dr=0.76, bouncy Tahoe/iOS switch snap)
+// - toggle_press_hold: duration=0.16s, bounce=0.15 (dr=0.85, .snappy tactile hold elongation)
+// - slider_thumb:     duration=0.14s, bounce=0.14 (dr=0.86, tight scrub tracking with slight cushion)
+// - slider_bubble:    duration=0.20s, bounce=0.20 (dr=0.80, floating value capsule reveal)
+// - slider_overdrag:  duration=0.18s, bounce=0.22 (dr=0.78, rubber-band edge recoil)
+// - stretch_decay:    duration=0.20s, bounce=0.30 (dr=0.70, .bouncy velocity squash/stretch decay)
 pub fn preset_lens_expand(initial: f32) -> Spring1D {
-    from_response(initial, 0.22, 0.72)
+    from_duration_bounce(initial, 0.22, 0.28)
 }
 
 pub fn preset_toggle_slide(initial: f32) -> Spring1D {
-    from_response(initial, 0.26, 0.76)
+    from_duration_bounce(initial, 0.26, 0.24)
+}
+
+pub fn preset_toggle_press_hold(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.16, 0.15)
 }
 
 pub fn preset_slider_thumb(initial: f32) -> Spring1D {
-    from_response(initial, 0.14, 0.86)
+    from_duration_bounce(initial, 0.14, 0.14)
+}
+
+pub fn preset_slider_bubble(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.20, 0.20)
+}
+
+pub fn preset_slider_overdrag(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.18, 0.22)
 }
 
 pub fn preset_stretch_decay(initial: f32) -> Spring1D {
-    from_response(initial, 0.20, 0.70)
+    from_duration_bounce(initial, 0.20, 0.30)
 }
 
 // SegmentedControl & GlassTabBar presets (v0.5.0):
-// - segment_slide: response=0.24s, damping=0.72 -> k=685.4, c=37.70 (crisp iOS picker slide with subtle overshoot)
-// - tab_droplet:   response=0.28s, damping=0.74 -> k=503.6, c=33.21 (fluid bottom-bar droplet glide)
-// - tab_neck:      response=0.20s, damping=0.76 -> k=987.0, c=47.75 (smooth-min liquid neck snap)
+// - segment_slide: duration=0.24s, bounce=0.28 (dr=0.72, crisp iOS picker slide with subtle overshoot)
+// - tab_droplet:   duration=0.28s, bounce=0.26 (dr=0.74, fluid bottom-bar droplet glide)
+// - tab_neck:      duration=0.20s, bounce=0.24 (dr=0.76, smooth-min liquid neck snap)
 pub fn preset_segment_slide(initial: f32) -> Spring1D {
-    from_response(initial, 0.24, 0.72)
+    from_duration_bounce(initial, 0.24, 0.28)
 }
 
 pub fn preset_tab_droplet(initial: f32) -> Spring1D {
-    from_response(initial, 0.28, 0.74)
+    from_duration_bounce(initial, 0.28, 0.26)
 }
 
 pub fn preset_tab_neck(initial: f32) -> Spring1D {
-    from_response(initial, 0.20, 0.76)
+    from_duration_bounce(initial, 0.20, 0.24)
 }
 
 pub fn is_moving(s: Spring1D) -> bool {
@@ -192,6 +221,13 @@ pub fn spring2d_from_response(ix: f32, iy: f32, response_sec: f32, damping_ratio
     }
 }
 
+pub fn spring2d_from_duration_bounce(ix: f32, iy: f32, duration_sec: f32, bounce: f32) -> Spring2D {
+    Spring2D {
+        x: from_duration_bounce(ix, duration_sec, bounce),
+        y: from_duration_bounce(iy, duration_sec, bounce),
+    }
+}
+
 pub fn step2d(mut s: Spring2D, dt: f32) {
     step(mut s.x, dt)
     step(mut s.y, dt)
@@ -218,4 +254,9 @@ pub fn retune_accessible(mut s: Spring1D, duration_sec: f32, bounce: f32, reduce
     } else {
         retune_duration_bounce(mut s, duration_sec, bounce)
     }
+}
+
+pub fn retune_2d_accessible(mut s: Spring2D, duration_sec: f32, bounce: f32, reduce_motion: bool) {
+    retune_accessible(mut s.x, duration_sec, bounce, reduce_motion)
+    retune_accessible(mut s.y, duration_sec, bounce, reduce_motion)
 }
