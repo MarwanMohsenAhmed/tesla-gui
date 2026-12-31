@@ -631,3 +631,97 @@ pub fn draw_searchfield(
 ) needs { vitro_spike.host.VitroHost } {
     draw_searchfield_env(sf, glass_cfg, vitro_spike.material.default_glass_env(), mut reg)
 }
+
+// --- Ship Round 5 Stage 3: Full Unity-Style EditorProps Bridge ---
+
+pub fn apply_searchfield_editor_props(
+    mut sf: SearchFieldState,
+    p: vitro_spike.meta.SearchFieldEditorProps,
+) {
+    let (cw, ew) = effective_searchfield_widths(p.collapsed_width, p.expanded_width)
+    let eh = effective_searchfield_height(p.height)
+    sf.cfg.collapsed_width = cw
+    sf.cfg.expanded_width = ew
+    sf.cfg.max_length = if p.max_length < 1 { 1 } else if p.max_length > 256 { 256 } else { p.max_length }
+    sf.cfg.text_dir = if p.text_dir == 1 { 1 } else { 0 }
+    sf.cfg.disabled = p.disabled
+    sf.cfg.error = p.error
+    sf.cfg.placeholder = p.placeholder.clone()
+    sf.field.x = p.x
+    sf.field.y = p.y
+    sf.field.height = eh
+    sf.field.font_family = if p.font_family == 1 { 1 } else { 0 }
+    set_searchfield_material(mut sf, p.glass_variant)
+    set_searchfield_tint(mut sf, p.use_custom_tint, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+    if p.text != sf.field.cfg.text {
+        vitro_spike.textfield.set_text(mut sf.field, p.text.clone())
+    }
+    sf.cfg.text = sf.field.cfg.text.clone()
+    sf.field.focused = !p.disabled && p.focused
+    sf.field.hovered = !p.disabled && p.hovered
+    let target_w = if sf.field.focused { ew } else { cw }
+    sf.width_spring.target = target_w
+    sf.field.width = target_w
+    let pop_target: f32 = if !p.disabled && p.show_recent_popover && (p.popover_open || sf.field.focused) && sf.recent.len() > 0 { 1.0 } else { 0.0 }
+    sf.popover_spring.target = pop_target
+    let rec_max = sf.recent.len().to_i32() - 1
+    sf.hovered_recent = if p.hovered_recent >= 0 && p.hovered_recent <= rec_max { p.hovered_recent } else { -1 }
+    sf.keyboard_recent = if p.keyboard_recent >= 0 && p.keyboard_recent <= rec_max { p.keyboard_recent } else { -1 }
+    sf.group_id = if p.group_id < 0 { 0 } else if p.group_id > 64 { 64 } else { p.group_id }
+    sf.union_id = if p.union_id < 0 { 0 } else if p.union_id > 64 { 64 } else { p.union_id }
+    sf.in_group = p.in_group
+    sf.smooth_min_k = clamp_f32(p.smooth_min_k, 0.0, 48.0)
+    if p.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut sf.width_spring, p.width_expand_duration, p.width_expand_bounce, p.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut sf.popover_spring, p.popover_duration, p.popover_bounce, p.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut sf.merge_spring, p.merge_duration, 0.20, p.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut sf.field.focus_spring, p.focus_duration, p.focus_bounce, p.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut sf.field.hover_spring, p.hover_duration, p.hover_bounce, p.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut sf.field.clear_spring, p.clear_duration, p.clear_bounce, p.reduce_motion)
+    }
+}
+
+pub fn snapshot_searchfield_editor_props(sf: SearchFieldState) -> vitro_spike.meta.SearchFieldEditorProps {
+    let p = vitro_spike.meta.default_searchfield_editor_props()
+    let (cw, ew) = effective_searchfield_widths(sf.cfg.collapsed_width, sf.cfg.expanded_width)
+    let eh = effective_searchfield_height(sf.field.height)
+    p.size_preset = if eh <= 33.0 { SEARCHFIELD_SIZE_SMALL } else if eh >= 40.0 { SEARCHFIELD_SIZE_LARGE } else { SEARCHFIELD_SIZE_REGULAR }
+    p.collapsed_width = cw
+    p.expanded_width = ew
+    p.height = eh
+    p.max_length = sf.cfg.max_length
+    p.text_dir = sf.cfg.text_dir
+    let joined: str = ""
+    for i in 0..sf.recent.len() {
+        let item = sf.recent[i].clone()
+        if i == 0 {
+            joined = item
+        } else {
+            joined = "${joined}|${item}"
+        }
+    }
+    p.recent_items = joined
+    p.glass_variant = vitro_spike.textfield.sanitize_textfield_material(sf.material_preset)
+    p.use_custom_tint = sf.custom_tint_enabled
+    p.custom_tint_r = sf.tint_r
+    p.custom_tint_g = sf.tint_g
+    p.custom_tint_b = sf.tint_b
+    p.text = sf.cfg.text.clone()
+    p.placeholder = sf.cfg.placeholder.clone()
+    p.font_family = sf.field.font_family
+    p.text_scale = vitro_spike.textfield.textfield_text_scale(eh)
+    p.disabled = sf.cfg.disabled
+    p.error = sf.cfg.error
+    p.focused = sf.field.focused
+    p.hovered = sf.field.hovered
+    p.popover_open = sf.popover_spring.value > 0.25
+    p.hovered_recent = sf.hovered_recent
+    p.keyboard_recent = sf.keyboard_recent
+    p.x = sf.field.x
+    p.y = sf.field.y
+    p.group_id = sf.group_id
+    p.union_id = sf.union_id
+    p.in_group = sf.in_group
+    p.smooth_min_k = sf.smooth_min_k
+    p
+}
