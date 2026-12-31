@@ -1,9 +1,12 @@
 namespace vitro_spike.button
 
-// Component #2: GlassButton (v0.7.2 — macOS Tahoe Roast Round 2 + Shared GlassMaterial)
+// Component #2: GlassButton (Ship Round 1, Stage 1 — Apple HIG & SwiftUI Button Fixes)
 // 4 variants (Regular, Clear, Prominent, Destructive), 3 Tahoe HIG sizes (S=28px, M=36px, L=44px),
-// 3 layouts (IconAndLabel, LabelOnly, IconOnly), SF-style vector icons, adaptive Tahoe vibrancy,
-// and live draggable water-droplet smooth-min union/split with spring velocity continuity.
+// 3 layouts (IconAndLabel, LabelOnly, IconOnly), Apple HIG 44x44pt minimum hit targets,
+// proportional padding/typography/icon strokes, per-button material overrides, unified hover/press
+// geometry, outer focus ring across all variants, 8-dot loading indicator, and idle/damage helpers.
+
+pub const MIN_HIT_TARGET_PX: f32 = 44.0
 
 pub struct GlassButtonState {
     pub id: str,
@@ -44,6 +47,122 @@ pub fn size_height(size: i32) -> f32 {
     }
 }
 
+pub fn size_padding_x(size: i32) -> f32 {
+    match size {
+        0 => 12.0,
+        2 => 20.0,
+        _ => 16.0,
+    }
+}
+
+pub fn size_icon_gap(size: i32) -> f32 {
+    match size {
+        0 => 5.0,
+        2 => 8.0,
+        _ => 6.0,
+    }
+}
+
+pub fn size_text_scale(size: i32) -> f32 {
+    match size {
+        0 => 1.04,
+        2 => 1.48,
+        _ => 1.28,
+    }
+}
+
+pub fn size_icon_px(size: i32) -> f32 {
+    match size {
+        0 => 12.0,
+        2 => 16.0,
+        _ => 14.0,
+    }
+}
+
+fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn clamp_btn_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_btn_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_btn_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+pub fn effective_corner_radius(width: f32, height: f32, corner_radius: f32) -> f32 {
+    let max_r = min_btn_f32(width, height) * 0.5
+    clamp_btn_f32(corner_radius, 0.0, max_r)
+}
+
+pub fn button_preferred_width(
+    label: str,
+    size: i32,
+    content_mode: i32,
+    font_family: i32,
+) -> f32 {
+    let h = size_height(size)
+    if content_mode == 2 {
+        return h
+    }
+    let pad_x = size_padding_x(size)
+    let text_scale = size_text_scale(size)
+    let label_w = vitro_spike.font_metrics.measure_text_width_for(font_family, text_scale, label)
+    if content_mode == 1 {
+        return max_btn_f32(h * 1.6, pad_x * 2.0 + label_w)
+    }
+    let icon_sz = size_icon_px(size)
+    let gap = size_icon_gap(size)
+    max_btn_f32(h * 1.8, pad_x * 2.0 + icon_sz + gap + label_w)
+}
+
+pub fn button_min_width(size: i32, content_mode: i32) -> f32 {
+    let h = size_height(size)
+    if content_mode == 2 { h } else { h * 1.5 }
+}
+
+// Expanded Apple HIG 44x44pt minimum hit target centered on the button.
+pub fn button_hit_bounds(btn: GlassButtonState) -> (f32, f32, f32, f32) {
+    let h = size_height(btn.cfg.size)
+    let eff_w = max_btn_f32(btn.width, button_min_width(btn.cfg.size, btn.cfg.content_mode))
+    let hit_w = max_btn_f32(eff_w, MIN_HIT_TARGET_PX)
+    let hit_h = max_btn_f32(h, MIN_HIT_TARGET_PX)
+    (btn.cx - hit_w * 0.5, btn.cy - hit_h * 0.5, hit_w, hit_h)
+}
+
+pub fn button_hit_test(btn: GlassButtonState, px: f32, py: f32) -> bool {
+    let (hx, hy, hw, hh) = button_hit_bounds(btn)
+    px >= hx && px <= hx + hw && py >= hy && py <= hy + hh
+}
+
+pub fn button_is_animating(btn: GlassButtonState) -> bool {
+    if btn.cfg.loading {
+        return true
+    }
+    if vitro_spike.spring.is_moving(btn.hover_spring) { return true }
+    if vitro_spike.spring.is_moving(btn.press_spring) { return true }
+    if vitro_spike.spring.is_moving(btn.focus_spring) { return true }
+    if btn.draggable {
+        if vitro_spike.spring.is_moving(btn.pos_spring.x) { return true }
+        if vitro_spike.spring.is_moving(btn.pos_spring.y) { return true }
+        if vitro_spike.spring.is_moving(btn.merge_spring) { return true }
+    }
+    false
+}
+
+// Tight damage region for scissor-clipped partial redraws (10px pad for outer focus ring & rim).
+pub fn button_damage_rect(btn: GlassButtonState) -> (f32, f32, f32, f32) {
+    let h = size_height(btn.cfg.size)
+    let eff_w = max_btn_f32(btn.width, button_min_width(btn.cfg.size, btn.cfg.content_mode))
+    let pad: f32 = 10.0
+    (btn.cx - eff_w * 0.5 - pad, btn.cy - h * 0.5 - pad, eff_w + pad * 2.0, h + pad * 2.0)
+}
+
 pub fn button_new(
     id: str,
     label: str,
@@ -60,11 +179,18 @@ pub fn button_new(
     smooth_min_k: f32,
 ) -> GlassButtonState {
     let h = size_height(size)
+    let min_w = button_min_width(size, content_mode)
+    let resolved_w = if content_mode == 2 {
+        // Icon-only buttons default to circular proportions unless explicitly wider than h
+        if width <= 0.0 { h } else { max_btn_f32(width, h) }
+    } else {
+        max_btn_f32(width, min_w)
+    }
     let cfg = vitro_spike.meta.default_button_config()
     cfg.variant = variant
     cfg.size = size
     cfg.content_mode = content_mode
-    cfg.corner_radius = h * 0.5
+    cfg.corner_radius = effective_corner_radius(resolved_w, h, h * 0.5)
     cfg.disabled = disabled
     cfg.loading = loading
     let is_joinable = group_id == 1
@@ -75,7 +201,7 @@ pub fn button_new(
         icon_kind: icon_kind,
         cx: cx,
         cy: cy,
-        width: width,
+        width: resolved_w,
         cfg: cfg,
         group_id: group_id,
         smooth_min_k: init_k,
@@ -101,10 +227,6 @@ pub fn button_new(
     }
 }
 
-fn abs_f32(v: f32) -> f32 {
-    if v < 0.0 { 0.0 - v } else { v }
-}
-
 pub fn edge_distance(a: GlassButtonState, b: GlassButtonState) -> f32 {
     let ah = size_height(a.cfg.size) * 0.5
     let bh = size_height(b.cfg.size) * 0.5
@@ -122,10 +244,6 @@ pub fn edge_distance(a: GlassButtonState, b: GlassButtonState) -> f32 {
     0.5 * (r2 + sq / r2)
 }
 
-fn clamp_btn_f32(v: f32, lo: f32, hi: f32) -> f32 {
-    if v < lo { lo } else if v > hi { hi } else { v }
-}
-
 pub fn update_button(
     mut btn: GlassButtonState,
     inp: vitro_spike.host.VitroInput,
@@ -140,16 +258,18 @@ pub fn update_button(
     let press_damp = clamp_btn_f32(mcfg.lens_expand_damping * 0.94, 0.48, 0.92)
     vitro_spike.spring.retune_response(mut btn.hover_spring, hover_resp, 0.82)
     vitro_spike.spring.retune_response(mut btn.press_spring, press_resp, press_damp)
+
     let h = size_height(btn.cfg.size)
-    let hw = btn.width * 0.5
+    let eff_w = max_btn_f32(btn.width, button_min_width(btn.cfg.size, btn.cfg.content_mode))
+    let hw = eff_w * 0.5
     let hh = h * 0.5
 
-    let inside = !ui_consumed &&
-        inp.mouse_x >= btn.cx - hw && inp.mouse_x <= btn.cx + hw &&
-        inp.mouse_y >= btn.cy - hh && inp.mouse_y <= btn.cy + hh
+    // Stable un-lifted 44x44pt-minimum hit test prevents edge hover jitter.
+    let inside = !ui_consumed && button_hit_test(btn, inp.mouse_x, inp.mouse_y)
 
     let activated = false
     let released_drag = false
+    let interactive_ready = !btn.cfg.disabled && !btn.cfg.loading
 
     if btn.cfg.disabled {
         btn.hovered = false
@@ -157,68 +277,85 @@ pub fn update_button(
         btn.focused = false
         btn.pointer_down = false
         btn.dragging = false
+    } else if btn.cfg.loading {
+        // Loading buttons keep focusability for screen readers / tab order, but do not press or activate.
+        btn.hovered = false
+        btn.pressed = false
+        btn.pointer_down = false
+        btn.dragging = false
     } else {
         btn.hovered = inside || btn.dragging
 
-        if inside && inp.mouse_just_pressed != 0 {
-            btn.pointer_down = true
-            btn.pressed = true
-            btn.press_start_x = inp.mouse_x
-            btn.press_start_y = inp.mouse_y
-            btn.drag_off_x = inp.mouse_x - btn.cx
-            btn.drag_off_y = inp.mouse_y - btn.cy
-        }
-        if btn.pointer_down && inp.mouse_down != 0 {
-            btn.pressed = inside || btn.dragging
-        }
-
-        if btn.draggable && btn.pointer_down && inp.mouse_down != 0 && !btn.dragging {
-            let mdx = abs_f32(inp.mouse_x - btn.press_start_x)
-            let mdy = abs_f32(inp.mouse_y - btn.press_start_y)
-            if mdx + mdy > 6.0 {
-                btn.dragging = true
-            }
-        }
-
-        if btn.dragging && inp.mouse_down != 0 {
-            let tx = inp.mouse_x - btn.drag_off_x
-            let ty = inp.mouse_y - btn.drag_off_y
-            let max_x = inp.window_width.to_f32() - 310.0 - hw - 14.0
-            let safe_mx = if max_x < hw + 14.0 { hw + 14.0 } else { max_x }
-            let clamped_x = if tx < hw + 14.0 { hw + 14.0 } else if tx > safe_mx { safe_mx } else { tx }
-            let clamped_y = if ty < hh + 14.0 { hh + 14.0 } else if ty > inp.window_height.to_f32() - hh - 14.0 { inp.window_height.to_f32() - hh - 14.0 } else { ty }
-            vitro_spike.spring.retarget(mut btn.pos_spring.x, clamped_x)
-            vitro_spike.spring.retarget(mut btn.pos_spring.y, clamped_y)
-        }
-
-        if btn.pointer_down && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
-            let was_dragging = btn.dragging
+        if inp.key_escape != 0 && btn.pointer_down {
             btn.pointer_down = false
             btn.dragging = false
             btn.pressed = false
-            if was_dragging {
-                released_drag = true
-                let tx = btn.cx + vel_x * 0.06
-                let ty = btn.cy + vel_y * 0.06
-                let max_x = inp.window_width.to_f32() - 310.0 - hw - 14.0
+        } else {
+            if inside && inp.mouse_just_pressed != 0 {
+                btn.pointer_down = true
+                btn.pressed = true
+                btn.press_start_x = inp.mouse_x
+                btn.press_start_y = inp.mouse_y
+                btn.drag_off_x = inp.mouse_x - btn.cx
+                btn.drag_off_y = inp.mouse_y - btn.cy
+            }
+            if btn.pointer_down && inp.mouse_down != 0 {
+                btn.pressed = inside || btn.dragging
+            }
+
+            if btn.draggable && btn.pointer_down && inp.mouse_down != 0 && !btn.dragging {
+                let mdx = abs_f32(inp.mouse_x - btn.press_start_x)
+                let mdy = abs_f32(inp.mouse_y - btn.press_start_y)
+                if mdx + mdy > 6.0 {
+                    btn.dragging = true
+                }
+            }
+
+            if btn.dragging && inp.mouse_down != 0 {
+                let tx = inp.mouse_x - btn.drag_off_x
+                let ty = inp.mouse_y - btn.drag_off_y
+                let max_x = inp.window_width.to_f32() - hw - 14.0
                 let safe_mx = if max_x < hw + 14.0 { hw + 14.0 } else { max_x }
-                let clamped_x = if tx < hw + 14.0 { hw + 14.0 } else if tx > safe_mx { safe_mx } else { tx }
-                let clamped_y = if ty < hh + 14.0 { hh + 14.0 } else if ty > inp.window_height.to_f32() - hh - 14.0 { inp.window_height.to_f32() - hh - 14.0 } else { ty }
-                vitro_spike.spring.retarget_with_velocity(mut btn.pos_spring.x, clamped_x, vel_x * 0.38)
-                vitro_spike.spring.retarget_with_velocity(mut btn.pos_spring.y, clamped_y, vel_y * 0.38)
-            } else if inside && (!btn.cfg.loading || btn.id == "btn_loading") {
-                let travel = abs_f32(inp.mouse_x - btn.press_start_x) + abs_f32(inp.mouse_y - btn.press_start_y)
-                if !btn.draggable || travel <= 6.0 {
-                    btn.click_count += 1
-                    activated = true
+                let clamped_x = clamp_btn_f32(tx, hw + 14.0, safe_mx)
+                let max_y = inp.window_height.to_f32() - hh - 14.0
+                let safe_my = if max_y < hh + 14.0 { hh + 14.0 } else { max_y }
+                let clamped_y = clamp_btn_f32(ty, hh + 14.0, safe_my)
+                vitro_spike.spring.retarget(mut btn.pos_spring.x, clamped_x)
+                vitro_spike.spring.retarget(mut btn.pos_spring.y, clamped_y)
+            }
+
+            if btn.pointer_down && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+                let was_dragging = btn.dragging
+                btn.pointer_down = false
+                btn.dragging = false
+                btn.pressed = false
+                if was_dragging {
+                    released_drag = true
+                    let tx = btn.cx + vel_x * 0.06
+                    let ty = btn.cy + vel_y * 0.06
+                    let max_x = inp.window_width.to_f32() - hw - 14.0
+                    let safe_mx = if max_x < hw + 14.0 { hw + 14.0 } else { max_x }
+                    let clamped_x = clamp_btn_f32(tx, hw + 14.0, safe_mx)
+                    let max_y = inp.window_height.to_f32() - hh - 14.0
+                    let safe_my = if max_y < hh + 14.0 { hh + 14.0 } else { max_y }
+                    let clamped_y = clamp_btn_f32(ty, hh + 14.0, safe_my)
+                    vitro_spike.spring.retarget_with_velocity(mut btn.pos_spring.x, clamped_x, vel_x * 0.38)
+                    vitro_spike.spring.retarget_with_velocity(mut btn.pos_spring.y, clamped_y, vel_y * 0.38)
+                } else if inside {
+                    let travel = abs_f32(inp.mouse_x - btn.press_start_x) + abs_f32(inp.mouse_y - btn.press_start_y)
+                    if !btn.draggable || travel <= 6.0 {
+                        btn.click_count += 1
+                        activated = true
+                    }
                 }
             }
         }
 
-        if btn.focused && inp.key_activate != 0 && !btn.cfg.loading {
+        // Apple HIG keyboard activation: Space (key_activate) OR Return (key_enter) when focused.
+        if btn.focused && (inp.key_activate != 0 || inp.key_enter != 0) {
             btn.click_count += 1
             activated = true
-            vitro_spike.spring.retarget_with_velocity(mut btn.press_spring, 0.0, 9.5)
+            vitro_spike.spring.retarget_with_velocity(mut btn.press_spring, 0.0, 18.0)
         }
     }
 
@@ -230,9 +367,9 @@ pub fn update_button(
         btn.smooth_min_k = if btn.merge_spring.value < 0.0 { 0.0 } else { btn.merge_spring.value }
     }
 
-    let kb_held = btn.focused && inp.key_activate_held != 0 && !btn.cfg.disabled
-    let target_hover: f32 = if btn.hovered && !btn.cfg.disabled { 1.0 } else { 0.0 }
-    let target_press: f32 = if (btn.pressed || kb_held) && !btn.cfg.disabled { 1.0 } else { 0.0 }
+    let kb_held = btn.focused && inp.key_activate_held != 0 && interactive_ready
+    let target_hover: f32 = if btn.hovered && interactive_ready { 1.0 } else { 0.0 }
+    let target_press: f32 = if (btn.pressed || kb_held) && interactive_ready { 1.0 } else { 0.0 }
     let target_focus: f32 = if btn.focused && !btn.cfg.disabled { 1.0 } else { 0.0 }
 
     vitro_spike.spring.retarget(mut btn.hover_spring, target_hover)
@@ -244,7 +381,7 @@ pub fn update_button(
     vitro_spike.spring.step(mut btn.focus_spring, inp.dt_sec)
 
     if btn.cfg.loading {
-        btn.loading_phase = btn.loading_phase + inp.dt_sec * 4.8
+        btn.loading_phase = btn.loading_phase + inp.dt_sec * 5.2
         if btn.loading_phase > 62.83185 {
             btn.loading_phase = btn.loading_phase - 62.83185
         }
@@ -273,55 +410,116 @@ fn push_icon_ring(x: f32, y: f32, w: f32, h: f32, rad: f32, stroke: f32, r: f32,
     })
 }
 
+fn spinner_cos_8(idx: i32) -> f32 {
+    match idx % 8 {
+        0 => 1.000,
+        1 => 0.707,
+        2 => 0.000,
+        3 => 0.0 - 0.707,
+        4 => 0.0 - 1.000,
+        5 => 0.0 - 0.707,
+        6 => 0.000,
+        _ => 0.707,
+    }
+}
+
+fn spinner_sin_8(idx: i32) -> f32 {
+    match idx % 8 {
+        0 => 0.000,
+        1 => 0.707,
+        2 => 1.000,
+        3 => 0.707,
+        4 => 0.000,
+        5 => 0.0 - 0.707,
+        6 => 0.0 - 1.000,
+        _ => 0.0 - 0.707,
+    }
+}
+
+fn draw_loading_spinner(cx: f32, cy: f32, icon_sz: f32, phase: f32, r: f32, g: f32, b: f32, base_a: f32) needs { vitro_spike.host.VitroHost } {
+    let head = ((phase * 1.6).to_i64().to_i32()) % 8
+    let orbit = icon_sz * 0.42
+    let dot_sz = clamp_btn_f32(icon_sz * 0.19, 2.0, 3.2)
+    for i in 0..8 {
+        let dist = (head - i.to_i32() + 8) % 8
+        let fade: f32 = 1.0 - (dist.to_f32() / 8.0) * 0.78
+        let dx = spinner_cos_8(i.to_i32()) * orbit
+        let dy = spinner_sin_8(i.to_i32()) * orbit
+        push_icon_rect(cx + dx - dot_sz * 0.5, cy + dy - dot_sz * 0.5, dot_sz, dot_sz, dot_sz * 0.5, r, g, b, base_a * fade)
+    }
+}
+
 fn draw_icon(kind: i32, cx: f32, cy: f32, sz: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
     let half = sz * 0.5
+    let stroke = clamp_btn_f32(sz * 0.115, 1.25, 1.85)
     if kind == 1 {
-        // SF-style Play triangle (smooth 4-slice right-pointing silhouette)
-        let bw = sz * 0.19
-        push_icon_rect(cx - half * 0.52, cy - half * 0.68, bw, sz * 0.68, 0.9, r, g, b, a)
-        push_icon_rect(cx - half * 0.24, cy - half * 0.50, bw, sz * 0.50, 0.9, r, g, b, a)
-        push_icon_rect(cx + half * 0.04, cy - half * 0.31, bw, sz * 0.31, 0.9, r, g, b, a)
-        push_icon_rect(cx + half * 0.30, cy - half * 0.14, bw, sz * 0.14, 0.8, r, g, b, a)
+        // SF-style Play triangle (smooth 6-slice tapered silhouette, optically shifted right)
+        let ox = cx + sz * 0.05
+        let bw = sz * 0.145
+        push_icon_rect(ox - half * 0.56, cy - half * 0.68, bw, sz * 0.68, bw * 0.45, r, g, b, a)
+        push_icon_rect(ox - half * 0.36, cy - half * 0.57, bw, sz * 0.57, bw * 0.45, r, g, b, a)
+        push_icon_rect(ox - half * 0.16, cy - half * 0.45, bw, sz * 0.45, bw * 0.45, r, g, b, a)
+        push_icon_rect(ox + half * 0.04, cy - half * 0.33, bw, sz * 0.33, bw * 0.45, r, g, b, a)
+        push_icon_rect(ox + half * 0.24, cy - half * 0.21, bw, sz * 0.21, bw * 0.45, r, g, b, a)
+        push_icon_rect(ox + half * 0.42, cy - half * 0.10, bw * 0.9, sz * 0.10, bw * 0.45, r, g, b, a)
     } else if kind == 2 {
-        // SF-style crisp Plus
-        let thick: f32 = 1.65
+        // SF-style crisp Plus (proportional stroke weight)
         let span = sz * 0.72
-        push_icon_rect(cx - span * 0.5, cy - thick * 0.5, span, thick, thick * 0.5, r, g, b, a)
-        push_icon_rect(cx - thick * 0.5, cy - span * 0.5, thick, span, thick * 0.5, r, g, b, a)
+        push_icon_rect(cx - span * 0.5, cy - stroke * 0.5, span, stroke, stroke * 0.5, r, g, b, a)
+        push_icon_rect(cx - stroke * 0.5, cy - span * 0.5, stroke, span, stroke * 0.5, r, g, b, a)
     } else if kind == 3 {
-        // SF-style Trash / Delete (handle + lid + outlined bin + subtle ribs)
-        push_icon_rect(cx - half * 0.28, cy - half * 0.82, sz * 0.28, 1.4, 0.7, r, g, b, a)
-        push_icon_rect(cx - half * 0.72, cy - half * 0.58, sz * 0.72, 1.5, 0.75, r, g, b, a)
-        push_icon_ring(cx - half * 0.54, cy - half * 0.42, sz * 0.54, sz * 0.62, 1.8, 1.35, r, g, b, a)
-        push_icon_rect(cx - half * 0.18, cy - half * 0.18, 1.2, sz * 0.34, 0.6, r, g, b, a * 0.75)
-        push_icon_rect(cx + half * 0.06, cy - half * 0.18, 1.2, sz * 0.34, 0.6, r, g, b, a * 0.75)
+        // SF-style Trash / Delete (handle + lid + outlined bin + symmetric interior ribs)
+        let rib_w = clamp_btn_f32(stroke * 0.80, 1.0, 1.45)
+        let rib_off = half * 0.18
+        push_icon_rect(cx - half * 0.28, cy - half * 0.80, sz * 0.28, stroke * 0.92, stroke * 0.45, r, g, b, a)
+        push_icon_rect(cx - half * 0.70, cy - half * 0.56, sz * 0.70, stroke, stroke * 0.5, r, g, b, a)
+        push_icon_ring(cx - half * 0.54, cy - half * 0.40, sz * 0.54, sz * 0.62, sz * 0.14, stroke * 0.92, r, g, b, a)
+        push_icon_rect(cx - rib_off - rib_w * 0.5, cy - half * 0.16, rib_w, sz * 0.34, rib_w * 0.5, r, g, b, a * 0.75)
+        push_icon_rect(cx + rib_off - rib_w * 0.5, cy - half * 0.16, rib_w, sz * 0.34, rib_w * 0.5, r, g, b, a * 0.75)
     } else if kind == 4 {
-        // SF-style Sparkles / Export Star (crisp 4-point star + accent pip)
-        let t: f32 = 1.6
-        push_icon_rect(cx - t * 0.5, cy - half * 0.78, t, sz * 0.78, t * 0.5, r, g, b, a)
-        push_icon_rect(cx - half * 0.78, cy - t * 0.5, sz * 0.78, t, t * 0.5, r, g, b, a)
-        push_icon_rect(cx - half * 0.24, cy - half * 0.24, sz * 0.24, sz * 0.24, sz * 0.12, r, g, b, a)
-        push_icon_rect(cx + half * 0.38, cy - half * 0.66, 2.2, 2.2, 1.1, r, g, b, a * 0.80)
+        // SF-style Sparkles (tapered 4-point star + secondary accent sparkles, distinct from Plus)
+        let tip = clamp_btn_f32(sz * 0.085, 1.0, 1.35)
+        let mid = sz * 0.24
+        let core = sz * 0.36
+        let sx = cx - half * 0.12
+        let sy = cy + half * 0.06
+        push_icon_rect(sx - tip * 0.5, sy - half * 0.76, tip, sz * 0.76, tip * 0.5, r, g, b, a)
+        push_icon_rect(sx - half * 0.76, sy - tip * 0.5, sz * 0.76, tip, tip * 0.5, r, g, b, a)
+        push_icon_rect(sx - mid * 0.5, sy - half * 0.44, mid, sz * 0.44, mid * 0.5, r, g, b, a)
+        push_icon_rect(sx - half * 0.44, sy - mid * 0.5, sz * 0.44, mid, mid * 0.5, r, g, b, a)
+        push_icon_rect(sx - core * 0.5, sy - core * 0.5, core, core, core * 0.45, r, g, b, a)
+        // Upper-right secondary sparkle star
+        let ax = cx + half * 0.46
+        let ay = cy - half * 0.48
+        let aspan = sz * 0.30
+        push_icon_rect(ax - tip * 0.5, ay - aspan * 0.5, tip, aspan, tip * 0.5, r, g, b, a * 0.88)
+        push_icon_rect(ax - aspan * 0.5, ay - tip * 0.5, aspan, tip, tip * 0.5, r, g, b, a * 0.88)
     } else if kind == 5 {
-        // SF-style Camera (outlined body + viewfinder hump + circular lens ring)
-        push_icon_rect(cx - half * 0.26, cy - half * 0.68, sz * 0.26, 2.2, 1.0, r, g, b, a)
-        push_icon_ring(cx - half * 0.76, cy - half * 0.44, sz * 0.76, sz * 0.56, 2.4, 1.4, r, g, b, a)
-        push_icon_ring(cx - half * 0.26, cy - half * 0.16, sz * 0.26, sz * 0.26, sz * 0.13, 1.3, r, g, b, a)
+        // SF-style Camera (outlined body + viewfinder hump + centered circular lens ring)
+        let body_y = cy - half * 0.42
+        let body_h = sz * 0.56
+        let lens_d = sz * 0.28
+        let body_cy = body_y + body_h * 0.5
+        push_icon_rect(cx - half * 0.26, cy - half * 0.66, sz * 0.26, stroke * 1.35, stroke * 0.6, r, g, b, a)
+        push_icon_ring(cx - half * 0.76, body_y, sz * 0.76, body_h, sz * 0.18, stroke * 0.95, r, g, b, a)
+        push_icon_ring(cx - lens_d * 0.5, body_cy - lens_d * 0.5, lens_d, lens_d, lens_d * 0.5, stroke * 0.88, r, g, b, a)
     } else if kind == 6 {
-        // SF-style Tune / Sliders (3 thin tracks with staggered circular knobs)
+        // SF-style Tune / Sliders (3 proportional tracks with staggered circular knobs)
         let y0 = cy - half * 0.50
         let y1 = cy
         let y2 = cy + half * 0.50
-        push_icon_rect(cx - half * 0.72, y0 - 0.65, sz * 0.72, 1.3, 0.65, r, g, b, a * 0.78)
-        push_icon_rect(cx - half * 0.72, y1 - 0.65, sz * 0.72, 1.3, 0.65, r, g, b, a * 0.78)
-        push_icon_rect(cx - half * 0.72, y2 - 0.65, sz * 0.72, 1.3, 0.65, r, g, b, a * 0.78)
-        push_icon_rect(cx - half * 0.36, y0 - 1.7, 3.4, 3.4, 1.7, r, g, b, a)
-        push_icon_rect(cx + half * 0.18, y1 - 1.7, 3.4, 3.4, 1.7, r, g, b, a)
-        push_icon_rect(cx - half * 0.14, y2 - 1.7, 3.4, 3.4, 1.7, r, g, b, a)
+        let track_h = clamp_btn_f32(stroke * 0.85, 1.1, 1.5)
+        let knob_d = clamp_btn_f32(sz * 0.24, 3.0, 4.0)
+        push_icon_rect(cx - half * 0.72, y0 - track_h * 0.5, sz * 0.72, track_h, track_h * 0.5, r, g, b, a * 0.78)
+        push_icon_rect(cx - half * 0.72, y1 - track_h * 0.5, sz * 0.72, track_h, track_h * 0.5, r, g, b, a * 0.78)
+        push_icon_rect(cx - half * 0.72, y2 - track_h * 0.5, sz * 0.72, track_h, track_h * 0.5, r, g, b, a * 0.78)
+        push_icon_rect(cx - half * 0.36, y0 - knob_d * 0.5, knob_d, knob_d, knob_d * 0.5, r, g, b, a)
+        push_icon_rect(cx + half * 0.16, y1 - knob_d * 0.5, knob_d, knob_d, knob_d * 0.5, r, g, b, a)
+        push_icon_rect(cx - half * 0.14, y2 - knob_d * 0.5, knob_d, knob_d, knob_d * 0.5, r, g, b, a)
     } else if kind == 7 {
-        // SF-style Lock (outlined shackle + solid rounded body)
-        push_icon_ring(cx - half * 0.32, cy - half * 0.74, sz * 0.32, sz * 0.36, sz * 0.16, 1.4, r, g, b, a)
-        push_icon_rect(cx - half * 0.54, cy - half * 0.22, sz * 0.54, sz * 0.48, 2.0, r, g, b, a)
+        // SF-style Lock (outlined shackle + solid rounded body, proportional stroke)
+        push_icon_ring(cx - half * 0.32, cy - half * 0.74, sz * 0.32, sz * 0.38, sz * 0.16, stroke * 0.95, r, g, b, a)
+        push_icon_rect(cx - half * 0.54, cy - half * 0.22, sz * 0.54, sz * 0.48, sz * 0.15, r, g, b, a)
     }
 }
 
@@ -334,10 +532,12 @@ pub fn draw_button(
 ) needs { vitro_spike.host.VitroHost } {
     let _ = win_w
     let h = size_height(btn.cfg.size)
-    let hw = btn.width * 0.5
+    let eff_w = max_btn_f32(btn.width, button_min_width(btn.cfg.size, btn.cfg.content_mode))
+    let hw = eff_w * 0.5
     let hh = h * 0.5
+    let eff_r = effective_corner_radius(eff_w, h, btn.cfg.corner_radius)
 
-    vitro_spike.meta.register_node(mut reg, btn.id, "GlassButton", btn.cx - hw, btn.cy - hh, btn.width, h)
+    vitro_spike.meta.register_node(mut reg, btn.id, "GlassButton", btn.cx - hw, btn.cy - hh, eff_w, h)
 
     let is_sel: i32 = if reg.selected_id == btn.id { 1 } else { 0 }
     let dis_i: i32 = if btn.cfg.disabled { 1 } else { 0 }
@@ -346,7 +546,8 @@ pub fn draw_button(
     let hover_v = btn.hover_spring.value * (mcfg.hover_lift_px / 2.5)
     let press_v = btn.press_spring.value * (mcfg.press_squish_amount / 0.05)
     let focus_v = btn.focus_spring.value
-    let draw_cy = btn.cy - hover_v * 1.8
+    // Unified vertical offset for pill, veil, focus ring, icon, and label (zero drift).
+    let draw_cy = btn.cy - hover_v * 1.4 + press_v * 0.9
 
     // Select shared GlassMaterial preset by semantic button variant
     let preset = if btn.cfg.variant == 1 {
@@ -357,19 +558,35 @@ pub fn draw_button(
         vitro_spike.material.MATERIAL_REGULAR
     }
     let mat = vitro_spike.material.resolve_material(preset, global_cfg, mcfg.lens_refraction_gain, press_v, hover_v, focus_v)
+
+    // Wire per-button refraction_strength & rim_intensity config overrides (relative to default_button_config).
+    let ref_ratio = clamp_btn_f32(btn.cfg.refraction_strength / 24.0, 0.0, 2.5)
+    let rim_ratio = clamp_btn_f32(btn.cfg.rim_intensity / 1.20, 0.0, 2.0)
+    mat.refraction_strength = mat.refraction_strength * ref_ratio
+    mat.rim_intensity = mat.rim_intensity * rim_ratio
+    // Prevent bevel collision on compact 28px Small buttons.
+    mat.bevel_width_px = min_btn_f32(mat.bevel_width_px, h * 0.36)
+
     if btn.cfg.variant == 3 {
         mat.shader_variant = 3
         mat = vitro_spike.material.with_tint(mat, 0.96, 0.24, 0.28)
+    }
+
+    // Desaturate and calm disabled buttons across all variants (including Prominent & Destructive).
+    if btn.cfg.disabled {
+        mat.tint_alpha = mat.tint_alpha * 0.42
+        mat.rim_intensity = mat.rim_intensity * 0.55
+        mat.refraction_strength = mat.refraction_strength * 0.65
     }
 
     let eff_group: i32 = if btn.group_id == 1 && btn.smooth_min_k > 0.5 { 1 } else { 0 }
     let pill = vitro_spike.material.build_pill(
         mat,
         btn.cx,
-        btn.cy,
+        draw_cy,
         hw,
         hh,
-        btn.cfg.corner_radius,
+        eff_r,
         press_v,
         hover_v,
         focus_v,
@@ -381,19 +598,37 @@ pub fn draw_button(
     pill.group_id = eff_group
     vitro_spike.host.VitroHost.push_pill(pill)
 
-    // Subtle Tahoe vibrancy veil on Regular & Clear buttons keeps labels razor-legible over bright grids
+    // Subtle Tahoe vibrancy veil on Regular & Clear buttons; Clear is visibly lighter than Regular.
     if btn.cfg.variant == 0 || btn.cfg.variant == 1 {
-        let veil_scale: f32 = if btn.cfg.disabled { 0.55 } else { 1.0 }
+        let variant_veil: f32 = if btn.cfg.variant == 1 { 0.58 } else { 1.0 }
+        let dis_veil: f32 = if btn.cfg.disabled { 0.55 } else { 1.0 }
+        let press_veil: f32 = 1.0 + press_v * 0.16
         vitro_spike.material.push_material_veil(
             mat,
             btn.cx - hw,
-            btn.cy - hh,
-            btn.width,
+            draw_cy - hh,
+            eff_w,
             h,
-            btn.cfg.corner_radius,
-            veil_scale,
+            eff_r,
+            variant_veil * dis_veil * press_veil,
             1.0,
         )
+    }
+
+    // Apple HIG outer focus ring on ALL variants (Regular, Clear, Prominent, Destructive).
+    if focus_v > 0.01 {
+        let outset: f32 = 2.0
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: btn.cx - hw - outset,
+            y: draw_cy - hh - outset,
+            w: eff_w + outset * 2.0,
+            h: h + outset * 2.0,
+            radius: eff_r + outset,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 2.5,
+            br: 0.28, bg: 0.62, bb: 1.00, ba: 0.85 * clamp_btn_f32(focus_v, 0.0, 1.0),
+            _pad0: 0.0, _pad1: 0.0,
+        })
     }
 
     let alpha: f32 = if btn.cfg.disabled { 0.44 } else { 0.98 }
@@ -401,20 +636,18 @@ pub fn draw_button(
     let fg_g: f32 = 0.99
     let fg_b: f32 = 1.00
 
-    let text_scale: f32 = match btn.cfg.size {
-        0 => 1.15,
-        2 => 1.48,
-        _ => 1.30,
-    }
-    let icon_sz: f32 = match btn.cfg.size {
-        0 => 12.0,
-        2 => 15.5,
-        _ => 13.5,
-    }
+    let text_scale = size_text_scale(btn.cfg.size)
+    let icon_sz = size_icon_px(btn.cfg.size)
 
+    // Deterministic Apple-style 8-dot activity spinner during loading state.
     if btn.cfg.loading {
+        draw_loading_spinner(btn.cx, draw_cy, icon_sz, btn.loading_phase, fg_r, fg_g, fg_b, alpha)
         return
     }
+
+    let pad_x = if btn.cfg.content_mode == 2 { 2.0 } else { min_btn_f32(size_padding_x(btn.cfg.size) * 0.6, eff_w * 0.2) }
+    let clip_w = max_btn_f32(eff_w - pad_x * 2.0, 0.0)
+    vitro_spike.host.VitroHost.set_ui_clip(btn.cx - hw + pad_x, draw_cy - hh, clip_w, h)
 
     let label_w = vitro_spike.font_metrics.measure_text_width_for(btn.font_family, text_scale, btn.label)
     let cap_h = vitro_spike.font_metrics.text_cap_height_for(btn.font_family, text_scale)
@@ -425,10 +658,12 @@ pub fn draw_button(
     } else if btn.cfg.content_mode == 1 {
         vitro_spike.host.draw_text(btn.cx - label_w * 0.5, text_y, text_scale, btn.label, fg_r, fg_g, fg_b, alpha)
     } else {
-        let gap: f32 = 6.5
+        let gap = size_icon_gap(btn.cfg.size)
         let total_w = icon_sz + gap + label_w
         let start_x = btn.cx - total_w * 0.5
         draw_icon(btn.icon_kind, start_x + icon_sz * 0.5, draw_cy, icon_sz, fg_r, fg_g, fg_b, alpha)
         vitro_spike.host.draw_text(start_x + icon_sz + gap, text_y, text_scale, btn.label, fg_r, fg_g, fg_b, alpha)
     }
+
+    vitro_spike.host.VitroHost.clear_ui_clip()
 }
