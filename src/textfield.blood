@@ -1,11 +1,11 @@
 namespace vitro_spike.textfield
 
-// Component #7: TextField (v0.6.0 — Single-Line Liquid Glass Text Input)
-// - Glass pill container with LiquidLens focus edge (focus_amount + elevated refraction/rim),
-//   placeholder text, spring-driven blinking caret (zero linear easing), selection highlight,
+// Component #7: TextField (v0.7.0 — Single-Line Liquid Glass Text Input)
+// - Glass pill container with LiquidLens focus edge, placeholder, spring-blinking caret,
+//   pixel-aligned sub-character horizontal scroll + UI clip rect (text/caret/selection never drift or overflow),
 //   typing (Win32 WM_CHAR + Linux/headless codepoints), Backspace/Delete/Left/Right/Home/End,
-//   Shift-selection, Ctrl+A, click-to-place caret via measured Inter glyph widths, clear button,
-//   disabled state, error state tint, and RTL-ready text_dir field.
+//   Shift-selection, Ctrl+A, real Clipboard (Ctrl+C/V/X), real Undo/Redo (Ctrl+Z/Y),
+//   clear button, disabled state, error tint, runtime font family metrics, and RTL-ready text_dir.
 
 pub struct TextFieldState {
     pub id: str,
@@ -25,6 +25,13 @@ pub struct TextFieldState {
     pub left_pad_extra: f32,
     pub group_id_override: i32,
     pub smooth_min_k_override: f32,
+    pub font_family: i32,
+    pub skip_register_node: bool,
+    pub local_clipboard: str,
+    pub undo_texts: Vec<str>,
+    pub undo_carets: Vec<i32>,
+    pub redo_texts: Vec<str>,
+    pub redo_carets: Vec<i32>,
     pub caret_blink_spring: vitro_spike.spring.Spring1D,
     pub caret_x_spring: vitro_spike.spring.Spring1D,
     pub focus_spring: vitro_spike.spring.Spring1D,
@@ -69,7 +76,11 @@ pub fn textfield_new(
     cfg.disabled = disabled
     cfg.error = error
     let len_i = initial_text.len().to_i32()
-    let init_cx = vitro_spike.font_metrics.measure_text_width(1.35, initial_text)
+    let init_cx = vitro_spike.font_metrics.measure_text_width_for(0, 1.35, initial_text)
+    let ut: Vec<str> = []
+    let uc: Vec<i32> = []
+    let rt: Vec<str> = []
+    let rc: Vec<i32> = []
     TextFieldState {
         id: id.clone(),
         x: x,
@@ -88,6 +99,13 @@ pub fn textfield_new(
         left_pad_extra: 0.0,
         group_id_override: 0,
         smooth_min_k_override: 0.0,
+        font_family: 0,
+        skip_register_node: false,
+        local_clipboard: "",
+        undo_texts: move ut,
+        undo_carets: move uc,
+        redo_texts: move rt,
+        redo_carets: move rc,
         caret_blink_spring: vitro_spike.spring.from_response(0.0, 0.14, 0.88),
         caret_x_spring: vitro_spike.spring.from_response(init_cx, 0.10, 0.90),
         focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
@@ -95,6 +113,14 @@ pub fn textfield_new(
         error_spring: vitro_spike.spring.from_response(if error { 1.0 } else { 0.0 }, 0.22, 0.82),
         clear_spring: vitro_spike.spring.from_response(if len_i > 0 && !disabled { 1.0 } else { 0.0 }, 0.18, 0.80),
     }
+}
+
+// Preserves all editor state (text, caret, selection, scroll_x, focus, undo/redo) across window resizes.
+pub fn reposition_textfield(mut tf: TextFieldState, x: f32, y: f32, width: f32, height: f32) {
+    tf.x = x
+    tf.y = y
+    tf.width = width
+    tf.height = height
 }
 
 pub fn has_selection(tf: TextFieldState) -> bool {
@@ -108,10 +134,81 @@ pub fn selection_bounds(tf: TextFieldState) -> (i32, i32) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
+pub fn selected_text(tf: TextFieldState) -> str {
+    let (lo, hi) = selection_bounds(tf)
+    if lo == hi { return "" }
+    tf.cfg.text[lo.to_u64()..hi.to_u64()].clone()
+}
+
 fn reset_blink(mut tf: TextFieldState) {
     tf.blink_timer = 0.0
     tf.blink_on = true
     vitro_spike.spring.retarget(mut tf.caret_blink_spring, 1.0)
+}
+
+fn push_undo_snapshot(mut tf: TextFieldState) {
+    // Avoid consecutive duplicate snapshots
+    let un = tf.undo_texts.len()
+    if un > 0 && tf.undo_texts[un - 1] == tf.cfg.text && tf.undo_carets[un - 1] == tf.caret {
+        return
+    }
+    if un >= 32 {
+        let next_t: Vec<str> = []
+        let next_c: Vec<i32> = []
+        for i in 1..un {
+            next_t.push(tf.undo_texts[i].clone())
+            next_c.push(tf.undo_carets[i])
+        }
+        tf.undo_texts = move next_t
+        tf.undo_carets = move next_c
+    }
+    tf.undo_texts.push(tf.cfg.text.clone())
+    tf.undo_carets.push(tf.caret)
+    // New edit clears redo history
+    let empty_rt: Vec<str> = []
+    let empty_rc: Vec<i32> = []
+    tf.redo_texts = move empty_rt
+    tf.redo_carets = move empty_rc
+}
+
+pub fn undo(mut tf: TextFieldState) -> bool {
+    if tf.cfg.disabled || tf.undo_texts.len() == 0 { return false }
+    let last = tf.undo_texts.len() - 1
+    tf.redo_texts.push(tf.cfg.text.clone())
+    tf.redo_carets.push(tf.caret)
+    tf.cfg.text = tf.undo_texts[last].clone()
+    tf.caret = clamp_i32(tf.undo_carets[last], 0, tf.cfg.text.len().to_i32())
+    tf.sel_anchor = tf.caret
+    let next_t: Vec<str> = []
+    let next_c: Vec<i32> = []
+    for i in 0..last {
+        next_t.push(tf.undo_texts[i].clone())
+        next_c.push(tf.undo_carets[i])
+    }
+    tf.undo_texts = move next_t
+    tf.undo_carets = move next_c
+    reset_blink(mut tf)
+    true
+}
+
+pub fn redo(mut tf: TextFieldState) -> bool {
+    if tf.cfg.disabled || tf.redo_texts.len() == 0 { return false }
+    let last = tf.redo_texts.len() - 1
+    tf.undo_texts.push(tf.cfg.text.clone())
+    tf.undo_carets.push(tf.caret)
+    tf.cfg.text = tf.redo_texts[last].clone()
+    tf.caret = clamp_i32(tf.redo_carets[last], 0, tf.cfg.text.len().to_i32())
+    tf.sel_anchor = tf.caret
+    let next_t: Vec<str> = []
+    let next_c: Vec<i32> = []
+    for i in 0..last {
+        next_t.push(tf.redo_texts[i].clone())
+        next_c.push(tf.redo_carets[i])
+    }
+    tf.redo_texts = move next_t
+    tf.redo_carets = move next_c
+    reset_blink(mut tf)
+    true
 }
 
 pub fn set_text(mut tf: TextFieldState, new_text: str) {
@@ -125,7 +222,7 @@ pub fn set_text(mut tf: TextFieldState, new_text: str) {
     let n = tf.cfg.text.len().to_i32()
     tf.caret = n
     tf.sel_anchor = n
-    let cx = vitro_spike.font_metrics.measure_text_width(1.35, tf.cfg.text)
+    let cx = vitro_spike.font_metrics.measure_text_width_for(tf.font_family, 1.35, tf.cfg.text)
     vitro_spike.spring.retarget(mut tf.caret_x_spring, cx)
 }
 
@@ -145,30 +242,53 @@ pub fn delete_selection(mut tf: TextFieldState) -> bool {
 
 pub fn insert_str(mut tf: TextFieldState, s: str) -> bool {
     if tf.cfg.disabled || s.len() == 0 { return false }
+    let max_l = if tf.cfg.max_length > 0 { tf.cfg.max_length } else { 120 }
+    let (lo, hi) = selection_bounds(tf)
+    let after_del_len = tf.cfg.text.len().to_i32() - (hi - lo)
+    if after_del_len >= max_l { return false }
+    let avail = (max_l - after_del_len).to_u64()
+    let ins = if s.len() > avail { s[0..avail].clone() } else { s.clone() }
+    if ins.len() == 0 { return false }
+
+    push_undo_snapshot(mut tf)
     let _ = delete_selection(mut tf)
     let cur_len = tf.cfg.text.len().to_i32()
-    let max_l = if tf.cfg.max_length > 0 { tf.cfg.max_length } else { 120 }
-    if cur_len + s.len().to_i32() > max_l {
-        return false
-    }
     let n = tf.cfg.text.len()
     let pos = clamp_i32(tf.caret, 0, cur_len).to_u64()
     let left = tf.cfg.text[0..pos]
     let right = tf.cfg.text[pos..n]
-    tf.cfg.text = "${left}${s}${right}"
-    tf.caret = (pos + s.len()).to_i32()
+    tf.cfg.text = "${left}${ins}${right}"
+    tf.caret = (pos + ins.len()).to_i32()
     tf.sel_anchor = tf.caret
     reset_blink(mut tf)
     true
 }
 
+pub fn cut_selection(mut tf: TextFieldState) -> str {
+    if tf.cfg.disabled || !has_selection(tf) { return "" }
+    let sel = selected_text(tf)
+    push_undo_snapshot(mut tf)
+    let _ = delete_selection(mut tf)
+    tf.local_clipboard = sel.clone()
+    reset_blink(mut tf)
+    sel
+}
+
+pub fn paste_text(mut tf: TextFieldState, clip: str) -> bool {
+    if tf.cfg.disabled || clip.len() == 0 { return false }
+    insert_str(mut tf, clip)
+}
+
 pub fn backspace(mut tf: TextFieldState) -> bool {
     if tf.cfg.disabled { return false }
-    if delete_selection(mut tf) {
+    if has_selection(tf) {
+        push_undo_snapshot(mut tf)
+        let _ = delete_selection(mut tf)
         reset_blink(mut tf)
         return true
     }
     if tf.caret <= 0 { return false }
+    push_undo_snapshot(mut tf)
     let n = tf.cfg.text.len()
     let pos = clamp_i32(tf.caret, 0, n.to_i32()).to_u64()
     let left = tf.cfg.text[0..pos - 1]
@@ -182,12 +302,15 @@ pub fn backspace(mut tf: TextFieldState) -> bool {
 
 pub fn delete_forward(mut tf: TextFieldState) -> bool {
     if tf.cfg.disabled { return false }
-    if delete_selection(mut tf) {
+    if has_selection(tf) {
+        push_undo_snapshot(mut tf)
+        let _ = delete_selection(mut tf)
         reset_blink(mut tf)
         return true
     }
     let n = tf.cfg.text.len().to_i32()
     if tf.caret >= n { return false }
+    push_undo_snapshot(mut tf)
     let pos = clamp_i32(tf.caret, 0, n).to_u64()
     let left = tf.cfg.text[0..pos]
     let right = tf.cfg.text[pos + 1..tf.cfg.text.len()]
@@ -205,6 +328,7 @@ pub fn select_all(mut tf: TextFieldState) {
 
 pub fn clear_text(mut tf: TextFieldState) -> bool {
     if tf.cfg.disabled || tf.cfg.text.len() == 0 { return false }
+    push_undo_snapshot(mut tf)
     tf.cfg.text = ""
     tf.caret = 0
     tf.sel_anchor = 0
@@ -213,14 +337,14 @@ pub fn clear_text(mut tf: TextFieldState) -> bool {
     true
 }
 
-fn caret_index_from_local_x(text: str, local_x: f32, scale: f32) -> i32 {
+fn caret_index_from_local_x(font_family: i32, text: str, local_x: f32, scale: f32) -> i32 {
     let n = text.len()
     if n == 0 || local_x <= 0.0 { return 0 }
     let best_i: i32 = 0
     let best_d: f32 = abs_f32(local_x)
     for i in 1..n + 1 {
         let sub = text[0..i]
-        let w = vitro_spike.font_metrics.measure_text_width(scale, sub)
+        let w = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, sub)
         let d = abs_f32(local_x - w)
         if d < best_d {
             best_d = d
@@ -240,12 +364,13 @@ pub fn is_textfield_animating(tf: TextFieldState) -> bool {
     vitro_spike.spring.is_moving(tf.clear_spring)
 }
 
-pub fn update_textfield(
+pub fn update_textfield_with_clipboard(
     mut tf: TextFieldState,
     inp: vitro_spike.host.VitroInput,
     ui_consumed: bool,
-) -> (bool, bool) {
-    // Returns (text_changed, consumed_pointer_or_key)
+    clip_in: str,
+) -> (bool, bool, str) {
+    // Returns (text_changed, consumed_pointer_or_key, new_clipboard_out)
     let inside = !ui_consumed &&
         inp.mouse_x >= tf.x && inp.mouse_x <= tf.x + tf.width &&
         inp.mouse_y >= tf.y && inp.mouse_y <= tf.y + tf.height
@@ -261,6 +386,7 @@ pub fn update_textfield(
     let text_left = tf.x + 14.0 + tf.left_pad_extra
     let changed = false
     let consumed = false
+    let clip_out: str = ""
 
     if tf.cfg.disabled {
         tf.focused = false
@@ -280,7 +406,7 @@ pub fn update_textfield(
                 tf.focused = true
                 tf.selecting = true
                 let local_x = inp.mouse_x - text_left + tf.scroll_x
-                let idx = caret_index_from_local_x(tf.cfg.text, local_x, 1.35)
+                let idx = caret_index_from_local_x(tf.font_family, tf.cfg.text, local_x, 1.35)
                 tf.caret = idx
                 if inp.key_shift == 0 {
                     tf.sel_anchor = idx
@@ -296,7 +422,7 @@ pub fn update_textfield(
         if tf.selecting && inp.mouse_down != 0 {
             consumed = true
             let local_x = inp.mouse_x - text_left + tf.scroll_x
-            tf.caret = caret_index_from_local_x(tf.cfg.text, local_x, 1.35)
+            tf.caret = caret_index_from_local_x(tf.font_family, tf.cfg.text, local_x, 1.35)
             reset_blink(mut tf)
         }
         if tf.selecting && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
@@ -304,6 +430,39 @@ pub fn update_textfield(
         }
 
         if tf.focused {
+            // Clipboard & Undo/Redo shortcuts
+            if inp.key_undo != 0 {
+                if undo(mut tf) { changed = true }
+                consumed = true
+            }
+            if inp.key_redo != 0 {
+                if redo(mut tf) { changed = true }
+                consumed = true
+            }
+            if inp.key_copy != 0 {
+                if has_selection(tf) {
+                    let s = selected_text(tf)
+                    tf.local_clipboard = s.clone()
+                    clip_out = s
+                }
+                consumed = true
+            }
+            if inp.key_cut != 0 {
+                let s = cut_selection(mut tf)
+                if s.len() > 0 {
+                    clip_out = s
+                    changed = true
+                }
+                consumed = true
+            }
+            if inp.key_paste != 0 {
+                let src = if clip_in.len() > 0 { clip_in } else { tf.local_clipboard.clone() }
+                if paste_text(mut tf, src) {
+                    changed = true
+                }
+                consumed = true
+            }
+
             // Typed Unicode/ASCII codepoints from WM_CHAR or headless input
             let cc = clamp_i32(inp.char_count, 0, 4)
             for k in 0..cc {
@@ -378,20 +537,23 @@ pub fn update_textfield(
         }
     }
 
-    // Clamp caret & update smooth spring-driven caret x + horizontal scroll
+    // Clamp caret & update pixel-exact sub-character horizontal scroll
     let cur_n = tf.cfg.text.len().to_i32()
     tf.caret = clamp_i32(tf.caret, 0, cur_n)
     tf.sel_anchor = clamp_i32(tf.sel_anchor, 0, cur_n)
     let caret_sub = tf.cfg.text[0..tf.caret.to_u64()]
-    let caret_px = vitro_spike.font_metrics.measure_text_width(1.35, caret_sub)
-    let visible_w = tf.width - 28.0 - tf.left_pad_extra - (if show_clear { 22.0 } else { 0.0 })
-    let safe_vis = if visible_w > 24.0 { visible_w } else { 24.0 }
-    if caret_px - tf.scroll_x > safe_vis {
-        tf.scroll_x = caret_px - safe_vis
+    let caret_px = vitro_spike.font_metrics.measure_text_width_for(tf.font_family, 1.35, caret_sub)
+    let total_px = vitro_spike.font_metrics.measure_text_width_for(tf.font_family, 1.35, tf.cfg.text)
+    let clear_reserve: f32 = if show_clear { 26.0 } else { 10.0 }
+    let visible_w = tf.width - 14.0 - tf.left_pad_extra - clear_reserve
+    let safe_vis = if visible_w > 20.0 { visible_w } else { 20.0 }
+    if caret_px - tf.scroll_x > safe_vis - 2.0 {
+        tf.scroll_x = caret_px - (safe_vis - 2.0)
     } else if caret_px - tf.scroll_x < 0.0 {
         tf.scroll_x = caret_px
     }
-    if tf.scroll_x < 0.0 { tf.scroll_x = 0.0 }
+    let max_scroll = if total_px > safe_vis - 2.0 { total_px - (safe_vis - 2.0) } else { 0.0 }
+    tf.scroll_x = clamp_f32(tf.scroll_x, 0.0, max_scroll)
 
     // Spring-driven caret blink while focused
     if tf.focused && !tf.cfg.disabled {
@@ -420,7 +582,17 @@ pub fn update_textfield(
     vitro_spike.spring.step(mut tf.error_spring, inp.dt_sec)
     vitro_spike.spring.step(mut tf.clear_spring, inp.dt_sec)
 
-    (changed, consumed)
+    (changed, consumed, clip_out)
+}
+
+pub fn update_textfield(
+    mut tf: TextFieldState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+) -> (bool, bool) {
+    let clip_in = tf.local_clipboard.clone()
+    let (ch, cons, _) = update_textfield_with_clipboard(mut tf, inp, ui_consumed, clip_in)
+    (ch, cons)
 }
 
 pub fn draw_textfield(
@@ -428,19 +600,20 @@ pub fn draw_textfield(
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
-    vitro_spike.meta.register_node(mut reg, tf.id, "TextField", tf.x, tf.y, tf.width, tf.height)
+    if !tf.skip_register_node {
+        vitro_spike.meta.register_node(mut reg, tf.id, "TextField", tf.x, tf.y, tf.width, tf.height)
+    }
 
     let foc = clamp_f32(tf.focus_spring.value, 0.0, 1.2)
     let err = clamp_f32(tf.error_spring.value, 0.0, 1.0)
     let hov = clamp_f32(tf.hover_spring.value, 0.0, 1.0)
 
-    // Tint blends from cool dark glass -> subtle blue focus glow -> crimson error tint
     let base_r = 0.08 + 0.06 * foc * (1.0 - err) + 0.86 * err
     let base_g = 0.10 + 0.34 * foc * (1.0 - err) + 0.12 * err
     let base_b = 0.16 + 0.78 * foc * (1.0 - err) + 0.14 * err
     let tint_a = 0.34 + 0.08 * foc + 0.14 * err
 
-    // 1. Liquid Glass pill with LiquidLens focus edge (elevated rim + bevel refraction on focus)
+    // 1. Liquid Glass pill with LiquidLens focus edge
     let eff_group = if tf.group_id_override == 1 && tf.smooth_min_k_override > 0.5 { 1 } else { 0 }
     vitro_spike.host.VitroHost.push_pill(vitro_spike.host.VitroGlassPill {
         cx: tf.x + tf.width * 0.5,
@@ -490,22 +663,24 @@ pub fn draw_textfield(
     let clear_reserve: f32 = if tf.clear_spring.value > 0.1 { 26.0 } else { 10.0 }
     let text_right = tf.x + tf.width - clear_reserve
     let vis_w = if text_right - text_left > 16.0 { text_right - text_left } else { 16.0 }
-    let cap_h = vitro_spike.font_metrics.text_cap_height(1.35)
+    let cap_h = vitro_spike.font_metrics.text_cap_height_for(tf.font_family, 1.35)
     let text_y = tf.y + (tf.height - cap_h) * 0.5
     let alpha_mul: f32 = if tf.cfg.disabled { 0.42 } else { 1.0 }
+
+    // Clip selection, glyphs, and caret strictly to the field's inner text viewport
+    // so sub-character scroll_x keeps text, caret, and selection 100% pixel-aligned.
+    vitro_spike.host.VitroHost.set_ui_clip(text_left, tf.y + 4.0, vis_w, tf.height - 8.0)
 
     // 3. Selection highlight bar
     if tf.focused && has_selection(tf) {
         let (lo, hi) = selection_bounds(tf)
-        let x0 = vitro_spike.font_metrics.measure_text_width(1.35, tf.cfg.text[0..lo.to_u64()]) - tf.scroll_x
-        let x1 = vitro_spike.font_metrics.measure_text_width(1.35, tf.cfg.text[0..hi.to_u64()]) - tf.scroll_x
-        let sx0 = clamp_f32(x0, 0.0, vis_w)
-        let sx1 = clamp_f32(x1, 0.0, vis_w)
-        if sx1 - sx0 > 1.0 {
+        let x0 = vitro_spike.font_metrics.measure_text_width_for(tf.font_family, 1.35, tf.cfg.text[0..lo.to_u64()]) - tf.scroll_x
+        let x1 = vitro_spike.font_metrics.measure_text_width_for(tf.font_family, 1.35, tf.cfg.text[0..hi.to_u64()]) - tf.scroll_x
+        if x1 - x0 > 1.0 {
             vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-                x: text_left + sx0,
+                x: text_left + x0,
                 y: tf.y + 8.0,
-                w: sx1 - sx0,
+                w: x1 - x0,
                 h: tf.height - 16.0,
                 radius: 4.0,
                 r: 0.22, g: 0.58, b: 1.00, a: 0.42,
@@ -515,31 +690,20 @@ pub fn draw_textfield(
         }
     }
 
-    // 4. Text or Placeholder (clipped to visible window)
+    // 4. Text or Placeholder (sub-character offset by -scroll_x, clipped by host UV clipper)
     if tf.cfg.text.len() == 0 {
         vitro_spike.host.draw_text(text_left, text_y, 1.35, tf.cfg.placeholder, 0.72, 0.78, 0.88, 0.56 * alpha_mul)
     } else {
-        // Compute visible character slice for single-line clipping
-        let n = tf.cfg.text.len()
-        let start_i: u64 = 0
-        while start_i < n && vitro_spike.font_metrics.measure_text_width(1.35, tf.cfg.text[0..start_i]) < tf.scroll_x - 2.0 {
-            start_i += 1
-        }
-        let end_i = start_i
-        while end_i < n && vitro_spike.font_metrics.measure_text_width(1.35, tf.cfg.text[start_i..end_i + 1]) <= vis_w {
-            end_i += 1
-        }
-        let vis_str = tf.cfg.text[start_i..end_i]
         let tr = if err > 0.25 { 1.00 } else { 0.96 }
         let tg = if err > 0.25 { 0.84 } else { 0.98 }
         let tb = if err > 0.25 { 0.86 } else { 1.00 }
-        vitro_spike.host.draw_text(text_left, text_y, 1.35, vis_str, tr, tg, tb, 0.96 * alpha_mul)
+        vitro_spike.host.draw_text(text_left - tf.scroll_x, text_y, 1.35, tf.cfg.text, tr, tg, tb, 0.96 * alpha_mul)
     }
 
-    // 5. Spring-blinking caret
+    // 5. Spring-blinking caret (exact sub-character alignment with text_left - scroll_x)
     let blink_a = clamp_f32(tf.caret_blink_spring.value * foc, 0.0, 1.0)
     if blink_a > 0.03 && !tf.cfg.disabled {
-        let cx_off = clamp_f32(tf.caret_x_spring.value - tf.scroll_x, 0.0, vis_w)
+        let cx_off = tf.caret_x_spring.value - tf.scroll_x
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: text_left + cx_off,
             y: tf.y + 9.0,
@@ -555,6 +719,8 @@ pub fn draw_textfield(
         })
     }
 
+    vitro_spike.host.VitroHost.clear_ui_clip()
+
     // 6. Clear "x" button (spring fade-in when text is non-empty)
     let clr_a = clamp_f32(tf.clear_spring.value, 0.0, 1.0)
     if clr_a > 0.05 {
@@ -567,8 +733,8 @@ pub fn draw_textfield(
             border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
             _pad0: 0.0, _pad1: 0.0,
         })
-        let xw = vitro_spike.font_metrics.measure_text_width(1.05, "x")
-        let xh = vitro_spike.font_metrics.text_cap_height(1.05)
+        let xw = vitro_spike.font_metrics.measure_text_width_for(tf.font_family, 1.05, "x")
+        let xh = vitro_spike.font_metrics.text_cap_height_for(tf.font_family, 1.05)
         vitro_spike.host.draw_text(cx - xw * 0.5, cy - xh * 0.5, 1.05, "x", 0.96, 0.98, 1.0, 0.90 * clr_a)
     }
 }

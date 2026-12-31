@@ -16,6 +16,8 @@ pub struct VitroInput {
     pub key_toggle_loading: i32,
     pub key_left: i32,
     pub key_right: i32,
+    pub key_up: i32,
+    pub key_down: i32,
     pub key_backspace: i32,
     pub key_delete: i32,
     pub key_home: i32,
@@ -25,6 +27,11 @@ pub struct VitroInput {
     pub key_shift: i32,
     pub key_ctrl: i32,
     pub key_select_all: i32,
+    pub key_copy: i32,
+    pub key_paste: i32,
+    pub key_cut: i32,
+    pub key_undo: i32,
+    pub key_redo: i32,
     pub char_count: i32,
     pub char_0: i32,
     pub char_1: i32,
@@ -109,6 +116,8 @@ pub fn empty_input() -> VitroInput {
         key_toggle_loading: 0,
         key_left: 0,
         key_right: 0,
+        key_up: 0,
+        key_down: 0,
         key_backspace: 0,
         key_delete: 0,
         key_home: 0,
@@ -118,6 +127,11 @@ pub fn empty_input() -> VitroInput {
         key_shift: 0,
         key_ctrl: 0,
         key_select_all: 0,
+        key_copy: 0,
+        key_paste: 0,
+        key_cut: 0,
+        key_undo: 0,
+        key_redo: 0,
         char_count: 0,
         char_0: 0,
         char_1: 0,
@@ -146,6 +160,12 @@ pub extern service VitroHost {
     fn shutdown() = "vitro_host_shutdown"
     fn poll_input(mut out_input: VitroInput) = "vitro_host_poll_input"
     fn clear_ui() = "vitro_host_clear_ui"
+    fn set_font_family(family: i32) = "vitro_host_set_font_family"
+    fn set_ui_clip(x: f32, y: f32, w: f32, h: f32) = "vitro_host_set_ui_clip"
+    fn clear_ui_clip() = "vitro_host_clear_ui_clip"
+    fn clipboard_set(text: std.ffi.CStr) = "vitro_host_clipboard_set"
+    fn clipboard_get_len() -> i32 = "vitro_host_clipboard_get_len"
+    fn clipboard_get_byte(idx: i32) -> i32 = "vitro_host_clipboard_get_byte"
     fn push_pill(pill: VitroGlassPill) = "vitro_host_push_pill"
     fn push_rect(rect: VitroUiRect) = "vitro_host_push_rect"
     fn push_text(x: f32, y: f32, scale: f32, text: std.ffi.CStr, r: f32, g: f32, b: f32, a: f32) = "vitro_host_push_text"
@@ -163,18 +183,33 @@ pub fn draw_text(x: f32, y: f32, scale: f32, text: str, r: f32, g: f32, b: f32, 
     }
 }
 
-pub fn measure_text_host(scale: f32, text: str) -> f32 needs { VitroHost } {
-    let w: f32 = 0.0
+pub fn set_clipboard_text(text: str) needs { VitroHost } {
     provide { std.mem.Arena } {
         let cs = std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => c"" }
-        w = VitroHost.measure_text(scale, cs)
+        VitroHost.clipboard_set(cs)
     }
-    w
+}
+
+pub fn get_clipboard_text() -> str needs { VitroHost } {
+    let n = VitroHost.clipboard_get_len()
+    if n <= 0 { return "" }
+    let table: str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    let out: str = ""
+    let lim = if n > 256 { 256 } else { n }
+    for i in 0..lim {
+        let b = VitroHost.clipboard_get_byte(i)
+        if b >= 32 && b <= 126 {
+            let idx = (b - 32).to_u64()
+            let ch = table[idx..idx + 1]
+            out = "${out}${ch}"
+        }
+    }
+    out
 }
 
 pub fn save_screenshot(path: str) -> i32 needs { VitroHost } {
     provide { std.mem.Arena } {
-        let cs = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => c"frame.png" }
+        let cs = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => c"" }
         VitroHost.save_png(cs)
     }
 }

@@ -833,3 +833,287 @@ test "v060_searchfield_expand_popover_droplet_merge_esc_and_ops" {
     let bad_w = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sf_global", prop: "expanded_width", num_value: 999.0, str_value: "" }
     assert vitro_spike.ops.apply_search_field_op(mut scfg, bad_w) is .Some(_)
 }
+
+test "v070_review8_searchfield_non_overlap_at_1280x720" {
+    // Verify at 1280x720 that the SearchField expanded popover does not overlap the draggable pill.
+    let sf = vitro_spike.searchfield.searchfield_new("sf_global", 180.0, 292.0, 210.0, 296.0, 38.0, "Search...")
+    assert sf.field.skip_register_node
+
+    // Expanded popover sits below SearchField: y in [292+38+6, 292+38+6+116] = [336, 452], x in [180, 476].
+    let pop_x0: f32 = sf.field.x
+    let pop_x1: f32 = sf.field.x + sf.cfg.expanded_width
+    let pop_y0: f32 = sf.field.y + sf.field.height + 6.0
+    let pop_y1: f32 = pop_y0 + 116.0
+
+    // Draggable pill default at 1280x720 is placed at (260, 240), size ~120x44 -> y in [218, 262].
+    let pill_cx: f32 = 260.0
+    let pill_cy: f32 = 240.0
+    let pill_hw: f32 = 62.0
+    let pill_hh: f32 = 22.0
+    let overlap_x = (pill_cx + pill_hw) > pop_x0 && (pill_cx - pill_hw) < pop_x1
+    let overlap_y = (pill_cy + pill_hh) > pop_y0 && (pill_cy - pill_hh) < pop_y1
+    assert !(overlap_x && overlap_y)
+}
+
+test "v070_review8_textfield_subpixel_scroll_clipboard_undo_resize" {
+    let tf = vitro_spike.textfield.textfield_new("tf_r8", 100.0, 100.0, 120.0, 36.0, "", "Type...", false, false)
+    tf.focused = true
+
+    // Insert long text and tick update to trigger sub-character pixel scroll_x
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    assert vitro_spike.textfield.insert_str(mut tf, "Hello Liquid Glass World 2026")
+    let _ = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert tf.scroll_x > 10.0
+
+    // Select all -> copy via clipboard helper
+    inp.key_select_all = 1
+    let _ = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert vitro_spike.textfield.has_selection(tf)
+
+    inp.key_select_all = 0
+    inp.key_copy = 1
+    let (_, _, clip_out) = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert clip_out == "Hello Liquid Glass World 2026"
+
+    // Cut selection -> empties text and returns cut string
+    inp.key_copy = 0
+    inp.key_cut = 1
+    let (ch_cut, _, cut_out) = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert ch_cut && tf.cfg.text == "" && cut_out == "Hello Liquid Glass World 2026"
+
+    // Paste -> restores text
+    inp.key_cut = 0
+    inp.key_paste = 1
+    let (ch_paste, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "Vitro")
+    assert ch_paste && tf.cfg.text == "Vitro"
+
+    // Undo -> returns to empty, Undo again -> returns to original text, Redo -> empty
+    inp.key_paste = 0
+    inp.key_undo = 1
+    let (ch_u1, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert ch_u1 && tf.cfg.text == ""
+    let (ch_u2, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert ch_u2 && tf.cfg.text == "Hello Liquid Glass World 2026"
+
+    inp.key_undo = 0
+    inp.key_redo = 1
+    let (ch_r1, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert ch_r1 && tf.cfg.text == ""
+
+    // Reposition preserves text, caret, focus, and undo history
+    assert vitro_spike.textfield.insert_str(mut tf, "KeepMe")
+    let saved_caret = tf.caret
+    let saved_undo = tf.undo_texts.len()
+    vitro_spike.textfield.reposition_textfield(mut tf, 220.0, 310.0, 260.0, 40.0)
+    assert tf.x == 220.0 && tf.y == 310.0 && tf.width == 260.0
+    assert tf.cfg.text == "KeepMe"
+    assert tf.caret == saved_caret
+    assert tf.focused
+    assert tf.undo_texts.len() == saved_undo
+}
+
+test "v070_review8_searchfield_resize_preserves_state" {
+    let sf = vitro_spike.searchfield.searchfield_new("sf_res", 100.0, 200.0, 200.0, 280.0, 38.0, "Search...")
+    sf.field.focused = true
+    assert vitro_spike.textfield.insert_str(mut sf.field, "Stepper")
+    sf.cfg.text = sf.field.cfg.text.clone()
+    let saved_recent = sf.recent.len()
+
+    vitro_spike.searchfield.reposition_searchfield(mut sf, 160.0, 240.0, 210.0, 296.0, 38.0)
+    assert sf.field.x == 160.0 && sf.field.y == 240.0
+    assert sf.field.focused
+    assert sf.field.cfg.text == "Stepper"
+    assert sf.recent.len() == saved_recent
+}
+
+test "v070_font_switcher_inter_and_noto_metrics" {
+    assert vitro_spike.font_metrics.font_family_name(0) == "Inter"
+    assert vitro_spike.font_metrics.font_family_name(1) == "Noto Sans"
+    let w_inter = vitro_spike.font_metrics.measure_text_width_for(0, 1.0, "Liquid Glass Menu")
+    let w_noto = vitro_spike.font_metrics.measure_text_width_for(1, 1.0, "Liquid Glass Menu")
+    assert w_inter > 50.0 && w_noto > 50.0
+    // Inter and Noto Sans have distinct advance tables
+    let diff = if w_inter > w_noto { w_inter - w_noto } else { w_noto - w_inter }
+    assert diff > 0.1
+    assert vitro_spike.font_metrics.text_cap_height_for(0, 1.0) > 8.0
+    assert vitro_spike.font_metrics.text_cap_height_for(1, 1.0) > 8.0
+}
+
+test "v070_glass_stepper_bounds_repeat_acceleration_and_ops" {
+    let smeta = vitro_spike.meta.glass_stepper_meta()
+    assert smeta.id == "vitro.stepper"
+    assert smeta.glass_role == "LiquidLens"
+
+    let st = vitro_spike.stepper.stepper_new("st_zoom", "Zoom", 100.0, 100.0, 152.0, 38.0, 0.0, 10.0, 2.0, 8.0, false)
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+
+    // Click right (+) half -> 8.0 -> 10.0 (max)
+    inp.mouse_x = 100.0 + 125.0
+    inp.mouse_y = 119.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (ch1, _) = vitro_spike.stepper.update_stepper(mut st, inp, false)
+    assert ch1 && st.cfg.value == 10.0
+    assert vitro_spike.stepper.at_max(st)
+
+    // Clicking (+) at max is disabled and does not exceed max
+    let (ch2, _) = vitro_spike.stepper.update_stepper(mut st, inp, false)
+    assert !ch2 && st.cfg.value == 10.0
+
+    // Hold-to-repeat acceleration curve strictly decreases interval with repeat count
+    assert vitro_spike.stepper.repeat_interval_for_count(0) > vitro_spike.stepper.repeat_interval_for_count(5)
+    assert vitro_spike.stepper.repeat_interval_for_count(5) > vitro_spike.stepper.repeat_interval_for_count(12)
+
+    // Hold-to-repeat on (-) auto-repeats downward after initial delay
+    inp.mouse_x = 100.0 + 25.0
+    inp.mouse_just_pressed = 1
+    let (ch3, _) = vitro_spike.stepper.update_stepper(mut st, inp, false)
+    assert ch3 && st.cfg.value == 8.0
+    inp.mouse_just_pressed = 0
+    for _ in 0..45 {
+        let _ = vitro_spike.stepper.update_stepper(mut st, inp, false)
+    }
+    assert st.cfg.value < 8.0
+
+    // Semantic ops
+    let scfg = vitro_spike.meta.default_stepper_config()
+    let v0 = scfg.value
+    let op_inc = vitro_spike.ops.SceneOp { op: "increment", node_id: "st_zoom", prop: "value", num_value: 0.0, str_value: "" }
+    assert vitro_spike.ops.apply_stepper_op(mut scfg, op_inc) is .None
+    assert scfg.value == v0 + scfg.step
+    let op_bad = vitro_spike.ops.SceneOp { op: "set_value", node_id: "st_zoom", prop: "value", num_value: 999.0, str_value: "" }
+    assert vitro_spike.ops.apply_stepper_op(mut scfg, op_bad) is .Some(_)
+}
+
+test "v070_menu_droplet_keyboard_nav_dismiss_and_ops" {
+    let mmeta = vitro_spike.meta.menu_meta()
+    assert mmeta.id == "vitro.menu"
+    assert mmeta.glass_role == "GlassContainer"
+
+    let items: Vec<vitro_spike.menu.MenuItem> = Vec.new()
+    items.push(vitro_spike.menu.menu_item("mi_new", "New File", "N", "Ctrl+N", false, false, false, false))
+    items.push(vitro_spike.menu.menu_item("mi_dis", "Locked", "L", "", false, false, false, true))
+    items.push(vitro_spike.menu.menu_item("mi_dis2", "Archived", "A", "", false, false, false, true))
+    items.push(vitro_spike.menu.menu_item("mi_exp", "Export", "E", "Ctrl+E", true, true, true, false))
+    let m = vitro_spike.menu.menu_new("m_test", "Actions", 100.0, 100.0, 110.0, 36.0, 200.0, move items)
+
+    // Click trigger to open
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.mouse_x = 140.0
+    inp.mouse_y = 118.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (act1, _) = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert act1 && m.cfg.open
+
+    // Down arrow skips disabled (1) and separator (2), landing on index 3 ("Export")
+    inp.mouse_down = 0
+    inp.mouse_just_pressed = 0
+    inp.key_down = 1
+    let _ = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert m.highlighted_index == 3
+
+    // Enter activates item 3 and closes menu
+    inp.key_down = 0
+    inp.key_enter = 1
+    let (act2, _) = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert act2 && m.activated_index == 3 && !m.cfg.open
+
+    // Reopen and Esc dismisses
+    vitro_spike.menu.open_menu(mut m)
+    assert m.cfg.open
+    inp.key_enter = 0
+    inp.key_escape = 1
+    let _ = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert !m.cfg.open
+
+    // Semantic ops
+    let mcfg = vitro_spike.meta.default_menu_config()
+    mcfg.item_count = 4
+    let op_open = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "m_test", prop: "open", num_value: 1.0, str_value: "" }
+    assert vitro_spike.ops.apply_menu_op(mut mcfg, op_open) is .None
+    assert mcfg.open
+    let op_oob = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "m_test", prop: "selected_index", num_value: 99.0, str_value: "" }
+    assert vitro_spike.ops.apply_menu_op(mut mcfg, op_oob) is .Some(_)
+}
+
+test "v070_toolbar_overflow_menu_freedom_modes_and_ops" {
+    let tmeta = vitro_spike.meta.toolbar_meta()
+    assert tmeta.id == "vitro.toolbar"
+    assert tmeta.glass_role == "GlassContainer"
+
+    let items: Vec<vitro_spike.toolbar.ToolbarItem> = Vec.new()
+    items.push(vitro_spike.toolbar.toolbar_item("tb_1", "New", "+", "", false, false))
+    items.push(vitro_spike.toolbar.toolbar_item("tb_2", "Filter", "F", "", false, false))
+    items.push(vitro_spike.toolbar.toolbar_item("tb_3", "Share", "S", "", false, false))
+    items.push(vitro_spike.toolbar.toolbar_item("tb_4", "Export", "E", "", false, false))
+    items.push(vitro_spike.toolbar.toolbar_item("tb_5", "Search", "Q", "", true, false))
+
+    // Wide toolbar fits all 5 items without overflow
+    let tb = vitro_spike.toolbar.toolbar_new("tb_test", 100.0, 20.0, 560.0, 44.0, move items)
+    assert tb.overflow_menu.items.len() == 0
+    assert vitro_spike.toolbar.compute_visible_count(tb.items, tb.cfg.width, tb.cfg.freedom_mode) == 5
+
+    // Narrowing toolbar automatically pushes trailing items into overflow Menu
+    vitro_spike.toolbar.reposition_toolbar(mut tb, 100.0, 20.0, 220.0, 44.0)
+    let vis_narrow = vitro_spike.toolbar.compute_visible_count(tb.items, tb.cfg.width, tb.cfg.freedom_mode)
+    assert vis_narrow < 5
+    assert tb.overflow_menu.items.len().to_i32() == (5 - vis_narrow)
+
+    // Freedom mode & semantic ops
+    let tcfg = vitro_spike.meta.default_toolbar_config()
+    let op_fm = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tb_test", prop: "freedom_mode", num_value: 2.0, str_value: "" }
+    assert vitro_spike.ops.apply_toolbar_op(mut tcfg, op_fm) is .None
+    assert tcfg.freedom_mode == 2
+    let op_bad = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tb_test", prop: "freedom_mode", num_value: 9.0, str_value: "" }
+    assert vitro_spike.ops.apply_toolbar_op(mut tcfg, op_bad) is .Some(_)
+}
+
+test "v070_navigation_sidebar_lens_slide_collapse_rail_and_ops" {
+    let nmeta = vitro_spike.meta.navigation_sidebar_meta()
+    assert nmeta.id == "vitro.navigation_sidebar"
+    assert nmeta.glass_role == "LiquidLens"
+
+    let items: Vec<vitro_spike.sidebar.SidebarItem> = Vec.new()
+    items.push(vitro_spike.sidebar.sidebar_item("sb_h", "Home", "H", "WORKSPACE", 0))
+    items.push(vitro_spike.sidebar.sidebar_item("sb_g", "Gallery", "G", "WORKSPACE", 2))
+    items.push(vitro_spike.sidebar.sidebar_item("sb_s", "Settings", "S", "SYSTEM", 0))
+    let sb = vitro_spike.sidebar.sidebar_new("sb_test", 18.0, 74.0, 320.0, 156.0, 54.0, move items)
+    assert sb.cfg.selected_index == 0
+    assert !sb.cfg.collapsed
+
+    // Click row 2 -> LiquidLens selection spring retargets to row 2
+    let y0 = sb.selection_spring.target
+    let y2 = vitro_spike.sidebar.row_y_for_index(sb, 2)
+    let inp_click = vitro_spike.host.empty_input()
+    inp_click.dt_sec = 0.0166667
+    inp_click.mouse_x = 80.0
+    inp_click.mouse_y = y2 + 16.0
+    inp_click.mouse_down = 1
+    inp_click.mouse_just_pressed = 1
+    let (ch_sb, _) = vitro_spike.sidebar.update_sidebar(mut sb, inp_click, false)
+    assert ch_sb
+    assert sb.cfg.selected_index == 2
+    assert sb.selection_spring.target == 2.0 && sb.selection_spring.target > y0
+
+    // Collapse to icon rail -> width spring animates from 156 toward 54
+    vitro_spike.sidebar.toggle_collapse(mut sb)
+    assert sb.cfg.collapsed
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    for _ in 0..30 {
+        let _ = vitro_spike.sidebar.update_sidebar(mut sb, inp, false)
+    }
+    assert sb.width_spring.value < 70.0
+
+    // Semantic ops
+    let ncfg = vitro_spike.meta.default_sidebar_config()
+    let op_col = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sb_test", prop: "collapsed", num_value: 1.0, str_value: "" }
+    assert vitro_spike.ops.apply_sidebar_op(mut ncfg, op_col) is .None
+    assert ncfg.collapsed
+    let op_bad = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sb_test", prop: "selected_index", num_value: 99.0, str_value: "" }
+    assert vitro_spike.ops.apply_sidebar_op(mut ncfg, op_bad) is .Some(_)
+}

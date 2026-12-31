@@ -7,9 +7,9 @@
 extern "C" {
 #endif
 
-#define VITRO_MAX_PILLS 32
-#define VITRO_MAX_UI_RECTS 384
-#define VITRO_MAX_GLYPHS 3072
+#define VITRO_MAX_PILLS 48
+#define VITRO_MAX_UI_RECTS 512
+#define VITRO_MAX_GLYPHS 4096
 
 typedef struct VitroInput {
     float mouse_x;
@@ -26,6 +26,8 @@ typedef struct VitroInput {
     int32_t key_toggle_loading;
     int32_t key_left;
     int32_t key_right;
+    int32_t key_up;
+    int32_t key_down;
     int32_t key_backspace;
     int32_t key_delete;
     int32_t key_home;
@@ -35,6 +37,11 @@ typedef struct VitroInput {
     int32_t key_shift;
     int32_t key_ctrl;
     int32_t key_select_all;
+    int32_t key_copy;
+    int32_t key_paste;
+    int32_t key_cut;
+    int32_t key_undo;
+    int32_t key_redo;
     int32_t char_count;
     int32_t char_0;
     int32_t char_1;
@@ -106,6 +113,12 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless);
 void vitro_host_shutdown(void);
 void vitro_host_poll_input(VitroInput* out_input);
 void vitro_host_clear_ui(void);
+void vitro_host_set_font_family(int32_t family);
+void vitro_host_set_ui_clip(float x, float y, float w, float h);
+void vitro_host_clear_ui_clip(void);
+void vitro_host_clipboard_set(const char* text);
+int32_t vitro_host_clipboard_get_len(void);
+int32_t vitro_host_clipboard_get_byte(int32_t idx);
 void vitro_host_push_pill(const VitroGlassPill* pill);
 void vitro_host_push_rect(const VitroUiRect* rect);
 void vitro_host_push_text(float x, float y, float scale, const char* text, float r, float g, float b, float a);

@@ -1,9 +1,9 @@
 namespace vitro_spike.searchfield
 
-// Component #8: SearchField (v0.6.0 — Expanding Liquid Glass Search + Droplet-Merged Popover)
-// - Built on TextFieldState: magnifier icon, spring-expanding width on focus, clear button,
-//   recent-searches dropdown rendered as a glass popover that droplet-merges (group_id=1
-//   smooth-min union) from the search field pill, and Esc to cancel/blur/collapse.
+// Component #8: SearchField (v0.7.0 — Expanding Liquid Glass Search + Droplet-Merged Popover)
+// - Deduplicated SceneRegistry registration (registers once as "SearchField").
+// - Resize preserves text, caret, selection, scroll_x, recent searches, and undo/redo history.
+// - Full clipboard (Ctrl+C/V/X) & undo/redo (Ctrl+Z/Y) support via inner TextFieldState.
 
 pub struct SearchFieldState {
     pub id: str,
@@ -41,6 +41,7 @@ pub fn searchfield_new(
     )
     tf.left_pad_extra = 22.0
     tf.cfg.max_length = cfg.max_length
+    tf.skip_register_node = true
 
     let rec: Vec<str> = ["LiquidLens", "GlassTabBar", "Inter font", "Spring physics"]
     SearchFieldState {
@@ -55,6 +56,24 @@ pub fn searchfield_new(
         width_spring: vitro_spike.spring.from_response(collapsed_w, 0.24, 0.76),
         popover_spring: vitro_spike.spring.from_response(0.0, 0.22, 0.78),
     }
+}
+
+// Preserves text, caret, selection, scroll_x, focus, recent searches, and undo/redo across resize.
+pub fn reposition_searchfield(
+    mut sf: SearchFieldState,
+    x: f32,
+    y: f32,
+    collapsed_w: f32,
+    expanded_w: f32,
+    height: f32,
+) {
+    sf.cfg.collapsed_width = collapsed_w
+    sf.cfg.expanded_width = expanded_w
+    let target_w = if sf.field.focused { expanded_w } else { collapsed_w }
+    sf.width_spring.value = target_w
+    sf.width_spring.target = target_w
+    sf.width_spring.velocity = 0.0
+    vitro_spike.textfield.reposition_textfield(mut sf.field, x, y, target_w, height)
 }
 
 pub fn is_searchfield_animating(sf: SearchFieldState) -> bool {
@@ -74,7 +93,7 @@ fn push_recent_unique(mut sf: SearchFieldState, q: str) {
     sf.recent = move next
 }
 
-fn popover_rect(sf: SearchFieldState) -> (f32, f32, f32, f32) {
+pub fn popover_rect(sf: SearchFieldState) -> (f32, f32, f32, f32) {
     let pop_t = clamp_f32(sf.popover_spring.value, 0.0, 1.0)
     let row_h: f32 = 28.0
     let count = sf.recent.len().to_f32()
@@ -82,22 +101,23 @@ fn popover_rect(sf: SearchFieldState) -> (f32, f32, f32, f32) {
     let h = 16.0 + (full_h - 16.0) * pop_t
     let w = sf.field.width
     let x = sf.field.x
-    // Subtle overlap/gap closes to 4px so smooth-min k=22 forms a clean liquid droplet bridge
+    // Subtle gap closes to 4px so smooth-min k=22 forms a clean liquid droplet bridge
     let y = sf.field.y + sf.field.height + 6.0 - 2.0 * pop_t
     (x, y, w, h)
 }
 
-pub fn update_searchfield(
+pub fn update_searchfield_with_clipboard(
     mut sf: SearchFieldState,
     inp: vitro_spike.host.VitroInput,
     ui_consumed: bool,
-) -> (bool, bool) {
+    clip_in: str,
+) -> (bool, bool, str) {
     sf.just_submitted = false
     sf.just_cancelled = false
     let consumed = false
     let changed = false
+    let clip_out: str = ""
 
-    // Sync config flags into inner field
     sf.field.cfg.disabled = sf.cfg.disabled
     sf.field.cfg.error = sf.cfg.error
     sf.field.cfg.placeholder = sf.cfg.placeholder.clone()
@@ -132,7 +152,7 @@ pub fn update_searchfield(
 
     // 2. Esc cancels search, clears & collapses
     if sf.field.focused && inp.key_escape != 0 {
-        vitro_spike.textfield.clear_text(mut sf.field)
+        let _ = vitro_spike.textfield.clear_text(mut sf.field)
         sf.cfg.text = ""
         sf.field.focused = false
         sf.just_cancelled = true
@@ -154,11 +174,11 @@ pub fn update_searchfield(
 
     // 4. Update inner TextField if popover/Esc/Enter didn't already consume
     if !consumed {
-        let (tf_ch, tf_cons) = vitro_spike.textfield.update_textfield(mut sf.field, inp, ui_consumed)
+        let (tf_ch, tf_cons, co) = vitro_spike.textfield.update_textfield_with_clipboard(mut sf.field, inp, ui_consumed, clip_in)
         if tf_ch { changed = true }
         if tf_cons { consumed = true }
+        clip_out = co
     } else {
-        // Still step inner springs smoothly
         let dummy = inp
         dummy.mouse_just_pressed = 0
         dummy.mouse_down = 0
@@ -170,7 +190,12 @@ pub fn update_searchfield(
         dummy.key_home = 0
         dummy.key_end = 0
         dummy.key_select_all = 0
-        let (_, _) = vitro_spike.textfield.update_textfield(mut sf.field, dummy, true)
+        dummy.key_copy = 0
+        dummy.key_paste = 0
+        dummy.key_cut = 0
+        dummy.key_undo = 0
+        dummy.key_redo = 0
+        let (_, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut sf.field, dummy, true, "")
     }
 
     sf.cfg.text = sf.field.cfg.text.clone()
@@ -188,7 +213,17 @@ pub fn update_searchfield(
     sf.field.group_id_override = if pop_k > 0.5 { 1 } else { 0 }
     sf.field.smooth_min_k_override = pop_k
 
-    (changed, consumed)
+    (changed, consumed, clip_out)
+}
+
+pub fn update_searchfield(
+    mut sf: SearchFieldState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+) -> (bool, bool) {
+    let clip_in = sf.field.local_clipboard.clone()
+    let (ch, cons, _) = update_searchfield_with_clipboard(mut sf, inp, ui_consumed, clip_in)
+    (ch, cons)
 }
 
 pub fn draw_searchfield(
@@ -196,7 +231,7 @@ pub fn draw_searchfield(
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
-    // 1. Draw base glass TextField (with group_id=1 when popover is open so it droplet-merges!)
+    // 1. Draw base glass TextField (skip_register_node = true so sf_global registers ONCE)
     vitro_spike.textfield.draw_textfield(sf.field, glass_cfg, mut reg)
     vitro_spike.meta.register_node(mut reg, sf.id, "SearchField", sf.field.x, sf.field.y, sf.field.width, sf.field.height)
 
@@ -208,14 +243,12 @@ pub fn draw_searchfield(
     let mg = 0.84 + 0.02 * foc
     let mb = 0.94 + 0.06 * foc
     let ma: f32 = if sf.cfg.disabled { 0.40 } else { 0.88 + 0.12 * foc }
-    // Lens ring
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
         x: mx - 6.0, y: my - 6.5, w: 10.5, h: 10.5, radius: 5.25,
         r: 0.0, g: 0.0, b: 0.0, a: 0.0,
         border_px: 1.7, br: mr, bg: mg, bb: mb, ba: ma,
         _pad0: 0.0, _pad1: 0.0,
     })
-    // Handle stem
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
         x: mx + 2.5, y: my + 2.2, w: 4.5, h: 2.0, radius: 1.0,
         r: mr, g: mg, b: mb, a: ma,
@@ -256,31 +289,28 @@ pub fn draw_searchfield(
             group_id: 1,
         })
 
-        // Interior frost + header + recent items
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: px + 2.0, y: py + 2.0, w: pw - 4.0, h: ph - 4.0, radius: 14.0,
-            r: 0.05, g: 0.07, b: 0.12, a: 0.66 * pop_t,
-            border_px: 1.0, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.20 * pop_t,
+            r: 0.05, g: 0.07, b: 0.12, a: 0.58 * pop_t,
+            border_px: 1.0, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.18 * pop_t,
             _pad0: 0.0, _pad1: 0.0,
         })
 
         if pop_t > 0.35 {
-            let content_a = clamp_f32((pop_t - 0.35) / 0.65, 0.0, 1.0)
-            vitro_spike.host.draw_text(px + 14.0, py + 7.0, 0.95, "RECENT SEARCHES", 0.58, 0.76, 0.96, 0.85 * content_a)
-            let cap_h = vitro_spike.font_metrics.text_cap_height(1.2)
+            let ta = clamp_f32((pop_t - 0.35) / 0.65, 0.0, 1.0)
+            vitro_spike.host.draw_text(px + 14.0, py + 7.0, 1.0, "RECENT SEARCHES", 0.58, 0.78, 1.0, 0.78 * ta)
+            let cap_h = vitro_spike.font_metrics.text_cap_height_for(sf.field.font_family, 1.2)
             for i in 0..sf.recent.len() {
-                let ry = py + 22.0 + i.to_f32() * 28.0
-                let is_hov = sf.hovered_recent == i.to_i32()
-                vitro_spike.meta.register_node(mut reg, "${sf.id}_recent_${i}", "RecentItem", px + 6.0, ry, pw - 12.0, 26.0)
-                if is_hov {
+                let ry = py + 21.0 + i.to_f32() * 28.0
+                if sf.hovered_recent == i.to_i32() {
                     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-                        x: px + 6.0, y: ry, w: pw - 12.0, h: 26.0, radius: 8.0,
-                        r: 0.20, g: 0.56, b: 0.98, a: 0.44 * content_a,
+                        x: px + 7.0, y: ry + 2.0, w: pw - 14.0, h: 24.0, radius: 8.0,
+                        r: 0.24, g: 0.58, b: 1.0, a: 0.32 * ta,
                         border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
                         _pad0: 0.0, _pad1: 0.0,
                     })
                 }
-                vitro_spike.host.draw_text(px + 16.0, ry + (26.0 - cap_h) * 0.5, 1.2, sf.recent[i], 0.94, 0.96, 1.0, 0.92 * content_a)
+                vitro_spike.host.draw_text(px + 16.0, ry + (28.0 - cap_h) * 0.5, 1.2, sf.recent[i], 0.94, 0.97, 1.0, 0.92 * ta)
             }
         }
     }

@@ -1,0 +1,409 @@
+namespace vitro_spike.menu
+
+// Component #10: Menu (v0.7.0 — Liquid Glass Droplet-Merged Popover Menu)
+// - Glass popover droplet-merging (group_id=1, smooth_min_k) from its trigger pill,
+//   items with icon, label, right-aligned shortcut, checkmark, submenu arrow, separator,
+//   keyboard navigation (Up/Down/Enter/Space/Esc), and outside-click dismiss with reverse droplet.
+
+pub struct MenuItem {
+    pub id: str,
+    pub label: str,
+    pub icon: str,
+    pub shortcut: str,
+    pub checked: bool,
+    pub has_submenu: bool,
+    pub separator_before: bool,
+    pub disabled: bool,
+}
+
+pub struct MenuState {
+    pub id: str,
+    pub trigger_label: str,
+    pub trigger_x: f32,
+    pub trigger_y: f32,
+    pub trigger_w: f32,
+    pub trigger_h: f32,
+    pub cfg: vitro_spike.meta.MenuConfig,
+    pub items: Vec<MenuItem>,
+    pub highlighted_index: i32,
+    pub activated_index: i32,
+    pub activated_id: str,
+    pub just_activated: bool,
+    pub just_dismissed: bool,
+    pub font_family: i32,
+    pub open_spring: vitro_spike.spring.Spring1D,
+    pub highlight_spring: vitro_spike.spring.Spring1D,
+    pub trigger_press_spring: vitro_spike.spring.Spring1D,
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn menu_item(
+    id: str,
+    label: str,
+    icon: str,
+    shortcut: str,
+    checked: bool,
+    has_submenu: bool,
+    separator_before: bool,
+    disabled: bool,
+) -> MenuItem {
+    MenuItem {
+        id: id.clone(),
+        label: label.clone(),
+        icon: icon.clone(),
+        shortcut: shortcut.clone(),
+        checked: checked,
+        has_submenu: has_submenu,
+        separator_before: separator_before,
+        disabled: disabled,
+    }
+}
+
+pub fn menu_new(
+    id: str,
+    trigger_label: str,
+    trigger_x: f32,
+    trigger_y: f32,
+    trigger_w: f32,
+    trigger_h: f32,
+    popover_w: f32,
+    move items: Vec<MenuItem>,
+) -> MenuState {
+    let cfg = vitro_spike.meta.default_menu_config()
+    cfg.item_count = items.len().to_i32()
+    cfg.popover_width = popover_w
+    MenuState {
+        id: id.clone(),
+        trigger_label: trigger_label.clone(),
+        trigger_x: trigger_x,
+        trigger_y: trigger_y,
+        trigger_w: trigger_w,
+        trigger_h: trigger_h,
+        cfg: cfg,
+        items: move items,
+        highlighted_index: -1,
+        activated_index: -1,
+        activated_id: "",
+        just_activated: false,
+        just_dismissed: false,
+        font_family: 0,
+        open_spring: vitro_spike.spring.from_response(0.0, 0.22, 0.78),
+        highlight_spring: vitro_spike.spring.from_response(0.0, 0.14, 0.86),
+        trigger_press_spring: vitro_spike.spring.preset_press_squish(0.0),
+    }
+}
+
+pub fn reposition_menu(mut m: MenuState, tx: f32, ty: f32, tw: f32, th: f32) {
+    m.trigger_x = tx
+    m.trigger_y = ty
+    m.trigger_w = tw
+    m.trigger_h = th
+}
+
+pub fn is_menu_animating(m: MenuState) -> bool {
+    vitro_spike.spring.is_moving(m.open_spring) ||
+    vitro_spike.spring.is_moving(m.highlight_spring) ||
+    vitro_spike.spring.is_moving(m.trigger_press_spring)
+}
+
+fn item_row_y(m: MenuState, idx: u64, pop_y: f32) -> f32 {
+    let y = pop_y + 8.0
+    for i in 0..idx {
+        y = y + 30.0
+        if i + 1 < m.items.len() && m.items[i + 1].separator_before {
+            y = y + 8.0
+        }
+    }
+    if idx < m.items.len() && m.items[idx].separator_before && idx > 0 {
+        // already counted above
+    }
+    y
+}
+
+pub fn menu_popover_rect(m: MenuState) -> (f32, f32, f32, f32) {
+    let t = clamp_f32(m.open_spring.value, 0.0, 1.0)
+    let full_h: f32 = 16.0
+    for i in 0..m.items.len() {
+        if i > 0 && m.items[i].separator_before {
+            full_h = full_h + 8.0
+        }
+        full_h = full_h + 30.0
+    }
+    let h = 16.0 + (full_h - 16.0) * t
+    let w = m.cfg.popover_width
+    let x = m.trigger_x
+    // Closes gap to 4px so smooth-min k=22 forms a clean liquid droplet neck from trigger
+    let y = m.trigger_y + m.trigger_h + 6.0 - 2.0 * t
+    (x, y, w, h)
+}
+
+fn next_enabled_index(m: MenuState, cur: i32, dir: i32) -> i32 {
+    let n = m.items.len().to_i32()
+    if n <= 0 { return -1 }
+    let idx = if cur < 0 { if dir > 0 { 0 } else { n - 1 } } else { (cur + dir + n) % n }
+    for _ in 0..n {
+        if !m.items[idx.to_u64()].disabled {
+            return idx
+        }
+        idx = (idx + dir + n) % n
+    }
+    -1
+}
+
+pub fn open_menu(mut m: MenuState) {
+    m.cfg.open = true
+    m.highlighted_index = next_enabled_index(m, -1, 1)
+    if m.highlighted_index >= 0 {
+        m.highlight_spring.value = m.highlighted_index.to_f32()
+        vitro_spike.spring.retarget(mut m.highlight_spring, m.highlighted_index.to_f32())
+    }
+}
+
+pub fn dismiss_menu(mut m: MenuState) {
+    if m.cfg.open {
+        m.cfg.open = false
+        m.just_dismissed = true
+    }
+}
+
+pub fn update_menu(
+    mut m: MenuState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+) -> (bool, bool) {
+    m.just_activated = false
+    m.just_dismissed = false
+    m.activated_index = -1
+    m.activated_id = ""
+    let changed = false
+    let consumed = false
+
+    let in_trigger = !ui_consumed &&
+        inp.mouse_x >= m.trigger_x && inp.mouse_x <= m.trigger_x + m.trigger_w &&
+        inp.mouse_y >= m.trigger_y && inp.mouse_y <= m.trigger_y + m.trigger_h
+
+    // 1. Trigger click toggles menu open/close
+    if in_trigger && inp.mouse_just_pressed != 0 {
+        if m.cfg.open {
+            dismiss_menu(mut m)
+        } else {
+            open_menu(mut m)
+        }
+        changed = true
+        consumed = true
+    }
+
+    // 2. Popover interaction when open
+    if m.cfg.open && !consumed {
+        // Esc dismisses with reverse droplet
+        if inp.key_escape != 0 {
+            dismiss_menu(mut m)
+            changed = true
+            consumed = true
+        } else if inp.key_down != 0 {
+            let nxt = next_enabled_index(m, m.highlighted_index, 1)
+            if nxt >= 0 {
+                m.highlighted_index = nxt
+                vitro_spike.spring.retarget(mut m.highlight_spring, nxt.to_f32())
+            }
+            consumed = true
+        } else if inp.key_up != 0 {
+            let nxt = next_enabled_index(m, m.highlighted_index, -1)
+            if nxt >= 0 {
+                m.highlighted_index = nxt
+                vitro_spike.spring.retarget(mut m.highlight_spring, nxt.to_f32())
+            }
+            consumed = true
+        } else if inp.key_enter != 0 || inp.key_activate != 0 {
+            if m.highlighted_index >= 0 && m.highlighted_index < m.items.len().to_i32() {
+                let hi = m.highlighted_index.to_u64()
+                if !m.items[hi].disabled {
+                    m.cfg.selected_index = m.highlighted_index
+                    m.activated_index = m.highlighted_index
+                    m.activated_id = m.items[hi].id.clone()
+                    m.just_activated = true
+                    m.cfg.open = false
+                    changed = true
+                    consumed = true
+                }
+            }
+        } else {
+            let (px, py, pw, ph) = menu_popover_rect(m)
+            let in_pop = !ui_consumed &&
+                inp.mouse_x >= px && inp.mouse_x <= px + pw &&
+                inp.mouse_y >= py && inp.mouse_y <= py + ph
+            if in_pop {
+                for i in 0..m.items.len() {
+                    let ry = item_row_y(m, i, py)
+                    if inp.mouse_y >= ry && inp.mouse_y < ry + 30.0 && !m.items[i].disabled {
+                        m.highlighted_index = i.to_i32()
+                        vitro_spike.spring.retarget(mut m.highlight_spring, i.to_f32())
+                        if inp.mouse_just_pressed != 0 {
+                            m.cfg.selected_index = i.to_i32()
+                            m.activated_index = i.to_i32()
+                            m.activated_id = m.items[i].id.clone()
+                            m.just_activated = true
+                            m.cfg.open = false
+                            changed = true
+                            consumed = true
+                        }
+                    }
+                }
+                if inp.mouse_just_pressed != 0 { consumed = true }
+            } else if inp.mouse_just_pressed != 0 && !in_trigger {
+                // Outside click dismisses with reverse droplet
+                dismiss_menu(mut m)
+                changed = true
+            }
+        }
+    }
+
+    vitro_spike.spring.retarget(mut m.open_spring, if m.cfg.open { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut m.trigger_press_spring, if in_trigger && inp.mouse_down != 0 { 1.0 } else { 0.0 })
+    vitro_spike.spring.step(mut m.open_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut m.highlight_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut m.trigger_press_spring, inp.dt_sec)
+
+    (changed, consumed)
+}
+
+pub fn draw_menu(
+    m: MenuState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.meta.register_node(mut reg, m.id, "Menu", m.trigger_x, m.trigger_y, m.trigger_w, m.trigger_h)
+
+    let open_t = clamp_f32(m.open_spring.value, 0.0, 1.0)
+    let tp = clamp_f32(m.trigger_press_spring.value, 0.0, 1.0)
+    let merge_k = open_t * 22.0
+    let grp: i32 = if merge_k > 0.5 { 1 } else { 0 }
+
+    // 1. Trigger glass pill (joins group_id=1 while open so popover droplet-merges cleanly)
+    vitro_spike.host.VitroHost.push_pill(vitro_spike.host.VitroGlassPill {
+        cx: m.trigger_x + m.trigger_w * 0.5,
+        cy: m.trigger_y + m.trigger_h * 0.5,
+        half_w: m.trigger_w * 0.5,
+        half_h: m.trigger_h * 0.5,
+        radius: m.trigger_h * 0.5,
+        refraction_strength: glass_cfg.refraction_strength * (0.64 + 0.24 * open_t),
+        bevel_width_px: 13.0,
+        blur_mix: glass_cfg.blur_mix,
+        rim_intensity: glass_cfg.rim_intensity * (1.0 + 0.35 * open_t),
+        dispersion: glass_cfg.dispersion * 0.65,
+        tint_alpha: 0.34 + 0.10 * open_t,
+        clarity: glass_cfg.clarity,
+        press_amount: tp * 0.7,
+        hover_amount: open_t * 0.3,
+        focus_amount: open_t * 0.6,
+        loading_phase: 0.0,
+        tint_r: 0.14 + 0.08 * open_t, tint_g: 0.24 + 0.22 * open_t, tint_b: 0.42 + 0.46 * open_t,
+        smooth_min_k: merge_k,
+        variant: 2,
+        selected: if reg.selected_id == m.id { 1 } else { 0 },
+        disabled: 0,
+        group_id: grp,
+    })
+
+    let cap = vitro_spike.font_metrics.text_cap_height_for(m.font_family, 1.25)
+    let lbl_txt = if m.cfg.open { "${m.trigger_label} ^" } else { "${m.trigger_label} v" }
+    let lw = vitro_spike.font_metrics.measure_text_width_for(m.font_family, 1.25, lbl_txt)
+    vitro_spike.host.draw_text(
+        m.trigger_x + (m.trigger_w - lw) * 0.5,
+        m.trigger_y + (m.trigger_h - cap) * 0.5,
+        1.25, lbl_txt, 0.96, 0.98, 1.0, 0.96,
+    )
+
+    // 2. Droplet-merged glass popover
+    if open_t > 0.06 && m.items.len() > 0 {
+        let (px, py, pw, ph) = menu_popover_rect(m)
+        vitro_spike.meta.register_node(mut reg, "${m.id}_popover", "MenuPopover", px, py, pw, ph)
+
+        vitro_spike.host.VitroHost.push_pill(vitro_spike.host.VitroGlassPill {
+            cx: px + pw * 0.5,
+            cy: py + ph * 0.5,
+            half_w: pw * 0.5,
+            half_h: ph * 0.5,
+            radius: 16.0,
+            refraction_strength: glass_cfg.refraction_strength * 0.72,
+            bevel_width_px: 15.0,
+            blur_mix: glass_cfg.blur_mix,
+            rim_intensity: glass_cfg.rim_intensity * 1.08,
+            dispersion: glass_cfg.dispersion * 0.65,
+            tint_alpha: 0.40 * open_t,
+            clarity: glass_cfg.clarity,
+            press_amount: 0.0,
+            hover_amount: 0.0,
+            focus_amount: 0.35 * open_t,
+            loading_phase: 0.0,
+            tint_r: 0.08, tint_g: 0.11, tint_b: 0.18,
+            smooth_min_k: merge_k,
+            variant: 2,
+            selected: 0,
+            disabled: 0,
+            group_id: 1,
+        })
+
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: px + 2.0, y: py + 2.0, w: pw - 4.0, h: ph - 4.0, radius: 14.0,
+            r: 0.05, g: 0.07, b: 0.12, a: 0.66 * open_t,
+            border_px: 1.0, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.20 * open_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+
+        if open_t > 0.30 {
+            let ta = clamp_f32((open_t - 0.30) / 0.70, 0.0, 1.0)
+            let item_cap = vitro_spike.font_metrics.text_cap_height_for(m.font_family, 1.2)
+            let sc_cap = vitro_spike.font_metrics.text_cap_height_for(m.font_family, 1.05)
+
+            // Smooth spring-sliding highlight bar
+            if m.highlighted_index >= 0 && m.highlighted_index < m.items.len().to_i32() {
+                let hi_f = clamp_f32(m.highlight_spring.value, 0.0, (m.items.len() - 1).to_f32())
+                let base_i = hi_f.to_i64().to_u64()
+                let next_i = if base_i + 1 < m.items.len() { base_i + 1 } else { base_i }
+                let frac = hi_f - base_i.to_f32()
+                let y0 = item_row_y(m, base_i, py)
+                let y1 = item_row_y(m, next_i, py)
+                let hy = y0 + (y1 - y0) * frac
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: px + 7.0, y: hy + 2.0, w: pw - 14.0, h: 26.0, radius: 8.0,
+                    r: 0.22, g: 0.56, b: 1.0, a: 0.38 * ta,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+
+            for i in 0..m.items.len() {
+                let it = m.items[i]
+                let ry = item_row_y(m, i, py)
+                if i > 0 && it.separator_before {
+                    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                        x: px + 12.0, y: ry - 5.0, w: pw - 24.0, h: 1.0, radius: 0.5,
+                        r: 1.0, g: 1.0, b: 1.0, a: 0.16 * ta,
+                        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                    })
+                }
+                let a_mul: f32 = if it.disabled { 0.38 } else { 0.96 }
+                let ty = ry + (30.0 - item_cap) * 0.5
+                // Checkmark or icon
+                if it.checked {
+                    vitro_spike.host.draw_text(px + 13.0, ty, 1.2, "*", 0.38, 0.88, 1.0, a_mul * ta)
+                } else if it.icon.len() > 0 {
+                    vitro_spike.host.draw_text(px + 13.0, ty, 1.15, it.icon, 0.72, 0.84, 0.98, a_mul * ta)
+                }
+                vitro_spike.host.draw_text(px + 30.0, ty, 1.2, it.label, 0.95, 0.97, 1.0, a_mul * ta)
+
+                // Right-aligned submenu arrow or shortcut
+                if it.has_submenu {
+                    let aw = vitro_spike.font_metrics.measure_text_width_for(m.font_family, 1.2, ">")
+                    vitro_spike.host.draw_text(px + pw - 14.0 - aw, ty, 1.2, ">", 0.76, 0.84, 0.95, a_mul * ta)
+                } else if it.shortcut.len() > 0 {
+                    let sw = vitro_spike.font_metrics.measure_text_width_for(m.font_family, 1.05, it.shortcut)
+                    vitro_spike.host.draw_text(px + pw - 14.0 - sw, ry + (30.0 - sc_cap) * 0.5, 1.05, it.shortcut, 0.68, 0.76, 0.88, 0.78 * a_mul * ta)
+                }
+            }
+        }
+    }
+}

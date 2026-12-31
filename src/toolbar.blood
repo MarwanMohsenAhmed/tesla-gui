@@ -1,0 +1,335 @@
+namespace vitro_spike.toolbar
+
+// Component #11: Toolbar (v0.7.0 — Floating Liquid Glass Toolbar)
+// - Hosts buttons + embedded search trigger item, automatically overflows excess items
+//   into a droplet-merged Menu ("...") when narrow, and adapts to Freedom Modes
+//   (Dock | Stack H | Stack V | Grid | Free).
+
+pub struct ToolbarItem {
+    pub id: str,
+    pub label: str,
+    pub icon: str,
+    pub shortcut: str,
+    pub is_search: bool,
+    pub disabled: bool,
+}
+
+pub struct ToolbarState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub height: f32,
+    pub cfg: vitro_spike.meta.ToolbarConfig,
+    pub items: Vec<ToolbarItem>,
+    pub overflow_menu: vitro_spike.menu.MenuState,
+    pub hovered_index: i32,
+    pub just_triggered_id: str,
+    pub just_triggered_search: bool,
+    pub font_family: i32,
+    pub active_spring: vitro_spike.spring.Spring1D,
+    pub width_spring: vitro_spike.spring.Spring1D,
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn toolbar_item(id: str, label: str, icon: str, shortcut: str, is_search: bool, disabled: bool) -> ToolbarItem {
+    ToolbarItem {
+        id: id.clone(),
+        label: label.clone(),
+        icon: icon.clone(),
+        shortcut: shortcut.clone(),
+        is_search: is_search,
+        disabled: disabled,
+    }
+}
+
+pub fn toolbar_item_width(it: ToolbarItem) -> f32 {
+    if it.is_search { 92.0 } else { 76.0 }
+}
+
+// Computes how many items fit in the current toolbar width before spilling into the overflow Menu.
+pub fn compute_visible_count(items: Vec<ToolbarItem>, avail_w: f32, freedom_mode: i32) -> i32 {
+    let n = items.len().to_i32()
+    if n <= 0 { return 0 }
+    // Vertical stack / Grid show all items without horizontal overflow
+    if freedom_mode == 2 || freedom_mode == 3 {
+        return n
+    }
+    let total_all: f32 = 12.0
+    for i in 0..items.len() {
+        total_all = total_all + toolbar_item_width(items[i]) + 4.0
+    }
+    if total_all <= avail_w {
+        return n
+    }
+    // Reserve 44px for "..." overflow trigger button
+    let budget = avail_w - 12.0 - 44.0
+    let used: f32 = 0.0
+    let vis: i32 = 0
+    for i in 0..items.len() {
+        let iw = toolbar_item_width(items[i]) + 4.0
+        if used + iw <= budget {
+            used = used + iw
+            vis = vis + 1
+        } else {
+            break
+        }
+    }
+    if vis < 1 { 1 } else { vis }
+}
+
+fn rebuild_overflow_items(items: Vec<ToolbarItem>, vis_count: i32) -> Vec<vitro_spike.menu.MenuItem> {
+    let out: Vec<vitro_spike.menu.MenuItem> = []
+    let start = if vis_count < 0 { 0 } else { vis_count.to_u64() }
+    for i in start..items.len() {
+        let it = items[i]
+        out.push(vitro_spike.menu.menu_item(
+            it.id, it.label, it.icon, it.shortcut, false, false, false, it.disabled,
+        ))
+    }
+    out
+}
+
+pub fn toolbar_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    move items: Vec<ToolbarItem>,
+) -> ToolbarState {
+    let cfg = vitro_spike.meta.default_toolbar_config()
+    cfg.width = width
+    let vis = compute_visible_count(items, width, cfg.freedom_mode)
+    let ov_items = rebuild_overflow_items(items, vis)
+    let ov_menu = vitro_spike.menu.menu_new(
+        "${id}_overflow", "...", x + width - 42.0, y + 3.0, 36.0, height - 6.0, 184.0, move ov_items,
+    )
+    ToolbarState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        height: height,
+        cfg: cfg,
+        items: move items,
+        overflow_menu: move ov_menu,
+        hovered_index: -1,
+        just_triggered_id: "",
+        just_triggered_search: false,
+        font_family: 0,
+        active_spring: vitro_spike.spring.from_response(0.0, 0.20, 0.80),
+        width_spring: vitro_spike.spring.from_response(width, 0.22, 0.80),
+    }
+}
+
+pub fn reposition_toolbar(mut tb: ToolbarState, x: f32, y: f32, width: f32, height: f32) {
+    tb.x = x
+    tb.y = y
+    tb.height = height
+    tb.cfg.width = width
+    tb.width_spring.value = width
+    tb.width_spring.target = width
+    tb.width_spring.velocity = 0.0
+    let vis_count = compute_visible_count(tb.items, width, tb.cfg.freedom_mode)
+    let needed = tb.items.len().to_i32() - vis_count
+    if needed > 0 {
+        tb.overflow_menu.items = rebuild_overflow_items(tb.items, vis_count)
+        tb.overflow_menu.cfg.item_count = needed
+        vitro_spike.menu.reposition_menu(mut tb.overflow_menu, x + width - 42.0, y + 4.0, 36.0, height - 8.0)
+    } else {
+        tb.overflow_menu.items = Vec.new()
+        tb.overflow_menu.cfg.item_count = 0
+        tb.overflow_menu.cfg.open = false
+        tb.cfg.overflow_open = false
+    }
+}
+
+pub fn is_toolbar_animating(tb: ToolbarState) -> bool {
+    vitro_spike.spring.is_moving(tb.active_spring) ||
+    vitro_spike.spring.is_moving(tb.width_spring) ||
+    vitro_spike.menu.is_menu_animating(tb.overflow_menu)
+}
+
+pub fn toolbar_bounds(tb: ToolbarState) -> (f32, f32, f32, f32) {
+    let w = tb.width_spring.value
+    if tb.cfg.freedom_mode == 2 {
+        // Stack V: vertical floating pill
+        let vh = 10.0 + tb.items.len().to_f32() * 34.0
+        (tb.x, tb.y, 106.0, vh)
+    } else if tb.cfg.freedom_mode == 3 {
+        // Grid: 2-column compact toolbar
+        let rows = ((tb.items.len() + 1) / 2).to_f32()
+        (tb.x, tb.y, 184.0, 10.0 + rows * 34.0)
+    } else {
+        (tb.x, tb.y, w, tb.height)
+    }
+}
+
+fn item_slot_rect(tb: ToolbarState, idx: u64) -> (f32, f32, f32, f32) {
+    if tb.cfg.freedom_mode == 2 {
+        (tb.x + 6.0, tb.y + 6.0 + idx.to_f32() * 34.0, 94.0, 30.0)
+    } else if tb.cfg.freedom_mode == 3 {
+        let col = (idx % 2).to_f32()
+        let row = (idx / 2).to_f32()
+        (tb.x + 6.0 + col * 88.0, tb.y + 6.0 + row * 34.0, 84.0, 30.0)
+    } else {
+        let cx = tb.x + 6.0
+        for i in 0..idx {
+            cx = cx + toolbar_item_width(tb.items[i]) + 4.0
+        }
+        (cx, tb.y + 4.0, toolbar_item_width(tb.items[idx]), tb.height - 8.0)
+    }
+}
+
+pub fn update_toolbar(
+    mut tb: ToolbarState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+) -> (bool, bool) {
+    tb.just_triggered_id = ""
+    tb.just_triggered_search = false
+    tb.hovered_index = -1
+    let changed = false
+    let consumed = false
+
+    vitro_spike.spring.retarget(mut tb.width_spring, tb.cfg.width)
+    vitro_spike.spring.step(mut tb.width_spring, inp.dt_sec)
+
+    let vis_count = compute_visible_count(tb.items, tb.width_spring.value, tb.cfg.freedom_mode)
+    let has_overflow = vis_count < tb.items.len().to_i32()
+
+    // Sync overflow menu items & trigger position when narrow
+    if has_overflow {
+        let needed = (tb.items.len().to_i32() - vis_count)
+        if tb.overflow_menu.items.len().to_i32() != needed {
+            tb.overflow_menu.items = rebuild_overflow_items(tb.items, vis_count)
+            tb.overflow_menu.cfg.item_count = needed
+        }
+        let ov_x = tb.x + tb.width_spring.value - 42.0
+        vitro_spike.menu.reposition_menu(mut tb.overflow_menu, ov_x, tb.y + 4.0, 36.0, tb.height - 8.0)
+        tb.overflow_menu.font_family = tb.font_family
+        let (mc, mcons) = vitro_spike.menu.update_menu(mut tb.overflow_menu, inp, ui_consumed)
+        if mc { changed = true }
+        if mcons { consumed = true }
+        tb.cfg.overflow_open = tb.overflow_menu.cfg.open
+        if tb.overflow_menu.just_activated {
+            tb.just_triggered_id = tb.overflow_menu.activated_id.clone()
+            for i in 0..tb.items.len() {
+                if tb.items[i].id == tb.just_triggered_id {
+                    tb.cfg.active_index = i.to_i32()
+                    if tb.items[i].is_search { tb.just_triggered_search = true }
+                }
+            }
+            changed = true
+        }
+    } else {
+        tb.overflow_menu.cfg.open = false
+        tb.cfg.overflow_open = false
+        vitro_spike.spring.retarget(mut tb.overflow_menu.open_spring, 0.0)
+        vitro_spike.spring.step(mut tb.overflow_menu.open_spring, inp.dt_sec)
+    }
+
+    // Hit-test visible toolbar items
+    if !consumed && !ui_consumed {
+        let lim = vis_count.to_u64()
+        for i in 0..lim {
+            if !tb.items[i].disabled {
+                let (ix, iy, iw, ih) = item_slot_rect(tb, i)
+                if inp.mouse_x >= ix && inp.mouse_x <= ix + iw && inp.mouse_y >= iy && inp.mouse_y <= iy + ih {
+                    tb.hovered_index = i.to_i32()
+                    if inp.mouse_just_pressed != 0 {
+                        tb.cfg.active_index = i.to_i32()
+                        tb.just_triggered_id = tb.items[i].id.clone()
+                        if tb.items[i].is_search { tb.just_triggered_search = true }
+                        changed = true
+                        consumed = true
+                    }
+                }
+            }
+        }
+    }
+
+    vitro_spike.spring.retarget(mut tb.active_spring, tb.cfg.active_index.to_f32())
+    vitro_spike.spring.step(mut tb.active_spring, inp.dt_sec)
+
+    (changed, consumed)
+}
+
+pub fn draw_toolbar(
+    tb: ToolbarState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let (bx, by, bw, bh) = toolbar_bounds(tb)
+    vitro_spike.meta.register_node(mut reg, tb.id, "Toolbar", bx, by, bw, bh)
+
+    let vis_count = compute_visible_count(tb.items, tb.width_spring.value, tb.cfg.freedom_mode)
+    let has_overflow = vis_count < tb.items.len().to_i32()
+
+    // 1. Floating glass capsule
+    vitro_spike.host.VitroHost.push_pill(vitro_spike.host.VitroGlassPill {
+        cx: bx + bw * 0.5,
+        cy: by + bh * 0.5,
+        half_w: bw * 0.5,
+        half_h: bh * 0.5,
+        radius: if tb.cfg.freedom_mode == 2 || tb.cfg.freedom_mode == 3 { 16.0 } else { bh * 0.5 },
+        refraction_strength: glass_cfg.refraction_strength * 0.68,
+        bevel_width_px: 14.0,
+        blur_mix: glass_cfg.blur_mix * 0.90,
+        rim_intensity: glass_cfg.rim_intensity * 1.05,
+        dispersion: glass_cfg.dispersion * 0.65,
+        tint_alpha: 0.34,
+        clarity: glass_cfg.clarity,
+        press_amount: 0.0,
+        hover_amount: if tb.hovered_index >= 0 { 0.35 } else { 0.0 },
+        focus_amount: 0.0,
+        loading_phase: 0.0,
+        tint_r: 0.10, tint_g: 0.14, tint_b: 0.22,
+        smooth_min_k: 0.0,
+        variant: 2,
+        selected: if reg.selected_id == tb.id { 1 } else { 0 },
+        disabled: 0,
+        group_id: 0,
+    })
+
+    // 2. Visible buttons + embedded search trigger
+    let cap = vitro_spike.font_metrics.text_cap_height_for(tb.font_family, 1.15)
+    let lim = vis_count.to_u64()
+    for i in 0..lim {
+        let it = tb.items[i]
+        let (ix, iy, iw, ih) = item_slot_rect(tb, i)
+        vitro_spike.meta.register_node(mut reg, "${tb.id}_${it.id}", "ToolbarItem", ix, iy, iw, ih)
+        let is_act = tb.cfg.active_index == i.to_i32()
+        let is_hov = tb.hovered_index == i.to_i32()
+        if it.is_search {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: ix, y: iy, w: iw, h: ih, radius: ih * 0.5,
+                r: 0.05, g: 0.08, b: 0.14, a: if is_hov { 0.72 } else { 0.52 },
+                border_px: 1.0, br: 0.42, bg: 0.76, bb: 1.0, ba: if is_hov { 0.70 } else { 0.30 },
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        } else if is_act || is_hov {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: ix, y: iy, w: iw, h: ih, radius: ih * 0.5,
+                r: if is_act { 0.20 } else { 1.0 },
+                g: if is_act { 0.56 } else { 1.0 },
+                b: if is_act { 0.98 } else { 1.0 },
+                a: if is_act { 0.46 } else { 0.14 },
+                border_px: if is_act { 1.0 } else { 0.0 },
+                br: 0.55, bg: 0.85, bb: 1.0, ba: if is_act { 0.55 } else { 0.0 },
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let txt = if it.icon.len() > 0 { "${it.icon} ${it.label}" } else { it.label.clone() }
+        let tw = vitro_spike.font_metrics.measure_text_width_for(tb.font_family, 1.15, txt)
+        let alpha: f32 = if it.disabled { 0.38 } else if is_act { 1.0 } else { 0.88 }
+        vitro_spike.host.draw_text(ix + (iw - tw) * 0.5, iy + (ih - cap) * 0.5, 1.15, txt, 0.96, 0.98, 1.0, alpha)
+    }
+
+    // 3. Overflow Menu ("...") when toolbar is narrow
+    if has_overflow {
+        vitro_spike.menu.draw_menu(tb.overflow_menu, glass_cfg, mut reg)
+    }
+}

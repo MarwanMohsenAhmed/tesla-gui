@@ -246,6 +246,10 @@ typedef struct VitroState {
     HINSTANCE hinst;
 #endif
     VitroInput pending_input;
+    int32_t active_font_family;
+    int clip_enabled;
+    float clip_x0, clip_y0, clip_x1, clip_y1;
+    char clipboard_buf[512];
 } VitroState;
 
 static VitroState G;
@@ -311,6 +315,8 @@ static LRESULT CALLBACK vitro_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 G.pending_input.mouse_just_released = 1;
             }
             G.pending_input.key_activate_held = 0;
+            G.pending_input.key_shift = 0;
+            G.pending_input.key_ctrl = 0;
             return 0;
         case WM_CHAR: {
             uint32_t cp = (uint32_t)wp;
@@ -336,6 +342,11 @@ static LRESULT CALLBACK vitro_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 if (wp == 'S' && !ctrl_dn) G.pending_input.key_screenshot = 1;
                 if (wp == 'L' && !ctrl_dn) G.pending_input.key_toggle_loading = 1;
                 if (wp == 'A' && ctrl_dn)  G.pending_input.key_select_all = 1;
+                if (wp == 'C' && ctrl_dn)  G.pending_input.key_copy = 1;
+                if (wp == 'V' && ctrl_dn)  G.pending_input.key_paste = 1;
+                if (wp == 'X' && ctrl_dn)  G.pending_input.key_cut = 1;
+                if (wp == 'Z' && ctrl_dn && !shift_dn) G.pending_input.key_undo = 1;
+                if ((wp == 'Y' && ctrl_dn) || (wp == 'Z' && ctrl_dn && shift_dn)) G.pending_input.key_redo = 1;
                 if (wp == VK_TAB) G.pending_input.key_tab = 1;
                 if (wp == VK_SPACE || wp == VK_RETURN) {
                     G.pending_input.key_activate = 1;
@@ -346,6 +357,8 @@ static LRESULT CALLBACK vitro_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             if (wp == VK_LEFT) G.pending_input.key_left = 1;
             if (wp == VK_RIGHT) G.pending_input.key_right = 1;
+            if (wp == VK_UP) G.pending_input.key_up = 1;
+            if (wp == VK_DOWN) G.pending_input.key_down = 1;
             if (wp == VK_BACK) G.pending_input.key_backspace = 1;
             if (wp == VK_DELETE) G.pending_input.key_delete = 1;
             if (wp == VK_HOME) G.pending_input.key_home = 1;
@@ -909,6 +922,8 @@ void vitro_host_poll_input(VitroInput* out_input) {
     G.pending_input.key_toggle_loading = 0;
     G.pending_input.key_left = 0;
     G.pending_input.key_right = 0;
+    G.pending_input.key_up = 0;
+    G.pending_input.key_down = 0;
     G.pending_input.key_backspace = 0;
     G.pending_input.key_delete = 0;
     G.pending_input.key_home = 0;
@@ -916,6 +931,11 @@ void vitro_host_poll_input(VitroInput* out_input) {
     G.pending_input.key_escape = 0;
     G.pending_input.key_enter = 0;
     G.pending_input.key_select_all = 0;
+    G.pending_input.key_copy = 0;
+    G.pending_input.key_paste = 0;
+    G.pending_input.key_cut = 0;
+    G.pending_input.key_undo = 0;
+    G.pending_input.key_redo = 0;
     G.pending_input.char_count = 0;
     G.pending_input.char_0 = 0;
     G.pending_input.char_1 = 0;
@@ -955,6 +975,81 @@ void vitro_host_clear_ui(void) {
     G.glass_cpu.group_cluster_count = 0;
     G.ui_cpu.rect_count = 0;
     G.ui_cpu.glyph_count = 0;
+    G.clip_enabled = 0;
+}
+
+void vitro_host_set_font_family(int32_t family) {
+    int32_t f = (family == 1) ? 1 : 0;
+    if (G.active_font_family != f) {
+        G.active_font_family = f;
+        G.force_redraw = 1;
+    }
+}
+
+void vitro_host_set_ui_clip(float x, float y, float w, float h) {
+    G.clip_enabled = 1;
+    G.clip_x0 = x;
+    G.clip_y0 = y;
+    G.clip_x1 = x + (w > 0.0f ? w : 0.0f);
+    G.clip_y1 = y + (h > 0.0f ? h : 0.0f);
+}
+
+void vitro_host_clear_ui_clip(void) {
+    G.clip_enabled = 0;
+}
+
+void vitro_host_clipboard_set(const char* text) {
+    if (!text) text = "";
+    size_t n = strlen(text);
+    if (n >= sizeof(G.clipboard_buf)) n = sizeof(G.clipboard_buf) - 1;
+    memcpy(G.clipboard_buf, text, n);
+    G.clipboard_buf[n] = '\0';
+#ifdef _WIN32
+    if (OpenClipboard(G.hwnd)) {
+        EmptyClipboard();
+        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, (n + 1) * sizeof(wchar_t));
+        if (hg) {
+            wchar_t* dst = (wchar_t*)GlobalLock(hg);
+            if (dst) {
+                for (size_t i = 0; i < n; i++) dst[i] = (wchar_t)(uint8_t)text[i];
+                dst[n] = 0;
+                GlobalUnlock(hg);
+                if (!SetClipboardData(CF_UNICODETEXT, hg)) GlobalFree(hg);
+            } else {
+                GlobalFree(hg);
+            }
+        }
+        CloseClipboard();
+    }
+#endif
+}
+
+int32_t vitro_host_clipboard_get_len(void) {
+#ifdef _WIN32
+    if (OpenClipboard(G.hwnd)) {
+        HANDLE h = GetClipboardData(CF_UNICODETEXT);
+        if (h) {
+            const wchar_t* src = (const wchar_t*)GlobalLock(h);
+            if (src) {
+                size_t out_i = 0;
+                for (size_t i = 0; src[i] && out_i + 1 < sizeof(G.clipboard_buf); i++) {
+                    wchar_t wc = src[i];
+                    if (wc >= 32 && wc <= 126) G.clipboard_buf[out_i++] = (char)wc;
+                }
+                G.clipboard_buf[out_i] = '\0';
+                GlobalUnlock(h);
+            }
+        }
+        CloseClipboard();
+    }
+#endif
+    return (int32_t)strlen(G.clipboard_buf);
+}
+
+int32_t vitro_host_clipboard_get_byte(int32_t idx) {
+    int32_t len = (int32_t)strlen(G.clipboard_buf);
+    if (idx < 0 || idx >= len) return 0;
+    return (int32_t)(uint8_t)G.clipboard_buf[idx];
 }
 
 void vitro_host_push_pill(const VitroGlassPill* pill) {
@@ -964,19 +1059,28 @@ void vitro_host_push_pill(const VitroGlassPill* pill) {
 }
 
 void vitro_host_push_rect(const VitroUiRect* rect) {
-    if (rect && G.ui_cpu.rect_count < VITRO_MAX_UI_RECTS) {
-        G.ui_cpu.rects[G.ui_cpu.rect_count++] = *rect;
+    if (!rect || G.ui_cpu.rect_count >= VITRO_MAX_UI_RECTS) return;
+    VitroUiRect r = *rect;
+    if (G.clip_enabled) {
+        float x0 = r.x < G.clip_x0 ? G.clip_x0 : r.x;
+        float y0 = r.y < G.clip_y0 ? G.clip_y0 : r.y;
+        float x1 = (r.x + r.w) > G.clip_x1 ? G.clip_x1 : (r.x + r.w);
+        float y1 = (r.y + r.h) > G.clip_y1 ? G.clip_y1 : (r.y + r.h);
+        if (x1 <= x0 || y1 <= y0) return;
+        r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0;
     }
+    G.ui_cpu.rects[G.ui_cpu.rect_count++] = r;
 }
 
 float vitro_host_measure_text(float scale, const char* text) {
     if (!text) return 0.0f;
+    int32_t fi = (G.active_font_family == 1) ? 1 : 0;
     float k = (scale * VITRO_FONT_SCALE_PX) / VITRO_FONT_BASE_PX;
     float w = 0.0f;
     for (const char* p = text; *p; p++) {
         uint8_t ch = (uint8_t)(*p);
         if (ch >= 32 && ch <= 126) {
-            w += VITRO_FONT_METRICS[ch - 32].adv * k;
+            w += VITRO_FONT_METRICS[fi][ch - 32].adv * k;
         } else {
             w += 18.0f * k;
         }
@@ -986,22 +1090,58 @@ float vitro_host_measure_text(float scale, const char* text) {
 
 void vitro_host_push_text(float x, float y, float scale, const char* text, float r, float g, float b, float a) {
     if (!text) return;
+    int32_t fi = (G.active_font_family == 1) ? 1 : 0;
     float k = (scale * VITRO_FONT_SCALE_PX) / VITRO_FONT_BASE_PX;
     float cx = x;
     for (const char* p = text; *p && G.ui_cpu.glyph_count < VITRO_MAX_GLYPHS; p++) {
         uint8_t ch = (uint8_t)(*p);
         if (ch >= 32 && ch <= 126) {
-            const VitroGlyphMetric* m = &VITRO_FONT_METRICS[ch - 32];
+            const VitroGlyphMetric* m = &VITRO_FONT_METRICS[fi][ch - 32];
             if (m->w > 0.0f && m->h > 0.0f) {
-                UiGlyphGPU gl;
-                gl.x = cx + m->bx * k;
-                gl.y = y + m->by * k;
-                gl.w = m->w * k;
-                gl.h = m->h * k;
-                gl.u0 = m->u0; gl.v0 = m->v0;
-                gl.u1 = m->u1; gl.v1 = m->v1;
-                gl.r = r; gl.g = g; gl.b = b; gl.a = a;
-                G.ui_cpu.glyphs[G.ui_cpu.glyph_count++] = gl;
+                float gx0 = cx + m->bx * k;
+                float gy0 = y + m->by * k;
+                float gw = m->w * k;
+                float gh = m->h * k;
+                float gx1 = gx0 + gw;
+                float gy1 = gy0 + gh;
+                float u0 = m->u0, v0 = m->v0, u1 = m->u1, v1 = m->v1;
+                int visible = 1;
+                if (G.clip_enabled) {
+                    if (gx1 <= G.clip_x0 || gx0 >= G.clip_x1 || gy1 <= G.clip_y0 || gy0 >= G.clip_y1) {
+                        visible = 0;
+                    } else {
+                        if (gx0 < G.clip_x0 && gw > 1e-4f) {
+                            float t = (G.clip_x0 - gx0) / gw;
+                            u0 = u0 + (u1 - u0) * t;
+                            gx0 = G.clip_x0;
+                        }
+                        if (gx1 > G.clip_x1 && gw > 1e-4f) {
+                            float t = (gx1 - G.clip_x1) / gw;
+                            u1 = u1 - (u1 - u0) * t;
+                            gx1 = G.clip_x1;
+                        }
+                        if (gy0 < G.clip_y0 && gh > 1e-4f) {
+                            float t = (G.clip_y0 - gy0) / gh;
+                            v0 = v0 + (v1 - v0) * t;
+                            gy0 = G.clip_y0;
+                        }
+                        if (gy1 > G.clip_y1 && gh > 1e-4f) {
+                            float t = (gy1 - G.clip_y1) / gh;
+                            v1 = v1 - (v1 - v0) * t;
+                            gy1 = G.clip_y1;
+                        }
+                        if (gx1 <= gx0 || gy1 <= gy0) visible = 0;
+                    }
+                }
+                if (visible) {
+                    UiGlyphGPU gl;
+                    gl.x = gx0; gl.y = gy0;
+                    gl.w = gx1 - gx0; gl.h = gy1 - gy0;
+                    gl.u0 = u0; gl.v0 = v0;
+                    gl.u1 = u1; gl.v1 = v1;
+                    gl.r = r; gl.g = g; gl.b = b; gl.a = a;
+                    G.ui_cpu.glyphs[G.ui_cpu.glyph_count++] = gl;
+                }
             }
             cx += m->adv * k;
         } else {
@@ -1023,7 +1163,7 @@ static void prepare_uniforms_and_group_bbox(void) {
 
     for (uint32_t i = 0; i < G.glass_cpu.pill_count; i++) {
         const VitroGlassPill* p = &G.glass_cpu.pills[i];
-        if (p->group_id == 1) {
+        if (p->group_id == 1 && i < 32u) {
             float pad = p->smooth_min_k * 0.30f + 26.0f;
             p_bb[c_cnt][0] = p->cx - p->half_w * 1.12f - pad;
             p_bb[c_cnt][1] = p->cy - p->half_h * 1.12f - pad;

@@ -7,6 +7,8 @@ namespace vitro_spike.inspector
 pub struct InspectorState {
     pub active_tab: i32,         // 0=Glass, 1=Motion, 2=Group
     pub active_slider: i64,
+    pub font_family: i32,        // 0=Inter, 1=Noto Sans
+    pub font_changed: bool,
     pub save_png_requested: bool,
     pub reset_requested: bool,
 }
@@ -15,6 +17,8 @@ pub fn inspector_new() -> InspectorState {
     InspectorState {
         active_tab: 0,
         active_slider: -1,
+        font_family: 0,
+        font_changed: false,
         save_png_requested: false,
         reset_requested: false,
     }
@@ -123,13 +127,15 @@ pub fn update_and_draw_inspector(
     let mut_consumed = false
     ist.save_png_requested = false
     ist.reset_requested = false
+    ist.font_changed = false
 
     vitro_spike.meta.register_node(mut reg, "inspector_panel", "Inspector", px, py, panel_w, panel_h)
     push_box(px, py, panel_w, panel_h, 18.0, 0.08, 0.09, 0.13, 0.90, 1.2, 1.0, 1.0, 1.0, 0.22)
 
     vitro_spike.host.draw_text(px + 16.0, py + 14.0, 1.9, "INSPECTOR", 0.96, 0.97, 1.0, 0.98)
     vitro_spike.host.draw_text(px + 16.0, py + 35.0, 1.25, "Node: ${reg.selected_id}", 0.48, 0.78, 1.0, 0.95)
-    vitro_spike.host.draw_text(px + 16.0, py + 50.0, 1.15, "Vitro v0.6.0 | Inter Font Atlas", 0.70, 0.74, 0.82, 0.90)
+    let fname = vitro_spike.font_metrics.font_family_name(ist.font_family)
+    vitro_spike.host.draw_text(px + 16.0, py + 50.0, 1.15, "Vitro v0.7.0 | Font: ${fname}", 0.70, 0.74, 0.82, 0.90)
 
     // 3 Inspector Tabs: Glass | Motion | Group
     let track_x = px + 14.0
@@ -165,10 +171,40 @@ pub fn update_and_draw_inspector(
     }
 
     if ist.active_tab == 0 {
-        let row_y = py + 110.0
+        // Runtime Font Family Switcher (Inter | Noto Sans — official open/Google fonts)
+        let frow_y = py + 108.0
+        vitro_spike.host.draw_text(track_x, frow_y + 5.0, 1.2, "Font:", 0.84, 0.88, 0.95, 0.95)
+        let fbtn_x0 = track_x + 54.0
+        let fbtn_w = (track_w - 58.0) * 0.5
+        let fnames: Vec<str> = ["Inter", "Noto Sans"]
+        let fids: Vec<str> = ["font_inter", "font_noto_sans"]
+        let fcap = vitro_spike.font_metrics.text_cap_height_for(ist.font_family, 1.15)
+        for fi in 0..2 {
+            let fbx = fbtn_x0 + fi.to_f32() * (fbtn_w + 4.0)
+            vitro_spike.meta.register_node(mut reg, fids[fi], "FontButton", fbx, frow_y, fbtn_w, 24.0)
+            let factive = ist.font_family == fi.to_i32()
+            push_box(fbx, frow_y, fbtn_w, 24.0, 7.0,
+                if factive { 0.18 } else { 0.16 },
+                if factive { 0.54 } else { 0.18 },
+                if factive { 0.96 } else { 0.24 },
+                0.92, 1.0, 1.0, 1.0, 1.0, if factive { 0.40 } else { 0.16 })
+            let flbl = fnames[fi]
+            let flw = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 1.15, flbl)
+            vitro_spike.host.draw_text(fbx + (fbtn_w - flw) * 0.5, frow_y + (24.0 - fcap) * 0.5, 1.15, flbl, 0.98, 0.99, 1.0, if factive { 1.0 } else { 0.78 })
+            if inp.mouse_just_pressed != 0 && hit_rect(inp, fbx, frow_y, fbtn_w, 24.0) {
+                if ist.font_family != fi.to_i32() {
+                    ist.font_family = fi.to_i32()
+                    ist.font_changed = true
+                    vitro_spike.host.VitroHost.set_font_family(ist.font_family)
+                }
+                mut_consumed = true
+            }
+        }
+
+        let row_y = py + 142.0
         for i in 0..glass_meta.props.len() {
             let prop = glass_meta.props[i]
-            let cur_y = row_y + i.to_f32() * 52.0
+            let cur_y = row_y + i.to_f32() * 48.0
             let sl_y = cur_y + 20.0
             vitro_spike.meta.register_node(mut reg, "slider_${prop.key}", "Slider", track_x, cur_y, track_w, 42.0)
 

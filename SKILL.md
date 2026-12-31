@@ -10,7 +10,7 @@ Apple's Liquid Glass design language. Targets are **Windows** (Vulkan-first,
 D3D12 fallback) and **Linux** (Vulkan). macOS/iOS is the design reference,
 not a target platform.
 
-Current state (v0.6.0): `GlassSurface`, `GlassButton`, `GlassToggle`, `GlassSlider`, `SegmentedControl`, `GlassTabBar`, `TextField`, `SearchField`, freedom modes (Dock/Stack/Grid/Free) with `GlassContainer` smooth-min merging. Components are
+Current state (v0.7.0): `GlassSurface`, `GlassButton`, `GlassToggle`, `GlassSlider`, `SegmentedControl`, `GlassTabBar`, `TextField`, `SearchField`, `GlassStepper`, `Menu`, `Toolbar`, `NavigationSidebar`, freedom modes (Dock/Stack/Grid/Free) with `GlassContainer` smooth-min merging. Components are
 added one at a time and each one is judged visually on real hardware before
 the next begins. Do not claim a component exists unless it is in `src/`.
 
