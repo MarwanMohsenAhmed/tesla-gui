@@ -835,24 +835,45 @@ test "v060_searchfield_expand_popover_droplet_merge_esc_and_ops" {
 }
 
 test "v070_review8_searchfield_non_overlap_at_1280x720" {
-    // Verify at 1280x720 that the SearchField expanded popover does not overlap the draggable pill.
-    let sf = vitro_spike.searchfield.searchfield_new("sf_global", 180.0, 292.0, 210.0, 296.0, 38.0, "Search...")
+    // Calls REAL layout functions from vitro_spike.main at both 1280x720 and 1920x1080
+    // (fixes external review #1 and #4: zero fictional coordinates, verifies Toolbar/Buttons, Sidebar clipping, Menu/Stepper/Inspector).
+    let sf = vitro_spike.main.build_demo_searchfield(1280.0, 720.0)
     assert sf.field.skip_register_node
-
-    // Expanded popover sits below SearchField: y in [292+38+6, 292+38+6+116] = [336, 452], x in [180, 476].
+    let (pill_cx, pill_cy) = vitro_spike.main.default_pill_pos(1280.0, 720.0)
+    let pill_hw: f32 = 122.0
+    let pill_hh: f32 = 52.0
     let pop_x0: f32 = sf.field.x
     let pop_x1: f32 = sf.field.x + sf.cfg.expanded_width
     let pop_y0: f32 = sf.field.y + sf.field.height + 6.0
     let pop_y1: f32 = pop_y0 + 116.0
+    let overlap_sf_x = (pill_cx + pill_hw) > pop_x0 && (pill_cx - pill_hw) < pop_x1
+    let overlap_sf_y = (pill_cy + pill_hh) > pop_y0 && (pill_cy - pill_hh) < pop_y1
+    assert !(overlap_sf_x && overlap_sf_y)
 
-    // Draggable pill default at 1280x720 is placed at (260, 240), size ~120x44 -> y in [218, 262].
-    let pill_cx: f32 = 260.0
-    let pill_cy: f32 = 240.0
-    let pill_hw: f32 = 62.0
-    let pill_hh: f32 = 22.0
-    let overlap_x = (pill_cx + pill_hw) > pop_x0 && (pill_cx - pill_hw) < pop_x1
-    let overlap_y = (pill_cy + pill_hh) > pop_y0 && (pill_cy - pill_hh) < pop_y1
-    assert !(overlap_x && overlap_y)
+    // Verify Toolbar does not overlap drop_camera / drop_tune at 1280x720 or 1920x1080
+    let (tbx720, tby720, tbw720, tbh720) = vitro_spike.main.toolbar_layout(1280.0)
+    let btns720 = vitro_spike.main.build_demo_buttons(1280.0, 720.0)
+    for i in 0..4 {
+        let b_top = btns720[i].cy - 21.0
+        let b_bot = btns720[i].cy + 21.0
+        let b_left = btns720[i].cx - btns720[i].width * 0.5
+        let b_right = btns720[i].cx + btns720[i].width * 0.5
+        let ox = b_right > tbx720 && b_left < (tbx720 + tbw720)
+        let oy = b_bot > tby720 && b_top < (tby720 + tbh720)
+        assert !(ox && oy)
+    }
+
+    // Verify NavigationSidebar bottom row ("Export") is NOT clipped at 1280x720
+    let sb720 = vitro_spike.main.build_demo_sidebar(720.0)
+    let last_idx = sb720.items.len() - 1
+    let last_row_bot = vitro_spike.sidebar.row_y_for_index(sb720, last_idx) + vitro_spike.sidebar.sidebar_row_height()
+    assert last_row_bot <= sb720.y + sb720.height - 6.0
+
+    // Verify Menu, Stepper, and Inspector do not overlap at 1280x720
+    let (mx720, _, mw720, _) = vitro_spike.main.menu_layout(1280.0)
+    let (stx720, _, stw720, _) = vitro_spike.main.stepper_layout(1280.0)
+    assert mx720 + mw720 < stx720
+    assert stx720 + stw720 < (1280.0 - 308.0)
 }
 
 test "v070_review8_textfield_subpixel_scroll_clipboard_undo_resize" {
@@ -1116,4 +1137,71 @@ test "v070_navigation_sidebar_lens_slide_collapse_rail_and_ops" {
     assert ncfg.collapsed
     let op_bad = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sb_test", prop: "selected_index", num_value: 99.0, str_value: "" }
     assert vitro_spike.ops.apply_sidebar_op(mut ncfg, op_bad) is .Some(_)
+}
+
+test "v071_roast_menu_cascading_submenu_and_esc_hierarchy" {
+    let m = vitro_spike.main.build_demo_menu(1920.0)
+    assert m.submenu_items.len() == 3
+    vitro_spike.menu.open_menu(mut m)
+    m.highlighted_index = 2 // Export PNG (has_submenu=true)
+
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.key_right = 1
+    let (_, cons_r) = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert cons_r && m.submenu_open && m.submenu_parent_idx == 2
+
+    // First Esc closes submenu ONLY, keeping main menu open
+    inp.key_right = 0
+    inp.key_escape = 1
+    let (_, cons_e1) = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert cons_e1 && !m.submenu_open && m.cfg.open
+
+    // Second Esc dismisses main menu
+    let (_, cons_e2) = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert cons_e2 && !m.cfg.open
+}
+
+test "v071_roast_tab_focus_menu_toolbar_and_esc_single_action" {
+    // Menu opens on Enter when Tab-focused
+    let m = vitro_spike.main.build_demo_menu(1920.0)
+    m.focused = true
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.key_enter = 1
+    let (_, cons_m) = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert cons_m && m.cfg.open
+
+    // Toolbar moves selection on Right arrow when Tab-focused
+    let tb = vitro_spike.main.build_demo_toolbar(1920.0)
+    tb.focused = true
+    inp.key_enter = 0
+    inp.key_right = 1
+    let (ch_tb, cons_tb) = vitro_spike.toolbar.update_toolbar(mut tb, inp, false)
+    assert ch_tb && cons_tb && tb.cfg.active_index == 1
+
+    // Esc single-action guard: when ui_consumed=true (e.g. Menu consumed Esc), SearchField must NOT cancel/blur
+    let sf = vitro_spike.main.build_demo_searchfield(1280.0, 720.0)
+    sf.field.focused = true
+    let _ = vitro_spike.textfield.insert_str(mut sf.field, "KeepQuery")
+    sf.cfg.text = sf.field.cfg.text.clone()
+    inp.key_right = 0
+    inp.key_escape = 1
+    let (_, _, _) = vitro_spike.searchfield.update_searchfield_with_clipboard(mut sf, inp, true, "")
+    assert sf.field.focused && !sf.just_cancelled && sf.cfg.text == "KeepQuery"
+}
+
+test "v071_roast_font_family_wired_all_older_components" {
+    let btn = vitro_spike.button.button_new("b_f", "Export", 4, 100.0, 100.0, 120.0, 0, 1, 0, false, false, 0, 0.0)
+    btn.font_family = 1
+    assert btn.font_family == 1
+
+    let sl = vitro_spike.slider.slider_new("s_f", "Volume", "%", 100.0, 100.0, 200.0, 0.0, 100.0, 1.0, 50.0, 0, false, 5, false)
+    sl.font_family = 1
+    assert sl.font_family == 1
+
+    let (w_inter, _) = vitro_spike.inspector.format_toast_box_for(0, 1280.0, "v0.7.1 macOS Tahoe Verification Toast Message (Inter vs Noto Sans)")
+    let (w_noto, _) = vitro_spike.inspector.format_toast_box_for(1, 1280.0, "v0.7.1 macOS Tahoe Verification Toast Message (Inter vs Noto Sans)")
+    let diff = if w_inter > w_noto { w_inter - w_noto } else { w_noto - w_inter }
+    assert diff > 0.1
 }

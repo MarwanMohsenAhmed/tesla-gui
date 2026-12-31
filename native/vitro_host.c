@@ -190,7 +190,7 @@ typedef struct GlassUniformsGPU {
     uint32_t pill_count;
     uint32_t group_cluster_count;
     float group_bboxes[VITRO_MAX_GROUP_CLUSTERS][4];
-    uint32_t group_masks[VITRO_MAX_GROUP_CLUSTERS];
+    uint32_t group_masks[VITRO_MAX_GROUP_CLUSTERS][2];
     VitroGlassPill pills[VITRO_MAX_PILLS];
 } GlassUniformsGPU;
 
@@ -1104,7 +1104,10 @@ void vitro_host_push_text(float x, float y, float scale, const char* text, float
                 float gh = m->h * k;
                 float gx1 = gx0 + gw;
                 float gy1 = gy0 + gh;
-                float u0 = m->u0, v0 = m->v0, u1 = m->u1, v1 = m->v1;
+                const float orig_u0 = m->u0, orig_v0 = m->v0, orig_u1 = m->u1, orig_v1 = m->v1;
+                const float du = orig_u1 - orig_u0;
+                const float dv = orig_v1 - orig_v0;
+                float u0 = orig_u0, v0 = orig_v0, u1 = orig_u1, v1 = orig_v1;
                 int visible = 1;
                 if (G.clip_enabled) {
                     if (gx1 <= G.clip_x0 || gx0 >= G.clip_x1 || gy1 <= G.clip_y0 || gy0 >= G.clip_y1) {
@@ -1112,22 +1115,22 @@ void vitro_host_push_text(float x, float y, float scale, const char* text, float
                     } else {
                         if (gx0 < G.clip_x0 && gw > 1e-4f) {
                             float t = (G.clip_x0 - gx0) / gw;
-                            u0 = u0 + (u1 - u0) * t;
+                            u0 = orig_u0 + du * t;
                             gx0 = G.clip_x0;
                         }
                         if (gx1 > G.clip_x1 && gw > 1e-4f) {
                             float t = (gx1 - G.clip_x1) / gw;
-                            u1 = u1 - (u1 - u0) * t;
+                            u1 = orig_u1 - du * t;
                             gx1 = G.clip_x1;
                         }
                         if (gy0 < G.clip_y0 && gh > 1e-4f) {
                             float t = (G.clip_y0 - gy0) / gh;
-                            v0 = v0 + (v1 - v0) * t;
+                            v0 = orig_v0 + dv * t;
                             gy0 = G.clip_y0;
                         }
                         if (gy1 > G.clip_y1 && gh > 1e-4f) {
                             float t = (gy1 - G.clip_y1) / gh;
-                            v1 = v1 - (v1 - v0) * t;
+                            v1 = orig_v1 - dv * t;
                             gy1 = G.clip_y1;
                         }
                         if (gx1 <= gx0 || gy1 <= gy0) visible = 0;
@@ -1157,19 +1160,19 @@ static void prepare_uniforms_and_group_bbox(void) {
     /* Per-cluster connected-component union bboxes for group_id == 1 pills.
      * Prevents Free-mode detached clusters from creating a giant screen-spanning quad. */
     float p_bb[VITRO_MAX_PILLS][4];
-    uint32_t p_mask[VITRO_MAX_PILLS];
+    uint64_t p_mask[VITRO_MAX_PILLS];
     int p_alive[VITRO_MAX_PILLS];
     uint32_t c_cnt = 0;
 
-    for (uint32_t i = 0; i < G.glass_cpu.pill_count; i++) {
+    for (uint32_t i = 0; i < G.glass_cpu.pill_count && i < VITRO_MAX_PILLS; i++) {
         const VitroGlassPill* p = &G.glass_cpu.pills[i];
-        if (p->group_id == 1 && i < 32u) {
+        if (p->group_id == 1) {
             float pad = p->smooth_min_k * 0.30f + 26.0f;
             p_bb[c_cnt][0] = p->cx - p->half_w * 1.12f - pad;
             p_bb[c_cnt][1] = p->cy - p->half_h * 1.12f - pad;
             p_bb[c_cnt][2] = p->cx + p->half_w * 1.12f + pad;
             p_bb[c_cnt][3] = p->cy + p->half_h * 1.12f + pad;
-            p_mask[c_cnt] = (1u << i);
+            p_mask[c_cnt] = (UINT64_C(1) << i);
             p_alive[c_cnt] = 1;
             c_cnt++;
         }
@@ -1203,7 +1206,8 @@ static void prepare_uniforms_and_group_bbox(void) {
         G.glass_cpu.group_bboxes[i][1] = 0.0f;
         G.glass_cpu.group_bboxes[i][2] = 0.0f;
         G.glass_cpu.group_bboxes[i][3] = 0.0f;
-        G.glass_cpu.group_masks[i] = 0u;
+        G.glass_cpu.group_masks[i][0] = 0u;
+        G.glass_cpu.group_masks[i][1] = 0u;
     }
     for (uint32_t a = 0; a < c_cnt; a++) {
         if (!p_alive[a]) continue;
@@ -1216,7 +1220,8 @@ static void prepare_uniforms_and_group_bbox(void) {
             G.glass_cpu.group_bboxes[out_cnt][1] = y0;
             G.glass_cpu.group_bboxes[out_cnt][2] = x1;
             G.glass_cpu.group_bboxes[out_cnt][3] = y1;
-            G.glass_cpu.group_masks[out_cnt] = p_mask[a];
+            G.glass_cpu.group_masks[out_cnt][0] = (uint32_t)(p_mask[a] & 0xFFFFFFFFu);
+            G.glass_cpu.group_masks[out_cnt][1] = (uint32_t)(p_mask[a] >> 32);
             out_cnt++;
         } else {
             uint32_t last = VITRO_MAX_GROUP_CLUSTERS - 1;
@@ -1224,7 +1229,8 @@ static void prepare_uniforms_and_group_bbox(void) {
             if (y0 < G.glass_cpu.group_bboxes[last][1]) G.glass_cpu.group_bboxes[last][1] = y0;
             if (x1 > G.glass_cpu.group_bboxes[last][2]) G.glass_cpu.group_bboxes[last][2] = x1;
             if (y1 > G.glass_cpu.group_bboxes[last][3]) G.glass_cpu.group_bboxes[last][3] = y1;
-            G.glass_cpu.group_masks[last] |= p_mask[a];
+            G.glass_cpu.group_masks[last][0] |= (uint32_t)(p_mask[a] & 0xFFFFFFFFu);
+            G.glass_cpu.group_masks[last][1] |= (uint32_t)(p_mask[a] >> 32);
         }
     }
     G.glass_cpu.group_cluster_count = out_cnt;

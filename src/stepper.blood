@@ -1,8 +1,10 @@
 namespace vitro_spike.stepper
 
-// Component #9: GlassStepper (v0.7.0 — Liquid Glass Minus/Plus Capsule)
-// - Minus / Plus glass capsule with value morph spring animation (old value slides out while
-//   new value slides in), hold-to-repeat with acceleration, min/max/step, and disabled ends.
+// Component #9: GlassStepper (v0.7.1 — macOS Tahoe Segmented +/- Liquid Glass Control)
+// - Compact macOS Tahoe segmented [-] | [val] | [+] Regular Liquid Glass capsule with
+//   crisp vector minus/plus glyphs, per-half Apple press springs, luminous white hover/press
+//   highlights, velocity-continuous rolling value well, hold-to-repeat with acceleration,
+//   min/max disabled ends, and keyboard Left/Right/Up/Down navigation.
 
 pub struct GlassStepperState {
     pub id: str,
@@ -34,6 +36,10 @@ fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
 
 fn abs_f32(v: f32) -> f32 {
     if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn stepper_btn_width(total_w: f32) -> f32 {
+    clamp_f32(total_w * 0.30, 30.0, 42.0)
 }
 
 pub fn format_stepper_value(val: f32, step: f32) -> str {
@@ -87,9 +93,9 @@ pub fn stepper_new(
         repeat_accum: 0.0,
         repeat_count: 0,
         font_family: 0,
-        morph_spring: vitro_spike.spring.from_response(1.0, 0.20, 0.80),
-        minus_press_spring: vitro_spike.spring.preset_press_squish(0.0),
-        plus_press_spring: vitro_spike.spring.preset_press_squish(0.0),
+        morph_spring: vitro_spike.spring.from_response(1.0, 0.20, 0.78),
+        minus_press_spring: vitro_spike.spring.from_response(0.0, 0.16, 0.68),
+        plus_press_spring: vitro_spike.spring.from_response(0.0, 0.16, 0.68),
         hover_spring: vitro_spike.spring.preset_hover_lift(0.0),
         focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
     }
@@ -119,9 +125,10 @@ pub fn step_value(mut st: GlassStepperState, dir: i32) -> bool {
     st.prev_value = st.cfg.value
     st.cfg.value = next
     st.morph_dir = if dir > 0 { 1.0 } else { -1.0 }
+    // Preserve partial velocity continuity on rapid taps
+    let carry_v = clamp_f32(st.morph_spring.velocity * 0.25, -2.0, 2.0)
     st.morph_spring.value = 0.0
-    st.morph_spring.velocity = 0.0
-    vitro_spike.spring.retarget(mut st.morph_spring, 1.0)
+    vitro_spike.spring.retarget_with_velocity(mut st.morph_spring, 1.0, carry_v + 1.8)
     true
 }
 
@@ -153,7 +160,7 @@ pub fn update_stepper(
         inp.mouse_x >= st.x && inp.mouse_x <= st.x + st.width &&
         inp.mouse_y >= st.y && inp.mouse_y <= st.y + st.height
 
-    let btn_w: f32 = 38.0
+    let btn_w = stepper_btn_width(st.width)
     let in_minus = inside && inp.mouse_x <= st.x + btn_w
     let in_plus = inside && inp.mouse_x >= st.x + st.width - btn_w
 
@@ -213,13 +220,13 @@ pub fn update_stepper(
             st.repeat_count = 0
         }
 
-        // Keyboard support when focused
-        if st.focused {
-            if inp.key_left != 0 {
+        // Keyboard support when focused (Left/Down decrement, Right/Up increment)
+        if st.focused && !ui_consumed {
+            if inp.key_left != 0 || inp.key_down != 0 {
                 if step_value(mut st, -1) { changed = true }
                 consumed = true
             }
-            if inp.key_right != 0 {
+            if inp.key_right != 0 || inp.key_up != 0 {
                 if step_value(mut st, 1) { changed = true }
                 consumed = true
             }
@@ -240,6 +247,27 @@ pub fn update_stepper(
     (changed, consumed)
 }
 
+fn draw_vector_minus(cx: f32, cy: f32, span: f32, thick: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: cx - span * 0.5, y: cy - thick * 0.5, w: span, h: thick, radius: thick * 0.5,
+        r: 0.98, g: 0.99, b: 1.0, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+fn draw_vector_plus(cx: f32, cy: f32, span: f32, thick: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: cx - span * 0.5, y: cy - thick * 0.5, w: span, h: thick, radius: thick * 0.5,
+        r: 0.98, g: 0.99, b: 1.0, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+    })
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: cx - thick * 0.5, y: cy - span * 0.5, w: thick, h: span, radius: thick * 0.5,
+        r: 0.98, g: 0.99, b: 1.0, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
 pub fn draw_stepper(
     st: GlassStepperState,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
@@ -253,33 +281,41 @@ pub fn draw_stepper(
     let pp = clamp_f32(st.plus_press_spring.value, 0.0, 1.0)
     let max_p = if mp > pp { mp } else { pp }
 
-    // 1. Glass capsule
+    // 1. Regular Liquid Glass Tahoe capsule (adaptive background-aware vibrancy, crisp specular rim)
     vitro_spike.host.VitroHost.push_pill(vitro_spike.host.VitroGlassPill {
         cx: st.x + st.width * 0.5,
         cy: st.y + st.height * 0.5,
         half_w: st.width * 0.5,
         half_h: st.height * 0.5,
         radius: st.height * 0.5,
-        refraction_strength: glass_cfg.refraction_strength * (0.62 + 0.28 * max_p),
-        bevel_width_px: 13.0,
-        blur_mix: glass_cfg.blur_mix * 0.88,
-        rim_intensity: glass_cfg.rim_intensity * (1.0 + 0.45 * foc),
-        dispersion: glass_cfg.dispersion * 0.65,
-        tint_alpha: 0.34,
-        clarity: glass_cfg.clarity,
-        press_amount: max_p * 0.65,
-        hover_amount: hov * 0.45,
+        refraction_strength: glass_cfg.refraction_strength * (0.58 + 0.24 * max_p),
+        bevel_width_px: 10.5,
+        blur_mix: glass_cfg.blur_mix * 0.92,
+        rim_intensity: glass_cfg.rim_intensity * (1.16 + 0.36 * foc + 0.14 * hov),
+        dispersion: glass_cfg.dispersion * 0.55,
+        tint_alpha: 0.22,
+        clarity: glass_cfg.clarity + 0.12,
+        press_amount: max_p * 0.45,
+        hover_amount: hov * 0.35,
         focus_amount: foc,
         loading_phase: 0.0,
-        tint_r: 0.12, tint_g: 0.16, tint_b: 0.24,
+        tint_r: 0.92, tint_g: 0.95, tint_b: 1.00,
         smooth_min_k: 0.0,
-        variant: 2,
+        variant: 0,
         selected: if reg.selected_id == st.id { 1 } else { 0 },
         disabled: if st.cfg.disabled { 1 } else { 0 },
         group_id: 0,
     })
 
-    let btn_w: f32 = 38.0
+    // Subtle translucent Tahoe vibrancy veil for contrast over bright or dark wallpapers
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: st.x + 1.0, y: st.y + 1.0, w: st.width - 2.0, h: st.height - 2.0, radius: (st.height - 2.0) * 0.5,
+        r: 0.10, g: 0.13, b: 0.20, a: 0.30,
+        border_px: 1.0, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.24 + 0.10 * hov,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    let btn_w = stepper_btn_width(st.width)
     let min_dis = at_min(st)
     let max_dis = at_max(st)
 
@@ -287,67 +323,76 @@ pub fn draw_stepper(
     vitro_spike.meta.register_node(mut reg, "${st.id}_minus", "StepperButton", st.x, st.y, btn_w, st.height)
     vitro_spike.meta.register_node(mut reg, "${st.id}_plus", "StepperButton", st.x + st.width - btn_w, st.y, btn_w, st.height)
 
-    // Highlight active minus/plus capsule halves
-    if mp > 0.04 || st.hovered_side == -1 {
-        let a = if mp > 0.04 { 0.28 * mp } else { 0.14 }
+    // Luminous macOS white-glass hover / press capsule on active segment half
+    if mp > 0.03 || st.hovered_side == -1 {
+        let a = if mp > 0.03 { 0.26 * mp + 0.06 } else { 0.13 }
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-            x: st.x + 3.0, y: st.y + 3.0, w: btn_w - 4.0, h: st.height - 6.0, radius: (st.height - 6.0) * 0.5,
-            r: 0.42, g: 0.74, b: 1.0, a: a,
-            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            x: st.x + 2.5, y: st.y + 2.5, w: btn_w - 3.5, h: st.height - 5.0, radius: (st.height - 5.0) * 0.5,
+            r: 1.0, g: 1.0, b: 1.0, a: a,
+            border_px: if mp > 0.03 { 0.8 } else { 0.0 }, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.32 * mp,
+            _pad0: 0.0, _pad1: 0.0,
         })
     }
-    if pp > 0.04 || st.hovered_side == 1 {
-        let a = if pp > 0.04 { 0.28 * pp } else { 0.14 }
+    if pp > 0.03 || st.hovered_side == 1 {
+        let a = if pp > 0.03 { 0.26 * pp + 0.06 } else { 0.13 }
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-            x: st.x + st.width - btn_w + 1.0, y: st.y + 3.0, w: btn_w - 4.0, h: st.height - 6.0, radius: (st.height - 6.0) * 0.5,
-            r: 0.42, g: 0.74, b: 1.0, a: a,
-            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            x: st.x + st.width - btn_w + 1.0, y: st.y + 2.5, w: btn_w - 3.5, h: st.height - 5.0, radius: (st.height - 5.0) * 0.5,
+            r: 1.0, g: 1.0, b: 1.0, a: a,
+            border_px: if pp > 0.03 { 0.8 } else { 0.0 }, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.32 * pp,
+            _pad0: 0.0, _pad1: 0.0,
         })
     }
 
-    // Subtle vertical dividers
+    // Crisp hairline macOS segmented dividers (fade softly when adjacent half is pressed)
+    let div_l_a = 0.22 * (1.0 - mp * 0.65)
+    let div_r_a = 0.22 * (1.0 - pp * 0.65)
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: st.x + btn_w, y: st.y + 8.0, w: 1.0, h: st.height - 16.0, radius: 0.5,
-        r: 1.0, g: 1.0, b: 1.0, a: 0.18,
+        x: st.x + btn_w, y: st.y + 7.0, w: 1.0, h: st.height - 14.0, radius: 0.5,
+        r: 1.0, g: 1.0, b: 1.0, a: div_l_a,
         border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
     })
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: st.x + st.width - btn_w, y: st.y + 8.0, w: 1.0, h: st.height - 16.0, radius: 0.5,
-        r: 1.0, g: 1.0, b: 1.0, a: 0.18,
+        x: st.x + st.width - btn_w, y: st.y + 7.0, w: 1.0, h: st.height - 14.0, radius: 0.5,
+        r: 1.0, g: 1.0, b: 1.0, a: div_r_a,
         border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
     })
 
-    // Minus & Plus symbols (dimmed at disabled ends)
-    let sym_cap = vitro_spike.font_metrics.text_cap_height_for(st.font_family, 1.55)
-    let mw = vitro_spike.font_metrics.measure_text_width_for(st.font_family, 1.55, "-")
-    let pw = vitro_spike.font_metrics.measure_text_width_for(st.font_family, 1.55, "+")
-    let ma: f32 = if min_dis { 0.30 } else { 0.96 }
-    let pa: f32 = if max_dis { 0.30 } else { 0.96 }
-    vitro_spike.host.draw_text(st.x + (btn_w - mw) * 0.5, st.y + (st.height - sym_cap) * 0.5, 1.55, "-", 0.96, 0.98, 1.0, ma)
-    vitro_spike.host.draw_text(st.x + st.width - btn_w + (btn_w - pw) * 0.5, st.y + (st.height - sym_cap) * 0.5, 1.55, "+", 0.96, 0.98, 1.0, pa)
+    // Crisp vector Minus & Plus symbols (perfectly centered, SF-Symbol stroke weight)
+    let cy = st.y + st.height * 0.5
+    let ma: f32 = if min_dis { 0.28 } else { 0.94 + 0.06 * mp }
+    let pa: f32 = if max_dis { 0.28 } else { 0.94 + 0.06 * pp }
+    draw_vector_minus(st.x + btn_w * 0.5, cy, 9.5 - mp * 0.7, 1.7, ma)
+    draw_vector_plus(st.x + st.width - btn_w * 0.5, cy, 9.5 - pp * 0.7, 1.7, pa)
 
-    // Center value readout with spring-driven vertical morph animation (clipped to center well)
+    // Center value well with velocity-continuous vertical roll (tightly clipped)
     let well_x = st.x + btn_w + 2.0
     let well_w = st.width - btn_w * 2.0 - 4.0
     let mt = clamp_f32(st.morph_spring.value, 0.0, 1.0)
-    let val_cap = vitro_spike.font_metrics.text_cap_height_for(st.font_family, 1.35)
+    let val_scale: f32 = 1.22
+    let val_cap = vitro_spike.font_metrics.text_cap_height_for(st.font_family, val_scale)
     let base_y = st.y + (st.height - val_cap) * 0.5
 
-    vitro_spike.host.VitroHost.set_ui_clip(well_x, st.y + 4.0, well_w, st.height - 8.0)
+    vitro_spike.host.VitroHost.set_ui_clip(well_x, st.y + 3.0, well_w, st.height - 6.0)
     if mt < 0.96 {
         let old_str = format_stepper_value(st.prev_value, st.cfg.step)
-        let ow = vitro_spike.font_metrics.measure_text_width_for(st.font_family, 1.35, old_str)
-        let old_dy = (0.0 - st.morph_dir) * mt * 12.0
-        vitro_spike.host.draw_text(well_x + (well_w - ow) * 0.5, base_y + old_dy, 1.35, old_str, 0.85, 0.92, 1.0, (1.0 - mt) * 0.92)
+        let ow = vitro_spike.font_metrics.measure_text_width_for(st.font_family, val_scale, old_str)
+        let old_dy = (0.0 - st.morph_dir) * mt * (st.height * 0.48)
+        let old_a = clamp_f32((1.0 - mt * 1.25), 0.0, 1.0) * 0.85
+        if old_a > 0.02 {
+            vitro_spike.host.draw_text(well_x + (well_w - ow) * 0.5, base_y + old_dy, val_scale, old_str, 0.92, 0.95, 1.0, old_a)
+        }
     }
     let cur_str = format_stepper_value(st.cfg.value, st.cfg.step)
-    let cw = vitro_spike.font_metrics.measure_text_width_for(st.font_family, 1.35, cur_str)
-    let cur_dy = st.morph_dir * (1.0 - mt) * 12.0
-    vitro_spike.host.draw_text(well_x + (well_w - cw) * 0.5, base_y + cur_dy, 1.35, cur_str, 0.96, 0.98, 1.0, if st.cfg.disabled { 0.42 } else { 0.40 + 0.58 * mt })
+    let cw = vitro_spike.font_metrics.measure_text_width_for(st.font_family, val_scale, cur_str)
+    let cur_dy = st.morph_dir * (1.0 - mt) * (st.height * 0.48)
+    let cur_a = if st.cfg.disabled { 0.38 } else { clamp_f32(0.25 + 0.75 * mt, 0.0, 1.0) }
+    vitro_spike.host.draw_text(well_x + (well_w - cw) * 0.5, base_y + cur_dy, val_scale, cur_str, 0.98, 0.99, 1.0, cur_a)
     vitro_spike.host.VitroHost.clear_ui_clip()
 
-    // Compact label above capsule
+    // Subtle macOS inline label to the left (only if label non-empty)
     if st.label.len() > 0 {
-        vitro_spike.host.draw_text(st.x + 6.0, st.y - 16.0, 1.1, st.label, 0.72, 0.84, 0.98, 0.90)
+        let lcap = vitro_spike.font_metrics.text_cap_height_for(st.font_family, 1.05)
+        let lw = vitro_spike.font_metrics.measure_text_width_for(st.font_family, 1.05, st.label)
+        vitro_spike.host.draw_text(st.x - lw - 8.0, st.y + (st.height - lcap) * 0.5, 1.05, st.label, 0.90, 0.94, 1.0, 0.82)
     }
 }
