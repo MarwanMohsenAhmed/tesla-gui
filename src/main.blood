@@ -1,7 +1,11 @@
 namespace vitro_spike.main
 
-// vitro v0.5.0: SegmentedControl + GlassTabBar (LiquidLens + Smooth-Min Droplet Necking) +
-// Freedom Modes (Dock/Stack/Grid/Free) + Exposed Motion/Lens Presets + True <1% Idle GPU
+// vitro v0.5.1: Bevel-Safe LiquidLens Capsules + Continuous TabBar Necking + Long-Press &
+// Sliding Page Transitions + Per-Cluster Group Bboxes + Motion Presets on GlassButton
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
 
 fn compute_percentiles(samples: [f32]) -> (f32, f32) {
     if samples.len() == 0 {
@@ -131,34 +135,53 @@ fn draw_live_page_banner(
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
     let work_cx = (win_w - 310.0) * 0.5
-    let bw: f32 = 344.0
-    let bh: f32 = 26.0
+    let bw: f32 = 388.0
+    let bh: f32 = 30.0
     let bx = work_cx - bw * 0.5
-    let by = win_h - 110.0
+    let by = win_h - 114.0
     let (tr, tg, tb) = vitro_spike.segmented.tint_rgb(seg.cfg.selected_index)
-    let tab_idx = if tabbar.dragging { tabbar.preview_index } else { tabbar.cfg.selected_index }
+    let tab_idx = if tabbar.dragging || tabbar.long_press_triggered { tabbar.preview_index } else { tabbar.cfg.selected_index }
     let tab_lbl = if tab_idx >= 0 && tab_idx < tabbar.tabs.len().to_i32() { tabbar.tabs[tab_idx.to_u64()].label } else { "Home" }
     let seg_lbl = if seg.cfg.selected_index >= 0 && seg.cfg.selected_index < seg.items.len().to_i32() { seg.items[seg.cfg.selected_index.to_u64()].label } else { "Ocean" }
-    let tag = if tabbar.dragging { "Preview" } else { "Page" }
+    let tag = if tabbar.long_press_triggered { "Quick" } else if tabbar.dragging { "Preview" } else { "Page" }
     let txt = "${tag}: ${tab_lbl}  |  Tint: ${seg_lbl}"
 
     vitro_spike.meta.register_node(mut reg, "page_indicator", "StatusBanner", bx, by, bw, bh)
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: bx, y: by, w: bw, h: bh, radius: 13.0,
+        x: bx, y: by, w: bw, h: bh, radius: 15.0,
         r: 0.06, g: 0.08, b: 0.13, a: 0.84,
         border_px: 1.2, br: tr, bg: tg, bb: tb, ba: 0.72,
         _pad0: 0.0, _pad1: 0.0,
     })
-    let dot_x = bx + 12.0
-    let dot_y = by + 9.0
+
+    // Spring-driven sliding page indicator strip (left)
+    let n_tabs = tabbar.tabs.len()
+    let strip_x = bx + 12.0
+    let strip_y = by + 11.0
+    let dot_step: f32 = 12.0
+    for i in 0..n_tabs {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: strip_x + i.to_f32() * dot_step, y: strip_y, w: 6.0, h: 6.0, radius: 3.0,
+            r: 1.0, g: 1.0, b: 1.0, a: 0.24,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    let clamped_pg = clamp_f32(tabbar.page_spring.value, 0.0, if n_tabs > 1 { (n_tabs - 1).to_f32() } else { 0.0 })
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: dot_x, y: dot_y, w: 8.0, h: 8.0, radius: 4.0,
+        x: strip_x + clamped_pg * dot_step - 2.0, y: strip_y - 1.0, w: 10.0, h: 8.0, radius: 4.0,
         r: tr, g: tg, b: tb, a: 1.0,
         border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
         _pad0: 0.0, _pad1: 0.0,
     })
-    let tw = txt.len().to_f32() * 6.0 * 1.2
-    vitro_spike.host.draw_text(bx + 12.0 + (bw - 12.0 - tw) * 0.5, by + 8.5, 1.2, txt, 0.94, 0.97, 1.0, 0.98)
+
+    // Spring-driven horizontal page text slide offset during tab transitions
+    let slide_dx = clamp_f32((tab_idx.to_f32() - tabbar.page_spring.value) * 24.0, -24.0, 24.0)
+    let text_area_x = strip_x + n_tabs.to_f32() * dot_step + 10.0
+    let text_area_w = bw - (text_area_x - bx) - 10.0
+    let tw = txt.len().to_f32() * 6.0 * 1.15
+    let tx = text_area_x + (text_area_w - tw) * 0.5 + slide_dx
+    vitro_spike.host.draw_text(tx, by + 10.5, 1.15, txt, 0.94, 0.97, 1.0, 0.98)
 }
 
 fn push_draggable_pill(
@@ -182,7 +205,7 @@ fn push_draggable_pill(
     let pb = 0.72 + 0.28 * ab
     let pill = vitro_spike.host.VitroGlassPill {
         cx: cx, cy: cy, half_w: hw, half_h: hh, radius: 26.0,
-        refraction_strength: cfg.refraction_strength * (0.65 + 0.35 * mcfg.lens_refraction_gain),
+        refraction_strength: cfg.refraction_strength * (0.65 + 0.35 * mcfg.lens_refraction_gain) * (1.0 + eff_press * 0.35),
         bevel_width_px: cfg.bevel_width_px,
         blur_mix: cfg.blur_mix,
         rim_intensity: cfg.rim_intensity,
@@ -271,6 +294,7 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     inp.window_height = h
     let stats = vitro_spike.host.empty_stats()
 
+    // 1. Resting benchmark (1-pass composite, zero active 2-pass LiquidLens)
     let frame_times: Vec<f32> = []
     let backend_id: i32 = 0
     for f in 0..bench_frames {
@@ -299,7 +323,7 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let (p50, p95) = compute_percentiles(frame_times.view_of())
     let fps = if p50 > 0.01 { 1000.0 / p50 } else { 0.0 }
 
-    // --- Golden Shot 1: SegmentedControl mid-slide LiquidLens magnification + GlassTabBar at rest ---
+    // 2. Active 2-pass LiquidLens benchmark (expanded SegmentedControl + Toggle + Slider lenses)
     ist.active_tab = 1
     gcfg.mode = 0
     let _ = vitro_spike.segmented.set_selected_index(mut seg, 1)
@@ -317,6 +341,33 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     sls[0].stretch_spring.value = 0.20
     sls[0].bubble_spring.value = 1.0
 
+    let lens_bench_n: i64 = if bench_frames > 16 { 16 } else { bench_frames }
+    let lens_times: Vec<f32> = []
+    for f in 0..lens_bench_n {
+        // Slightly vary slide_spring so damage hash does not skip
+        seg.slide_spring.value = 0.55 + (f.to_f32() * 0.01)
+        vitro_spike.host.VitroHost.clear_ui()
+        reg.nodes.clear()
+        let _ = vitro_spike.inspector.update_and_draw_mode_bar(mut gcfg, mut reg, inp, true, w.to_f32())
+        draw_settings_backdrop(w.to_f32(), h.to_f32())
+        for i in 0..btns.len() { vitro_spike.button.draw_button(btns[i], cfg, mcfg, mut reg, w.to_f32()) }
+        vitro_spike.segmented.draw_segmented(seg, cfg, mcfg, mut reg)
+        for i in 0..tgs.len() { vitro_spike.toggle.draw_toggle(tgs[i], cfg, mcfg, mut reg, 34.0) }
+        for i in 0..sls.len() { vitro_spike.slider.draw_slider(sls[i], cfg, mcfg, mut reg) }
+        draw_live_page_banner(w.to_f32(), h.to_f32(), seg, tabbar, mut reg)
+        vitro_spike.tabbar.draw_tabbar(tabbar, cfg, mcfg, mut reg)
+        push_draggable_pill(cfg, mcfg, mut reg, w.to_f32(), 960.0, 720.0, 0.0, 0.0, seg.cfg.selected_index)
+        let _ = vitro_spike.inspector.update_and_draw_inspector(mut ist, mut cfg, mut mcfg, mut gcfg, mut reg, glass_meta, motion_meta, group_meta, inp)
+        vitro_spike.inspector.draw_fps_hud(fps, p50, p95, true, backend_id, false)
+        vitro_spike.inspector.draw_status_toast(w.to_f32(), h.to_f32(), "v0.5.1 Bevel-Safe SegmentedControl Lens + Persistent TabBar", false)
+        vitro_spike.host.VitroHost.render_frame(0, mut stats)
+        if f > 0 { lens_times.push(stats.cpu_ms) }
+    }
+    let (lp50, lp95) = compute_percentiles(lens_times.view_of())
+    let lfps = if lp50 > 0.01 { 1000.0 / lp50 } else { 0.0 }
+
+    // --- Golden Shot 1: SegmentedControl mid-slide Bevel-Safe LiquidLens + Persistent GlassTabBar at rest ---
+    seg.slide_spring.value = 0.62
     vitro_spike.host.VitroHost.clear_ui()
     reg.nodes.clear()
     let _ = vitro_spike.inspector.update_and_draw_mode_bar(mut gcfg, mut reg, inp, true, w.to_f32())
@@ -330,10 +381,10 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     push_draggable_pill(cfg, mcfg, mut reg, w.to_f32(), 960.0, 720.0, 0.0, 0.0, seg.cfg.selected_index)
     let _ = vitro_spike.inspector.update_and_draw_inspector(mut ist, mut cfg, mut mcfg, mut gcfg, mut reg, glass_meta, motion_meta, group_meta, inp)
     vitro_spike.inspector.draw_fps_hud(fps, p50, p95, true, backend_id, false)
-    vitro_spike.inspector.draw_status_toast(w.to_f32(), h.to_f32(), "v0.5.0 SegmentedControl Lens + TabBar", false)
+    vitro_spike.inspector.draw_status_toast(w.to_f32(), h.to_f32(), "v0.5.1 Bevel-Safe SegmentedControl Lens + TabBar", false)
     vitro_spike.host.VitroHost.render_frame(0, mut stats)
 
-    let shot1 = "${out_dir}/shot_v050_segmented_lens.png"
+    let shot1 = "${out_dir}/shot_v051_segmented_lens.png"
     let (ok1, msg1) = save_and_verify_png(shot1)
     std.sys.Stdio.eprintln("[vitro] ${msg1}")
     if !ok1 { vitro_spike.host.VitroHost.shutdown(); return 2 }
@@ -342,7 +393,7 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let layout_json = vitro_spike.meta.dump_layout_json(reg, w, h)
     std.sys.write_text(layout_path, layout_json)?
 
-    // --- Golden Shot 2: GlassTabBar Smooth-Min Droplet Necking Drag + Forest Tint ---
+    // --- Golden Shot 2: GlassTabBar Continuous Midpoint Necking Drag (slot=1.50) + Forest Tint ---
     ist.active_tab = 2
     let _ = vitro_spike.segmented.set_selected_index(mut seg, 2)
     seg.cfg.tint_variant = 2
@@ -354,9 +405,10 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     tabbar.cfg.tint_variant = 2
     tabbar.dragging = true
     tabbar.preview_index = 2
-    tabbar.droplet_spring.value = 1.62
+    tabbar.droplet_spring.value = 1.50
+    tabbar.page_spring.value = 1.65
     tabbar.lens_spring.value = 1.0
-    tabbar.neck_spring.value = 30.0
+    tabbar.neck_spring.value = 32.0
     tabbar.stretch_spring.value = 0.16
 
     vitro_spike.host.VitroHost.clear_ui()
@@ -372,15 +424,15 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     push_draggable_pill(cfg, mcfg, mut reg, w.to_f32(), 960.0, 720.0, 0.72, 1.0, seg.cfg.selected_index)
     let _ = vitro_spike.inspector.update_and_draw_inspector(mut ist, mut cfg, mut mcfg, mut gcfg, mut reg, glass_meta, motion_meta, group_meta, inp)
     vitro_spike.inspector.draw_fps_hud(fps, p50, p95, true, backend_id, false)
-    vitro_spike.inspector.draw_status_toast(w.to_f32(), h.to_f32(), "v0.5.0 TabBar Smooth-Min Neck Drag", false)
+    vitro_spike.inspector.draw_status_toast(w.to_f32(), h.to_f32(), "v0.5.1 Continuous TabBar Necking at Midpoint", false)
     vitro_spike.host.VitroHost.render_frame(0, mut stats)
 
-    let shot2 = "${out_dir}/shot_v050_tabbar_neck.png"
+    let shot2 = "${out_dir}/shot_v051_tabbar_neck.png"
     let (ok2, msg2) = save_and_verify_png(shot2)
     std.sys.Stdio.eprintln("[vitro] ${msg2}")
     if !ok2 { vitro_spike.host.VitroHost.shutdown(); return 3 }
 
-    // --- Golden Shot 3: Grid Mode (2x2) + Committed TabBar + All Components ---
+    // --- Golden Shot 3: Grid Mode (2x2) + Committed Persistent TabBar + All 6 Components ---
     gcfg.mode = 3
     gcfg.grid_cols = 2
     for i in 0..4 { btns[i].in_group = true }
@@ -392,6 +444,7 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     }
     tabbar.dragging = false
     tabbar.droplet_spring.value = 2.0
+    tabbar.page_spring.value = 2.0
     tabbar.lens_spring.value = 0.0
     tabbar.neck_spring.value = 0.0
     tabbar.stretch_spring.value = 0.0
@@ -409,10 +462,10 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     push_draggable_pill(cfg, mcfg, mut reg, w.to_f32(), 960.0, 720.0, 0.0, 0.0, seg.cfg.selected_index)
     let _ = vitro_spike.inspector.update_and_draw_inspector(mut ist, mut cfg, mut mcfg, mut gcfg, mut reg, glass_meta, motion_meta, group_meta, inp)
     vitro_spike.inspector.draw_fps_hud(fps, p50, p95, true, backend_id, false)
-    vitro_spike.inspector.draw_status_toast(w.to_f32(), h.to_f32(), "v0.5.0 Grid Mode + All 6 Components", false)
+    vitro_spike.inspector.draw_status_toast(w.to_f32(), h.to_f32(), "v0.5.1 Grid Mode + Persistent Glass + All 6 Components", false)
     vitro_spike.host.VitroHost.render_frame(0, mut stats)
 
-    let shot3 = "${out_dir}/shot_v050_grid_mode.png"
+    let shot3 = "${out_dir}/shot_v051_grid_mode.png"
     let (ok3, msg3) = save_and_verify_png(shot3)
     std.sys.Stdio.eprintln("[vitro] ${msg3}")
     if !ok3 { vitro_spike.host.VitroHost.shutdown(); return 4 }
@@ -420,9 +473,12 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let p50_s = vitro_spike.inspector.fmt_f32_2(p50)
     let p95_s = vitro_spike.inspector.fmt_f32_2(p95)
     let fps_s = vitro_spike.inspector.fmt_f32_2(fps)
-    let summary = "v050_instanced_1080p_cached_frames=${frame_times.len()},p50_ms=${p50_s},p95_ms=${p95_s},fps=${fps_s},backend_id=${backend_id},pills_rendered=22\n"
+    let lp50_s = vitro_spike.inspector.fmt_f32_2(lp50)
+    let lp95_s = vitro_spike.inspector.fmt_f32_2(lp95)
+    let lfps_s = vitro_spike.inspector.fmt_f32_2(lfps)
+    let summary = "v051_resting_1080p_cached_frames=${frame_times.len()},p50_ms=${p50_s},p95_ms=${p95_s},fps=${fps_s},backend_id=${backend_id},pills_rendered=22\nv051_active_2pass_lens_1080p_frames=${lens_times.len()},p50_ms=${lp50_s},p95_ms=${lp95_s},fps=${lfps_s},backend_id=${backend_id},pills_rendered=22\n"
     std.sys.write_text("${out_dir}/frame_times.csv", summary)?
-    std.sys.Stdio.eprintln("[vitro] Telemetry: ${summary}")
+    std.sys.Stdio.eprintln("[vitro] Telemetry:\n${summary}")
 
     vitro_spike.host.VitroHost.shutdown()
     0
@@ -472,7 +528,7 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
     let stats = vitro_spike.host.empty_stats()
     let last_backend: i32 = 0
     let shot_idx: i64 = 0
-    let toast_msg: str = "v0.5.0: Drag SegmentedControl & TabBar!"
+    let toast_msg: str = "v0.5.1: Drag or Long-Press TabBar & SegmentedControl!"
     let toast_err = false
     let hud_fps: f32 = 60.0
     let hud_p50: f32 = 16.67
@@ -484,13 +540,19 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
         if inp.should_close != 0 { break }
         if inp.resized != 0 {
             scene_dirty = 1
+            let new_w = inp.window_width.to_f32()
+            let new_h = inp.window_height.to_f32()
             let old_btn_clicks: Vec<i64> = []
             let old_btn_loading: Vec<bool> = []
             let old_btn_group: Vec<bool> = []
+            let old_btn_cx: Vec<f32> = []
+            let old_btn_cy: Vec<f32> = []
             for i in 0..btns.len() {
                 old_btn_clicks.push(btns[i].click_count)
                 old_btn_loading.push(btns[i].cfg.loading)
                 old_btn_group.push(btns[i].in_group)
+                old_btn_cx.push(btns[i].cx)
+                old_btn_cy.push(btns[i].cy)
             }
             let old_tg_vals: Vec<bool> = []
             for i in 0..tgs.len() { old_tg_vals.push(tgs[i].value) }
@@ -498,20 +560,45 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
             for i in 0..sls.len() { old_sl_vals.push(sls[i].cfg.value) }
             let old_seg_idx = seg.cfg.selected_index
             let old_tab_idx = tabbar.cfg.selected_index
+            let old_tab_badges: Vec<i32> = []
+            for i in 0..tabbar.tabs.len() { old_tab_badges.push(tabbar.tabs[i].badge_count) }
 
-            btns = build_demo_buttons(inp.window_width.to_f32(), inp.window_height.to_f32())
-            tgs = build_demo_toggles(inp.window_width.to_f32(), inp.window_height.to_f32())
-            sls = build_demo_sliders(inp.window_width.to_f32(), inp.window_height.to_f32())
-            seg = build_demo_segmented(inp.window_width.to_f32(), inp.window_height.to_f32())
-            tabbar = build_demo_tabbar(inp.window_width.to_f32(), inp.window_height.to_f32())
+            btns = build_demo_buttons(new_w, new_h)
+            tgs = build_demo_toggles(new_w, new_h)
+            sls = build_demo_sliders(new_w, new_h)
+            seg = build_demo_segmented(new_w, new_h)
+            tabbar = build_demo_tabbar(new_w, new_h)
 
+            let work_max_x = clamp_f32(new_w - 310.0 - 60.0, 120.0, new_w - 80.0)
+            let work_max_y = clamp_f32(new_h - 60.0, 120.0, new_h - 40.0)
             for i in 0..btns.len() {
                 if i < old_btn_clicks.len() {
                     btns[i].click_count = old_btn_clicks[i]
                     btns[i].cfg.loading = old_btn_loading[i]
                     btns[i].in_group = old_btn_group[i]
+                    // Preserve detached or Free-mode button positions clamped inside viewport
+                    if i < 4 && (!btns[i].in_group || gcfg.mode == 4) {
+                        let cx_c = clamp_f32(old_btn_cx[i], 64.0, work_max_x)
+                        let cy_c = clamp_f32(old_btn_cy[i], 76.0, work_max_y)
+                        btns[i].cx = cx_c
+                        btns[i].cy = cy_c
+                        btns[i].pos_spring.x.value = cx_c
+                        btns[i].pos_spring.x.target = cx_c
+                        btns[i].pos_spring.x.velocity = 0.0
+                        btns[i].pos_spring.y.value = cy_c
+                        btns[i].pos_spring.y.target = cy_c
+                        btns[i].pos_spring.y.velocity = 0.0
+                    }
                 }
             }
+            // Clamp floating draggable pill inside resized viewport
+            let px_c = clamp_f32(pill_spring.x.value, 140.0, clamp_f32(new_w - 310.0 - 138.0, 140.0, new_w - 140.0))
+            let py_c = clamp_f32(pill_spring.y.value, 110.0, clamp_f32(new_h - 70.0, 110.0, new_h - 70.0))
+            pill_spring.x.value = px_c
+            pill_spring.x.target = px_c
+            pill_spring.y.value = py_c
+            pill_spring.y.target = py_c
+
             for i in 0..tgs.len() {
                 if i < old_tg_vals.len() {
                     vitro_spike.toggle.set_toggle_value(mut tgs[i], old_tg_vals[i])
@@ -535,6 +622,13 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
             tabbar.preview_index = old_tab_idx
             tabbar.droplet_spring.value = old_tab_idx.to_f32()
             tabbar.droplet_spring.target = old_tab_idx.to_f32()
+            tabbar.page_spring.value = old_tab_idx.to_f32()
+            tabbar.page_spring.target = old_tab_idx.to_f32()
+            for i in 0..tabbar.tabs.len() {
+                if i < old_tab_badges.len() {
+                    tabbar.tabs[i].badge_count = old_tab_badges[i]
+                }
+            }
 
             clear_all_focus(mut btns, mut tgs, mut sls, mut seg, mut tabbar)
             let n_btns = btns.len()
@@ -560,7 +654,7 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
             tabbar = build_demo_tabbar(inp.window_width.to_f32(), inp.window_height.to_f32())
             focus_slot = 5
             reg.selected_id = "btn_prominent"
-            toast_msg = "Reset all v0.5.0 controls & presets"
+            toast_msg = "Reset all v0.5.1 controls & presets"
             toast_err = false
         }
         if inp.key_toggle_loading != 0 {
@@ -644,7 +738,7 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
             tabbar = build_demo_tabbar(inp.window_width.to_f32(), inp.window_height.to_f32())
             focus_slot = 5
             reg.selected_id = "btn_prominent"
-            toast_msg = "Reset all v0.5.0 controls & presets"
+            toast_msg = "Reset all v0.5.1 controls & presets"
             toast_err = false
         }
 
@@ -693,7 +787,11 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
                 reg.selected_id = tabbar.id.clone()
             }
         }
-        if tab_changed {
+        if tabbar.long_press_fired {
+            let t_lbl = tabbar.tabs[tabbar.cfg.selected_index.to_u64()].label
+            toast_msg = "Long-press ${t_lbl}: quick action & badge cleared"
+            toast_err = false
+        } else if tab_changed {
             let t_lbl = tabbar.tabs[tabbar.cfg.selected_index.to_u64()].label
             toast_msg = "Tab: ${t_lbl}"
             toast_err = false
@@ -741,7 +839,7 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.St
         let released_drop_idx: i64 = -1
         for i in 0..btns.len() {
             let block_this = consumed || ctrl_consumed || (btn_consumed && inp.mouse_just_pressed != 0) || (any_widget_drag && !btns[i].dragging && !btns[i].pointer_down)
-            let (fired, rel_drag) = vitro_spike.button.update_button(mut btns[i], inp, block_this, vel_x, vel_y)
+            let (fired, rel_drag) = vitro_spike.button.update_button(mut btns[i], inp, block_this, vel_x, vel_y, mcfg)
             if btns[i].pointer_down || btns[i].pressed || btns[i].dragging {
                 btn_consumed = true
                 if inp.mouse_just_pressed != 0 {

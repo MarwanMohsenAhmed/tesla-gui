@@ -129,14 +129,26 @@ pub fn edge_distance(a: GlassButtonState, b: GlassButtonState) -> f32 {
     0.5 * (r2 + sq / r2)
 }
 
+fn clamp_btn_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
 pub fn update_button(
     mut btn: GlassButtonState,
     inp: vitro_spike.host.VitroInput,
     ui_consumed: bool,
     vel_x: f32,
     vel_y: f32,
+    mcfg: vitro_spike.meta.MotionLensConfig,
 ) -> (bool, bool) {
     // Returns (activated_click, just_released_drag)
+    // Retune button hover & press spring speeds from MotionLensConfig presets (not only amplitude)
+    let resp_scale = clamp_btn_f32(mcfg.lens_expand_response / 0.22, 0.55, 1.65)
+    let hover_resp = clamp_btn_f32(0.24 * resp_scale, 0.12, 0.42)
+    let press_resp = clamp_btn_f32(0.19 * resp_scale, 0.10, 0.34)
+    let press_damp = clamp_btn_f32(mcfg.lens_expand_damping * 0.94, 0.48, 0.92)
+    vitro_spike.spring.retune_response(mut btn.hover_spring, hover_resp, 0.82)
+    vitro_spike.spring.retune_response(mut btn.press_spring, press_resp, press_damp)
     let h = size_height(btn.cfg.size)
     let hw = btn.width * 0.5
     let hh = h * 0.5
@@ -317,7 +329,7 @@ pub fn draw_button(
     let press_v = btn.press_spring.value * (mcfg.press_squish_amount / 0.05)
     let focus_v = btn.focus_spring.value
     let draw_cy = btn.cy - hover_v * 2.5
-    let eff_refraction = global_cfg.refraction_strength * (0.65 + 0.35 * mcfg.lens_refraction_gain)
+    let eff_refraction = global_cfg.refraction_strength * (0.65 + 0.35 * mcfg.lens_refraction_gain) * (1.0 + press_v * 0.35)
 
     // Render in smooth-min droplet group only when smooth_min_k > 0.5
     let eff_group: i32 = if btn.group_id == 1 && btn.smooth_min_k > 0.5 { 1 } else { 0 }

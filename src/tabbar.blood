@@ -1,12 +1,13 @@
 namespace vitro_spike.tabbar
 
-// Component #6: GlassTabBar (v0.5.0 — iOS Liquid Glass Floating Bottom Tab Bar)
+// Component #6: GlassTabBar (v0.5.1 — iOS Liquid Glass Floating Bottom Tab Bar)
 // - Floating glass capsule bar (group_id=0), 4-5 tabs, icon+label per tab, badge count support,
 //   selected state vibrancy, keyboard navigation (Left/Right + Tab focus).
-// - Active tab is a LiquidLens droplet (group_id=2, variant=2) that slides between tabs with
-//   smooth-min necking (smin_poly in fs_lens) while dragging across tabs.
-// - Dragging the active droplet across tabs previews selection (live vibrancy highlight);
-//   releasing commits the selection and triggers the page indicator change.
+// - Active tab is a persistent LiquidLens droplet (group_id=2, variant=2) with bevel-only
+//   gentle refraction (~6px) and a flat non-distorting interior so icons/labels/badges stay crisp.
+// - Continuous Bhaskara bell necking + continuous anchor_dx across the slot midpoint (no 0.49 snap).
+// - Long-press (>= 0.45s hold without drag) expands the lens, previews the tab, and clears its
+//   badge on release; spring-driven page_spring drives sliding page transitions.
 
 pub struct TabItem {
     pub id: str,
@@ -30,7 +31,12 @@ pub struct GlassTabBarState {
     pub focused: bool,
     pub press_start_x: f32,
     pub drag_slot: f32,
+    pub press_hold_sec: f32,
+    pub long_press_triggered: bool,
+    pub long_press_fired: bool,
+    pub long_press_index: i32,
     pub droplet_spring: vitro_spike.spring.Spring1D,
+    pub page_spring: vitro_spike.spring.Spring1D,
     pub lens_spring: vitro_spike.spring.Spring1D,
     pub neck_spring: vitro_spike.spring.Spring1D,
     pub stretch_spring: vitro_spike.spring.Spring1D,
@@ -44,6 +50,30 @@ fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
 
 fn abs_f32(v: f32) -> f32 {
     if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn floor_f32(v: f32) -> f32 {
+    let i = v.to_i64().to_f32()
+    if v < i { i - 1.0 } else { i }
+}
+
+// Continuous Bhaskara sine bell on fractional slot f in [0, 1):
+// 0 at integer tab centers, smooth peak of 1.0 right at midpoint f = 0.5.
+pub fn neck_bell(slot: f32) -> f32 {
+    let f = slot - floor_f32(slot)
+    let p = f * (1.0 - f)
+    let denom = 5.0 - 4.0 * p
+    if denom <= 0.001 { 0.0 } else { clamp_f32((16.0 * p) / denom, 0.0, 1.0) }
+}
+
+// Continuous anchor offset toward the straddled midpoint between floor(slot) and ceil(slot).
+// Passes smoothly through 0.0 at f = 0.5 with zero sign-flip discontinuity.
+pub fn neck_anchor_dx(slot: f32, tab_w: f32, max_slot: f32) -> f32 {
+    if slot <= 0.0 || slot >= max_slot {
+        return 0.0
+    }
+    let f = slot - floor_f32(slot)
+    clamp_f32((0.5 - f) * tab_w, -tab_w * 0.55, tab_w * 0.55)
 }
 
 pub fn tabbar_new(
@@ -78,7 +108,12 @@ pub fn tabbar_new(
         focused: false,
         press_start_x: 0.0,
         drag_slot: init_f,
+        press_hold_sec: 0.0,
+        long_press_triggered: false,
+        long_press_fired: false,
+        long_press_index: safe_idx,
         droplet_spring: vitro_spike.spring.preset_tab_droplet(init_f),
+        page_spring: vitro_spike.spring.preset_tab_droplet(init_f),
         lens_spring: vitro_spike.spring.preset_lens_expand(0.0),
         neck_spring: vitro_spike.spring.preset_tab_neck(0.0),
         stretch_spring: vitro_spike.spring.preset_stretch_decay(0.0),
@@ -95,6 +130,7 @@ pub fn set_selected_tab(mut tb: GlassTabBarState, idx: i32) -> bool {
     tb.preview_index = idx
     tb.drag_origin_index = idx
     vitro_spike.spring.retarget(mut tb.droplet_spring, idx.to_f32())
+    vitro_spike.spring.retarget(mut tb.page_spring, idx.to_f32())
     vitro_spike.spring.retarget_with_velocity(mut tb.lens_spring, 0.0, 7.5)
     true
 }
@@ -102,6 +138,7 @@ pub fn set_selected_tab(mut tb: GlassTabBarState, idx: i32) -> bool {
 pub fn is_tabbar_animating(tb: GlassTabBarState) -> bool {
     if tb.pressed || tb.dragging { return true }
     vitro_spike.spring.is_moving(tb.droplet_spring) ||
+    vitro_spike.spring.is_moving(tb.page_spring) ||
     vitro_spike.spring.is_moving(tb.lens_spring) ||
     vitro_spike.spring.is_moving(tb.neck_spring) ||
     vitro_spike.spring.is_moving(tb.stretch_spring) ||
@@ -116,14 +153,19 @@ pub fn update_tabbar(
     vel_x: f32,
     mcfg: vitro_spike.meta.MotionLensConfig,
 ) -> (bool, bool) {
+    tb.long_press_fired = false
+
     let slide_resp = clamp_f32(0.28 * (mcfg.toggle_slide_response / 0.26), 0.12, 0.48)
     let slide_damp = clamp_f32(mcfg.lens_expand_damping, 0.56, 0.90)
     vitro_spike.spring.retune_response(mut tb.droplet_spring, slide_resp, slide_damp)
+    vitro_spike.spring.retune_response(mut tb.page_spring, clamp_f32(slide_resp * 1.15, 0.16, 0.54), clamp_f32(slide_damp + 0.06, 0.68, 0.94))
     vitro_spike.spring.retune_response(mut tb.lens_spring, mcfg.lens_expand_response, mcfg.lens_expand_damping)
     vitro_spike.spring.retune_response(mut tb.stretch_spring, mcfg.stretch_decay_response, 0.70)
 
     let n = tb.tabs.len()
     if n == 0 { return (false, false) }
+    let n_i32 = n.to_i32()
+    let max_slot = (n - 1).to_f32()
     let tab_w = tb.width / n.to_f32()
 
     let inside = !ui_consumed &&
@@ -137,8 +179,12 @@ pub fn update_tabbar(
         tb.pressed = true
         tb.dragging = false
         tb.press_start_x = inp.mouse_x
+        tb.press_hold_sec = 0.0
+        tb.long_press_triggered = false
+        let pi = ((inp.mouse_x - tb.x) / tab_w).to_i64().to_i32()
+        tb.long_press_index = if pi < 0 { 0 } else if pi >= n_i32 { n_i32 - 1 } else { pi }
         tb.drag_origin_index = tb.cfg.selected_index
-        tb.drag_slot = clamp_f32(tb.droplet_spring.value, 0.0, (n - 1).to_f32())
+        tb.drag_slot = clamp_f32(tb.droplet_spring.value, 0.0, max_slot)
         tb.preview_index = tb.cfg.selected_index
         consumed = true
     }
@@ -148,38 +194,59 @@ pub fn update_tabbar(
         let dx = inp.mouse_x - tb.press_start_x
         if !tb.dragging && abs_f32(dx) > 5.0 {
             tb.dragging = true
+            tb.long_press_triggered = false
         }
         if tb.dragging {
             let raw_slot = (inp.mouse_x - tb.x) / tab_w - 0.5
-            tb.drag_slot = clamp_f32(raw_slot, -0.18, (n - 1).to_f32() + 0.18)
-            vitro_spike.spring.retarget(mut tb.droplet_spring, clamp_f32(tb.drag_slot, 0.0, (n - 1).to_f32()))
+            tb.drag_slot = clamp_f32(raw_slot, -0.18, max_slot + 0.18)
+            vitro_spike.spring.retarget(mut tb.droplet_spring, clamp_f32(tb.drag_slot, 0.0, max_slot))
             // Preview selection live while dragging across tabs (do NOT commit until release)
-            let p_idx = (clamp_f32(tb.drag_slot, 0.0, (n - 1).to_f32()) + 0.5).to_i64().to_i32()
-            tb.preview_index = if p_idx < 0 { 0 } else if p_idx >= n.to_i32() { n.to_i32() - 1 } else { p_idx }
+            let p_idx = (clamp_f32(tb.drag_slot, 0.0, max_slot) + 0.5).to_i64().to_i32()
+            tb.preview_index = if p_idx < 0 { 0 } else if p_idx >= n_i32 { n_i32 - 1 } else { p_idx }
             let st_t = clamp_f32(abs_f32(vel_x) * 0.00030 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
             vitro_spike.spring.retarget(mut tb.stretch_spring, st_t)
+        } else {
+            tb.press_hold_sec = tb.press_hold_sec + inp.dt_sec
+            if !tb.long_press_triggered && tb.press_hold_sec >= 0.45 {
+                tb.long_press_triggered = true
+                tb.preview_index = tb.long_press_index
+                vitro_spike.spring.retarget(mut tb.droplet_spring, tb.long_press_index.to_f32())
+                vitro_spike.spring.retarget_with_velocity(mut tb.lens_spring, 1.0, 5.5)
+            }
         }
     }
 
     if tb.pressed && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
         consumed = true
         let was_drag = tb.dragging
+        let was_lp = tb.long_press_triggered
         tb.pressed = false
         tb.dragging = false
+        tb.press_hold_sec = 0.0
+        tb.long_press_triggered = false
         let commit_idx = if was_drag {
             tb.preview_index
+        } else if was_lp {
+            tb.long_press_index
         } else {
             let ci = ((inp.mouse_x - tb.x) / tab_w).to_i64().to_i32()
-            if ci < 0 { 0 } else if ci >= n.to_i32() { n.to_i32() - 1 } else { ci }
+            if ci < 0 { 0 } else if ci >= n_i32 { n_i32 - 1 } else { ci }
         }
         if commit_idx != tb.cfg.selected_index {
             tb.cfg.selected_index = commit_idx
             changed = true
         }
+        if was_lp && !was_drag {
+            tb.long_press_fired = true
+            if tb.tabs[commit_idx.to_u64()].badge_count > 0 {
+                tb.tabs[commit_idx.to_u64()].badge_count = 0
+            }
+        }
         tb.preview_index = tb.cfg.selected_index
         tb.drag_origin_index = tb.cfg.selected_index
         let slot_vel = clamp_f32(vel_x / (tab_w * 1.5), -5.5, 5.5)
         vitro_spike.spring.retarget_with_velocity(mut tb.droplet_spring, tb.cfg.selected_index.to_f32(), slot_vel)
+        vitro_spike.spring.retarget(mut tb.page_spring, tb.cfg.selected_index.to_f32())
         if !was_drag && changed {
             vitro_spike.spring.retarget_with_velocity(mut tb.lens_spring, 0.0, 7.8)
         }
@@ -189,27 +256,24 @@ pub fn update_tabbar(
     if tb.focused && (inp.key_left != 0 || inp.key_right != 0) {
         let dir: i32 = if inp.key_right != 0 { 1 } else { -1 }
         let next = tb.cfg.selected_index + dir
-        if next >= 0 && next < n.to_i32() {
+        if next >= 0 && next < n_i32 {
             if set_selected_tab(mut tb, next) {
                 changed = true
             }
         }
     }
 
-    // Smooth-min necking between active droplet and nearest tab anchor while dragging across tabs
-    let nearest_slot = (clamp_f32(tb.droplet_spring.value, 0.0, (n - 1).to_f32()) + 0.5).to_i64().to_f32()
-    let dist_slots = abs_f32(tb.droplet_spring.value - nearest_slot)
-    let target_neck: f32 = if tb.dragging && dist_slots > 0.06 && dist_slots < 0.49 {
-        // Smooth bell peak when straddling the gap between two tabs
-        let u = clamp_f32((dist_slots - 0.06) / 0.24, 0.0, 1.0)
-        let ramp = u * u * (3.0 - 2.0 * u)
-        12.0 + ramp * 22.0
+    // Continuous smooth-min neck bell peaking smoothly at midpoint f = 0.5 between two tabs
+    let clamped_slot = clamp_f32(tb.droplet_spring.value, 0.0, max_slot)
+    let bell = neck_bell(clamped_slot)
+    let target_neck: f32 = if tb.dragging && bell > 0.03 {
+        bell * 32.0
     } else {
         0.0
     }
 
     let traveling = abs_f32(tb.droplet_spring.velocity) > 0.30 || abs_f32(tb.droplet_spring.value - tb.droplet_spring.target) > 0.06
-    let target_lens: f32 = if tb.pressed || tb.dragging || traveling { 1.0 } else { 0.0 }
+    let target_lens: f32 = if tb.pressed || tb.dragging || tb.long_press_triggered || traveling { 1.0 } else { 0.0 }
     let target_hover: f32 = if inside || tb.dragging { 1.0 } else { 0.0 }
     let target_focus: f32 = if tb.focused { 1.0 } else { 0.0 }
     if !tb.dragging {
@@ -223,6 +287,7 @@ pub fn update_tabbar(
     vitro_spike.spring.retarget(mut tb.focus_spring, target_focus)
 
     vitro_spike.spring.step(mut tb.droplet_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut tb.page_spring, inp.dt_sec)
     vitro_spike.spring.step(mut tb.lens_spring, inp.dt_sec)
     vitro_spike.spring.step(mut tb.neck_spring, inp.dt_sec)
     vitro_spike.spring.step(mut tb.stretch_spring, inp.dt_sec)
@@ -265,6 +330,7 @@ pub fn draw_tabbar(
 ) needs { vitro_spike.host.VitroHost } {
     let n = tb.tabs.len()
     if n == 0 { return }
+    let max_slot = (n - 1).to_f32()
     let tab_w = tb.width / n.to_f32()
     let (tr, tg, tb_c) = vitro_spike.segmented.tint_rgb(tb.cfg.tint_variant)
 
@@ -311,8 +377,8 @@ pub fn draw_tabbar(
         _pad0: 0.0, _pad1: 0.0,
     })
 
-    // 2. Tab icons, labels & badges (captured into ui_snap_tex when active droplet drags/glides!)
-    let active_idx = if tb.dragging { tb.preview_index } else { tb.cfg.selected_index }
+    // 2. Tab icons, labels & badges (captured into ui_snap_tex when active droplet drags/glides)
+    let active_idx = if tb.dragging || tb.long_press_triggered { tb.preview_index } else { tb.cfg.selected_index }
     for i in 0..n {
         let tx = tb.x + i.to_f32() * tab_w
         let item = tb.tabs[i]
@@ -350,22 +416,25 @@ pub fn draw_tabbar(
         }
     }
 
-    // 3. Active Tab LiquidLens Droplet with smooth-min necking (group_id = 2, variant = 2)
+    // 3. Active Tab LiquidLens Droplet with continuous smooth-min necking (group_id = 2, variant = 2)
     let pad: f32 = 5.0
     let drop_w = tab_w - pad * 2.0
     let drop_h = tb.height - pad * 2.0
-    let clamped_slot = clamp_f32(tb.droplet_spring.value, -0.18, (n - 1).to_f32() + 0.18)
+    let clamped_slot = clamp_f32(tb.droplet_spring.value, -0.18, max_slot + 0.18)
     let drop_cx = tb.x + (clamped_slot + 0.5) * tab_w
     let drop_cy = tb.y + tb.height * 0.5
 
-    // Anchor offset toward nearest tab slot for smooth-min neck bridge during drag
-    let nearest_slot = (clamp_f32(tb.droplet_spring.value, 0.0, (n - 1).to_f32()) + 0.5).to_i64().to_f32()
-    let anchor_cx = tb.x + (nearest_slot + 0.5) * tab_w
-    let anchor_dx = clamp_f32(anchor_cx - drop_cx, -tab_w * 0.85, tab_w * 0.85)
+    // Continuous midpoint anchor offset (zero discontinuity at f = 0.5)
+    let anchor_dx = neck_anchor_dx(clamp_f32(tb.droplet_spring.value, 0.0, max_slot), tab_w, max_slot)
     let neck_k = clamp_f32(tb.neck_spring.value, 0.0, 36.0)
 
-    let lens_amt = clamp_f32(tb.lens_spring.value, 0.0, 1.15)
+    let lp_boost: f32 = if tb.long_press_triggered { 0.15 } else { 0.0 }
+    let lens_amt = clamp_f32(tb.lens_spring.value + lp_boost, 0.0, 1.15)
     let vel_stretch = clamp_f32(tb.stretch_spring.value + abs_f32(tb.droplet_spring.velocity) * 0.018 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
+
+    // Bevel-only gentle refraction (~6px) so icons, labels, and badges stay razor-crisp mid-slide
+    let cap_refract = clamp_f32(6.0 * mcfg.lens_refraction_gain, 3.0, 8.5)
+    let rim_i: f32 = if tb.long_press_triggered { 1.65 } else { 1.48 }
 
     vitro_spike.host.VitroHost.push_pill(vitro_spike.host.VitroGlassPill {
         cx: drop_cx,
@@ -373,11 +442,11 @@ pub fn draw_tabbar(
         half_w: drop_w * 0.5,
         half_h: drop_h * 0.5,
         radius: drop_h * 0.5,
-        refraction_strength: glass_cfg.refraction_strength * mcfg.lens_refraction_gain,
-        bevel_width_px: 13.0,
+        refraction_strength: cap_refract,
+        bevel_width_px: 7.5,
         blur_mix: 0.0,
-        rim_intensity: 1.52,
-        dispersion: glass_cfg.dispersion * 1.20,
+        rim_intensity: rim_i,
+        dispersion: glass_cfg.dispersion * 0.55,
         tint_alpha: 0.24,
         clarity: neck_k,
         press_amount: lens_amt,
@@ -389,7 +458,7 @@ pub fn draw_tabbar(
         tint_b: tb_c,
         smooth_min_k: vel_stretch,
         variant: 2,
-        selected: if reg.selected_id == tb.id { 1 } else { 0 },
+        selected: 0,
         disabled: 0,
         group_id: 2,
     })

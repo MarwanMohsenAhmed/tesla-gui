@@ -184,11 +184,13 @@ typedef struct BlurUniformsGPU {
     uint32_t mode;
 } BlurUniformsGPU;
 
+#define VITRO_MAX_GROUP_CLUSTERS 8
 typedef struct GlassUniformsGPU {
     float res_x, res_y;
     uint32_t pill_count;
-    uint32_t group_count;
-    float group_min_x, group_min_y, group_max_x, group_max_y;
+    uint32_t group_cluster_count;
+    float group_bboxes[VITRO_MAX_GROUP_CLUSTERS][4];
+    uint32_t group_masks[VITRO_MAX_GROUP_CLUSTERS];
     VitroGlassPill pills[VITRO_MAX_PILLS];
 } GlassUniformsGPU;
 
@@ -350,7 +352,7 @@ static int init_win32_window(int32_t w, int32_t h) {
     RECT rc = {0, 0, w, h};
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
     G.hwnd = CreateWindowExA(0, wc.lpszClassName,
-        "vitro v0.5.0 - Liquid Glass UI (Freedom Modes + Real-Refraction LiquidLens)",
+        "vitro v0.5.1 - Liquid Glass UI (Bevel-Safe Lens + Continuous Neck + Per-Cluster Free)",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top,
         NULL, NULL, G.hinst, NULL);
@@ -884,7 +886,7 @@ void vitro_host_poll_input(VitroInput* out_input) {
 
 void vitro_host_clear_ui(void) {
     G.glass_cpu.pill_count = 0;
-    G.glass_cpu.group_count = 0;
+    G.glass_cpu.group_cluster_count = 0;
     G.ui_cpu.rect_count = 0;
     G.ui_cpu.glyph_count = 0;
 }
@@ -923,33 +925,80 @@ static void prepare_uniforms_and_group_bbox(void) {
     G.glass_cpu.res_x = (float)G.width; G.glass_cpu.res_y = (float)G.height;
     G.ui_cpu.res_x = (float)G.width;    G.ui_cpu.res_y = (float)G.height;
 
-    float min_x = 1e9f, min_y = 1e9f, max_x = -1e9f, max_y = -1e9f;
-    uint32_t gcnt = 0;
+    /* Per-cluster connected-component union bboxes for group_id == 1 pills.
+     * Prevents Free-mode detached clusters from creating a giant screen-spanning quad. */
+    float p_bb[VITRO_MAX_PILLS][4];
+    uint32_t p_mask[VITRO_MAX_PILLS];
+    int p_alive[VITRO_MAX_PILLS];
+    uint32_t c_cnt = 0;
+
     for (uint32_t i = 0; i < G.glass_cpu.pill_count; i++) {
         const VitroGlassPill* p = &G.glass_cpu.pills[i];
         if (p->group_id == 1) {
-            float pad = p->smooth_min_k * 0.30f + 28.0f;
-            float x0 = p->cx - p->half_w * 1.12f - pad;
-            float y0 = p->cy - p->half_h * 1.12f - pad;
-            float x1 = p->cx + p->half_w * 1.12f + pad;
-            float y1 = p->cy + p->half_h * 1.12f + pad;
-            if (x0 < min_x) min_x = x0;
-            if (y0 < min_y) min_y = y0;
-            if (x1 > max_x) max_x = x1;
-            if (y1 > max_y) max_y = y1;
-            gcnt++;
+            float pad = p->smooth_min_k * 0.30f + 26.0f;
+            p_bb[c_cnt][0] = p->cx - p->half_w * 1.12f - pad;
+            p_bb[c_cnt][1] = p->cy - p->half_h * 1.12f - pad;
+            p_bb[c_cnt][2] = p->cx + p->half_w * 1.12f + pad;
+            p_bb[c_cnt][3] = p->cy + p->half_h * 1.12f + pad;
+            p_mask[c_cnt] = (1u << i);
+            p_alive[c_cnt] = 1;
+            c_cnt++;
         }
     }
-    G.glass_cpu.group_count = gcnt;
-    if (gcnt > 0) {
-        G.glass_cpu.group_min_x = min_x < 0.0f ? 0.0f : min_x;
-        G.glass_cpu.group_min_y = min_y < 0.0f ? 0.0f : min_y;
-        G.glass_cpu.group_max_x = max_x > (float)G.width  ? (float)G.width  : max_x;
-        G.glass_cpu.group_max_y = max_y > (float)G.height ? (float)G.height : max_y;
-    } else {
-        G.glass_cpu.group_min_x = 0.0f; G.glass_cpu.group_min_y = 0.0f;
-        G.glass_cpu.group_max_x = 0.0f; G.glass_cpu.group_max_y = 0.0f;
+
+    int merged = 1;
+    while (merged) {
+        merged = 0;
+        for (uint32_t a = 0; a < c_cnt; a++) {
+            if (!p_alive[a]) continue;
+            for (uint32_t b = a + 1; b < c_cnt; b++) {
+                if (!p_alive[b]) continue;
+                int overlap = !(p_bb[a][2] < p_bb[b][0] || p_bb[b][2] < p_bb[a][0] ||
+                                p_bb[a][3] < p_bb[b][1] || p_bb[b][3] < p_bb[a][1]);
+                if (overlap) {
+                    if (p_bb[b][0] < p_bb[a][0]) p_bb[a][0] = p_bb[b][0];
+                    if (p_bb[b][1] < p_bb[a][1]) p_bb[a][1] = p_bb[b][1];
+                    if (p_bb[b][2] > p_bb[a][2]) p_bb[a][2] = p_bb[b][2];
+                    if (p_bb[b][3] > p_bb[a][3]) p_bb[a][3] = p_bb[b][3];
+                    p_mask[a] |= p_mask[b];
+                    p_alive[b] = 0;
+                    merged = 1;
+                }
+            }
+        }
     }
+
+    uint32_t out_cnt = 0;
+    for (uint32_t i = 0; i < VITRO_MAX_GROUP_CLUSTERS; i++) {
+        G.glass_cpu.group_bboxes[i][0] = 0.0f;
+        G.glass_cpu.group_bboxes[i][1] = 0.0f;
+        G.glass_cpu.group_bboxes[i][2] = 0.0f;
+        G.glass_cpu.group_bboxes[i][3] = 0.0f;
+        G.glass_cpu.group_masks[i] = 0u;
+    }
+    for (uint32_t a = 0; a < c_cnt; a++) {
+        if (!p_alive[a]) continue;
+        float x0 = p_bb[a][0] < 0.0f ? 0.0f : p_bb[a][0];
+        float y0 = p_bb[a][1] < 0.0f ? 0.0f : p_bb[a][1];
+        float x1 = p_bb[a][2] > (float)G.width  ? (float)G.width  : p_bb[a][2];
+        float y1 = p_bb[a][3] > (float)G.height ? (float)G.height : p_bb[a][3];
+        if (out_cnt < VITRO_MAX_GROUP_CLUSTERS) {
+            G.glass_cpu.group_bboxes[out_cnt][0] = x0;
+            G.glass_cpu.group_bboxes[out_cnt][1] = y0;
+            G.glass_cpu.group_bboxes[out_cnt][2] = x1;
+            G.glass_cpu.group_bboxes[out_cnt][3] = y1;
+            G.glass_cpu.group_masks[out_cnt] = p_mask[a];
+            out_cnt++;
+        } else {
+            uint32_t last = VITRO_MAX_GROUP_CLUSTERS - 1;
+            if (x0 < G.glass_cpu.group_bboxes[last][0]) G.glass_cpu.group_bboxes[last][0] = x0;
+            if (y0 < G.glass_cpu.group_bboxes[last][1]) G.glass_cpu.group_bboxes[last][1] = y0;
+            if (x1 > G.glass_cpu.group_bboxes[last][2]) G.glass_cpu.group_bboxes[last][2] = x1;
+            if (y1 > G.glass_cpu.group_bboxes[last][3]) G.glass_cpu.group_bboxes[last][3] = y1;
+            G.glass_cpu.group_masks[last] |= p_mask[a];
+        }
+    }
+    G.glass_cpu.group_cluster_count = out_cnt;
 
     wgpuQueueWriteBuffer(G.queue, G.glass_ubo, 0, &G.glass_cpu, sizeof(GlassUniformsGPU));
     size_t hdr_and_rects = offsetof(UiStorageGPU, rects) + (size_t)G.ui_cpu.rect_count * sizeof(VitroUiRect);
@@ -978,13 +1027,22 @@ static void run_fs_pass(WGPUCommandEncoder enc, WGPUTextureView target, WGPURend
     wgpuRenderPassEncoderRelease(rp);
 }
 
+static void release_ui_snap_target(void) {
+    if (G.ui_snap_blit_bg) { wgpuBindGroupRelease(G.ui_snap_blit_bg); G.ui_snap_blit_bg = NULL; }
+    if (G.lens_bg)         { wgpuBindGroupRelease(G.lens_bg);         G.lens_bg = NULL; }
+    if (G.ui_snap_view)    { wgpuTextureViewRelease(G.ui_snap_view);  G.ui_snap_view = NULL; }
+    if (G.ui_snap_tex)     { wgpuTextureRelease(G.ui_snap_tex);       G.ui_snap_tex = NULL; }
+}
+
 static void ensure_ui_snap_target(void) {
     if (G.ui_snap_tex && G.ui_snap_view && G.ui_snap_blit_bg && G.lens_bg) return;
+    /* Partial-init leak guard: release any surviving handles before retrying */
+    release_ui_snap_target();
     uint32_t w = (uint32_t)G.width, h = (uint32_t)G.height;
     G.ui_snap_tex = make_rt_tex(w, h, G.surface_format, 0);
-    if (!G.ui_snap_tex) return;
+    if (!G.ui_snap_tex) { release_ui_snap_target(); return; }
     G.ui_snap_view = wgpuTextureCreateView(G.ui_snap_tex, NULL);
-    if (!G.ui_snap_view) return;
+    if (!G.ui_snap_view) { release_ui_snap_target(); return; }
     {
         WGPUBindGroupEntry be[2] = { WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT };
         be[0].binding = 0; be[0].textureView = G.ui_snap_view;
@@ -993,6 +1051,7 @@ static void ensure_ui_snap_target(void) {
         bd.layout = G.blit_bgl; bd.entryCount = 2; bd.entries = be;
         G.ui_snap_blit_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
     }
+    if (!G.ui_snap_blit_bg) { release_ui_snap_target(); return; }
     {
         WGPUBindGroupEntry ge[4] = {
             WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
@@ -1006,6 +1065,7 @@ static void ensure_ui_snap_target(void) {
         gd.layout = G.glass_bgl; gd.entryCount = 4; gd.entries = ge;
         G.lens_bg = wgpuDeviceCreateBindGroup(G.device, &gd);
     }
+    if (!G.lens_bg) { release_ui_snap_target(); return; }
 }
 
 /* Composite pass:
@@ -1047,11 +1107,11 @@ static void run_composite_pass(WGPUCommandEncoder enc, WGPUTextureView target) {
         wgpuRenderPassEncoderDraw(rp, 6, G.glass_cpu.pill_count, 0, 0);
     }
 
-    /* 3. Tight union bounding-box quad for joinable water-droplet group (group_id == 1) */
-    if (G.glass_cpu.group_count > 0) {
+    /* 3. Per-cluster tight bounding-box quads for joinable water-droplet clusters (group_id == 1) */
+    if (G.glass_cpu.group_cluster_count > 0) {
         wgpuRenderPassEncoderSetPipeline(rp, G.glass_grp_pipe);
         wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
-        wgpuRenderPassEncoderDraw(rp, 6, 1, 0, 0);
+        wgpuRenderPassEncoderDraw(rp, 6, G.glass_cpu.group_cluster_count, 0, 0);
     }
 
     /* 4. Instanced UI rects (1 tight quad per rect, zero loop in fragment) */

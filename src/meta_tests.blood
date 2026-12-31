@@ -65,26 +65,27 @@ test "apple_spring_interruptible_retarget_and_120hz_invariance" {
 }
 
 test "glass_button_state_machine_and_droplet_drag" {
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
     let btn = vitro_spike.button.button_new("b1", "Go", 1, 100.0, 100.0, 120.0, 2, 1, 0, false, false, 0, 0.0)
     let inp = vitro_spike.host.empty_input()
     inp.mouse_x = 100.0
     inp.mouse_y = 100.0
     inp.dt_sec = 0.0166667
 
-    let (fired1, _) = vitro_spike.button.update_button(mut btn, inp, false, 0.0, 0.0)
+    let (fired1, _) = vitro_spike.button.update_button(mut btn, inp, false, 0.0, 0.0, mcfg)
     assert !fired1
     assert btn.hovered
 
     inp.mouse_down = 1
     inp.mouse_just_pressed = 1
-    let (fired2, _) = vitro_spike.button.update_button(mut btn, inp, false, 0.0, 0.0)
+    let (fired2, _) = vitro_spike.button.update_button(mut btn, inp, false, 0.0, 0.0, mcfg)
     assert !fired2
     assert btn.pressed
 
     inp.mouse_down = 0
     inp.mouse_just_pressed = 0
     inp.mouse_just_released = 1
-    let (fired3, _) = vitro_spike.button.update_button(mut btn, inp, false, 0.0, 0.0)
+    let (fired3, _) = vitro_spike.button.update_button(mut btn, inp, false, 0.0, 0.0, mcfg)
     assert fired3
     assert btn.click_count == 1
 
@@ -96,15 +97,15 @@ test "glass_button_state_machine_and_droplet_drag" {
     inp.mouse_down = 1
     inp.mouse_just_pressed = 1
     inp.mouse_just_released = 0
-    let _ = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0)
+    let _ = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0, mcfg)
     inp.mouse_just_pressed = 0
     inp.mouse_x = 340.0
     inp.mouse_y = 160.0
-    let _ = vitro_spike.button.update_button(mut drop, inp, false, 200.0, 200.0)
+    let _ = vitro_spike.button.update_button(mut drop, inp, false, 200.0, 200.0, mcfg)
     assert drop.dragging
     inp.mouse_down = 0
     inp.mouse_just_released = 1
-    let (fired_d, rel_d) = vitro_spike.button.update_button(mut drop, inp, false, 200.0, 200.0)
+    let (fired_d, rel_d) = vitro_spike.button.update_button(mut drop, inp, false, 200.0, 200.0, mcfg)
     assert !fired_d
     assert rel_d
 
@@ -339,6 +340,7 @@ test "v041_slider_negative_and_fractional_rounding" {
 }
 
 test "v041_button_zero_dead_zone_and_adaptive_dock_k" {
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
     // 5.5px travel on draggable button must still fire click (no 5..8px dead zone)
     let drop = vitro_spike.button.button_new("d_dz", "Tune", 6, 300.0, 128.0, 100.0, 0, 1, 0, false, false, 1, 26.0)
     let inp = vitro_spike.host.empty_input()
@@ -347,14 +349,14 @@ test "v041_button_zero_dead_zone_and_adaptive_dock_k" {
     inp.mouse_y = 128.0
     inp.mouse_down = 1
     inp.mouse_just_pressed = 1
-    let _ = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0)
+    let _ = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0, mcfg)
     inp.mouse_just_pressed = 0
     inp.mouse_x = 305.5
-    let _ = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0)
+    let _ = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0, mcfg)
     assert !drop.dragging
     inp.mouse_down = 0
     inp.mouse_just_released = 1
-    let (fired, rel) = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0)
+    let (fired, rel) = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0, mcfg)
     assert fired && !rel
 
     // Adaptive k: docked at rest uses <= 26.0; dragging/stretching boosts > 50.0
@@ -441,7 +443,8 @@ test "v050_segmented_control_meta_ops_and_disabled_skip" {
     assert smeta.props.len() == 2
     let ok_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "seg_tint", prop: "selected_index", num_value: 2.0, str_value: "" }
     assert vitro_spike.ops.validate_prop_op(smeta, ok_op) is .None
-    let bad_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "seg_tint", prop: "selected_index", num_value: 7.0, str_value: "" }
+    // Aligned max_val = 3.0 for 4 segments: index 4 must be rejected
+    let bad_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "seg_tint", prop: "selected_index", num_value: 4.0, str_value: "" }
     assert vitro_spike.ops.validate_prop_op(smeta, bad_op) is .Some(_)
 
     let items: Vec<vitro_spike.segmented.SegmentItem> = []
@@ -551,4 +554,92 @@ test "v050_tabbar_meta_ops_drag_preview_commit_and_necking" {
     inp.key_right = 1
     let (kch, _) = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
     assert kch && tb.cfg.selected_index == 3
+}
+
+test "v051_tabbar_continuous_midpoint_neck_and_anchor" {
+    // Bell peaks smoothly at f = 0.5 with zero 0.49 drop and symmetric shoulders
+    let b00 = vitro_spike.tabbar.neck_bell(1.00)
+    let b49 = vitro_spike.tabbar.neck_bell(1.49)
+    let b50 = vitro_spike.tabbar.neck_bell(1.50)
+    let b51 = vitro_spike.tabbar.neck_bell(1.51)
+    assert b00 < 0.01
+    assert b50 > 0.99
+    assert b49 > 0.98 && b51 > 0.98
+    let sym = if b49 > b51 { b49 - b51 } else { b51 - b49 }
+    assert sym < 0.005
+
+    // Continuous anchor_dx crosses 0.0 smoothly at f = 0.5 (no sign-flip jump)
+    let dx49 = vitro_spike.tabbar.neck_anchor_dx(1.49, 100.0, 4.0)
+    let dx50 = vitro_spike.tabbar.neck_anchor_dx(1.50, 100.0, 4.0)
+    let dx51 = vitro_spike.tabbar.neck_anchor_dx(1.51, 100.0, 4.0)
+    assert dx49 > 0.5 && dx49 < 1.5
+    assert dx50 > -0.01 && dx50 < 0.01
+    assert dx51 < -0.5 && dx51 > -1.5
+}
+
+test "v051_tabbar_long_press_and_sliding_page_spring" {
+    let tabs: Vec<vitro_spike.tabbar.TabItem> = []
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t0", label: "Home",    icon_kind: 1, badge_count: 0 })
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t1", label: "Explore", icon_kind: 2, badge_count: 0 })
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t2", label: "Inbox",   icon_kind: 3, badge_count: 5 })
+    let tb = vitro_spike.tabbar.tabbar_new("tb_lp", 100.0, 600.0, 300.0, 56.0, move tabs, 0, 0)
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+
+    // Hold on Inbox (tab 2, x=350) for 0.50s without dragging
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.05
+    inp.mouse_x = 350.0
+    inp.mouse_y = 628.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    for _ in 0..10 {
+        let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    }
+    assert tb.long_press_triggered
+    assert tb.preview_index == 2
+    assert tb.lens_spring.value > 0.5
+
+    // Release fires long-press quick action, commits tab 2, clears badge, and retargets page_spring
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (ch, _) = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    assert ch && tb.cfg.selected_index == 2
+    assert tb.long_press_fired
+    assert tb.tabs[2].badge_count == 0
+    assert tb.page_spring.target == 2.0
+    assert vitro_spike.tabbar.is_tabbar_animating(tb)
+}
+
+test "v051_motion_presets_change_glass_button_spring_speed" {
+    let calm = vitro_spike.meta.preset_motion_calm()
+    let express = vitro_spike.meta.preset_motion_expressive()
+    let b_calm = vitro_spike.button.button_new("bc", "Play", 1, 100.0, 100.0, 120.0, 0, 1, 0, false, false, 0, 0.0)
+    let b_exp = vitro_spike.button.button_new("be", "Play", 1, 100.0, 100.0, 120.0, 0, 1, 0, false, false, 0, 0.0)
+
+    let inp = vitro_spike.host.empty_input()
+    inp.mouse_x = 100.0
+    inp.mouse_y = 100.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    inp.dt_sec = 0.0166667
+
+    let _ = vitro_spike.button.update_button(mut b_calm, inp, false, 0.0, 0.0, calm)
+    let _ = vitro_spike.button.update_button(mut b_exp, inp, false, 0.0, 0.0, express)
+    // Expressive preset must retune GlassButton press/hover springs to higher stiffness than Calm
+    assert b_exp.press_spring.stiffness > b_calm.press_spring.stiffness
+    assert b_exp.hover_spring.stiffness > b_calm.hover_spring.stiffness
+}
+
+test "v051_toast_box_autosize_and_truncation" {
+    let (w_short, t_short) = vitro_spike.inspector.format_toast_box(1280.0, "Tint: Ocean")
+    assert w_short >= 220.0 && w_short <= 480.0
+    assert t_short == "Tint: Ocean"
+
+    let long_msg = "This is a deliberately very long status toast notification message that would otherwise overflow a fixed 300px toast pill"
+    let (w_long, t_long) = vitro_spike.inspector.format_toast_box(1280.0, long_msg)
+    assert w_long <= 480.0
+    assert t_long.len() < long_msg.len()
+    assert t_long.ends_with("...")
 }
