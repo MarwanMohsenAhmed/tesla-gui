@@ -144,7 +144,7 @@ pub fn update_button(
 ) -> (bool, bool) {
     let resp_scale = clamp_btn_f32(mcfg.lens_expand_response / 0.22, 0.55, 1.65)
     let hover_resp = clamp_btn_f32(0.24 * resp_scale, 0.12, 0.42)
-    let press_resp = clamp_btn_f32(0.19 * resp_scale, 0.10, 0.34)
+    let press_resp = clamp_btn_f32(0.16 * resp_scale, 0.09, 0.30)
     let press_damp = clamp_btn_f32(mcfg.lens_expand_damping * 0.94, 0.48, 0.92)
     vitro_spike.spring.retune_response(mut btn.hover_spring, hover_resp, 0.82)
     vitro_spike.spring.retune_response(mut btn.press_spring, press_resp, press_damp)
@@ -325,38 +325,36 @@ pub fn draw_button(
     let press_v = btn.press_spring.value * (mcfg.press_squish_amount / 0.05)
     let focus_v = btn.focus_spring.value
     let draw_cy = btn.cy - hover_v * 2.5
-    let eff_refraction = global_cfg.refraction_strength * (0.65 + 0.35 * mcfg.lens_refraction_gain) * (1.0 + press_v * 0.35)
-
     let eff_group: i32 = if btn.group_id == 1 && btn.smooth_min_k > 0.5 { 1 } else { 0 }
-
-    vitro_spike.host.VitroHost.push_pill(vitro_spike.host.VitroGlassPill {
-        cx: btn.cx,
-        cy: btn.cy,
-        half_w: hw,
-        half_h: hh,
-        radius: btn.cfg.corner_radius,
-        refraction_strength: eff_refraction,
-        bevel_width_px: global_cfg.bevel_width_px * 0.72,
-        blur_mix: global_cfg.blur_mix,
-        rim_intensity: global_cfg.rim_intensity,
-        dispersion: global_cfg.dispersion,
-        tint_alpha: global_cfg.tint_alpha,
-        clarity: global_cfg.clarity,
-        press_amount: press_v,
-        hover_amount: hover_v,
-        focus_amount: focus_v,
-        loading_phase: load_p,
-        tint_r: tr,
-        tint_g: tg,
-        tint_b: tb,
-        smooth_min_k: btn.smooth_min_k,
-        variant: btn.cfg.variant,
-        selected: is_sel,
-        disabled: dis_i,
-        group_id: eff_group,
-    })
+    let mat_id = match btn.cfg.variant {
+        1 => vitro_spike.material.mat_clear(),
+        2 => vitro_spike.material.mat_prominent(),
+        3 => vitro_spike.material.mat_prominent(),
+        _ => vitro_spike.material.mat_regular(),
+    }
+    let pill = vitro_spike.material.build_glass_pill(
+        mat_id, global_cfg,
+        btn.cx, btn.cy, hw, hh, btn.cfg.corner_radius,
+        tr, tg, tb,
+        press_v, hover_v, focus_v, load_p,
+        btn.smooth_min_k, is_sel, dis_i, eff_group,
+    )
+    pill.refraction_strength = pill.refraction_strength * (0.70 + 0.30 * mcfg.lens_refraction_gain)
+    vitro_spike.host.VitroHost.push_pill(pill)
 
     let is_tinted = btn.cfg.variant == 2 || btn.cfg.variant == 3
+    // Soft Tahoe luminance veil keeps button labels legible across high-contrast light quads
+    if !is_tinted && !btn.cfg.disabled {
+        let vx = btn.cx - hw + 1.5
+        let vy = draw_cy - hh + 1.5
+        let va: f32 = if btn.cx < win_w * 0.5 { 0.88 } else { 0.42 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: vx, y: vy, w: btn.width - 3.0, h: h - 3.0, radius: btn.cfg.corner_radius - 1.5,
+            r: 0.96, g: 0.97, b: 1.00, a: if btn.cfg.variant == 1 { 0.34 * va } else { 0.48 * va },
+            border_px: 1.0, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.28 + 0.20 * hover_v,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
     let on_light_bg = btn.cx < win_w * 0.5 && !is_tinted
     let alpha: f32 = if btn.cfg.disabled { 0.46 } else { 0.96 }
     let fg_r: f32 = if on_light_bg { 0.08 } else { 0.98 }
