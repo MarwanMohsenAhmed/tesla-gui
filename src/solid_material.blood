@@ -1,0 +1,793 @@
+namespace vitro_spike.solid_material
+
+// Shared SolidMaterial Token System (Ship Round 1, Stage 4 — Solid Twins)
+// Single source of truth for macOS Sequoia (macOS 15) / iOS 18 era solid UI style:
+// - 100% opaque surface and button fills (vibrancy-free, zero backdrop blur, zero refraction,
+//   zero chromatic dispersion, zero VitroHost.push_pill glass passes)
+// - Subtle 1px hairline borders calibrated for both Dark and Light appearances
+// - Authentic Apple System Accent prominent blue (#007AFF light / #0A84FF dark) and
+//   System Destructive red (#FF3B30 light / #FF453A dark)
+// - Subtle opaque hover/press state overlays and macOS Sequoia 1px top inner highlight
+// - Grounded two-layer elevation + contact shadow and contrast-safe Apple HIG outer focus ring
+
+// SolidSurface semantic variants (0..4)
+pub const SOLID_SURFACE_PRIMARY: i32 = 0
+pub const SOLID_SURFACE_SECONDARY: i32 = 1
+pub const SOLID_SURFACE_PROMINENT: i32 = 2
+pub const SOLID_SURFACE_ELEVATED: i32 = 3
+pub const SOLID_SURFACE_PLAIN: i32 = 4
+
+// SolidButton semantic variants (0..3)
+pub const SOLID_BTN_DEFAULT: i32 = 0
+pub const SOLID_BTN_BORDERLESS: i32 = 1
+pub const SOLID_BTN_PROMINENT: i32 = 2
+pub const SOLID_BTN_DESTRUCTIVE: i32 = 3
+
+// Backdrop luminance threshold where Sequoia/iOS 18 solid style switches Dark -> Light appearance.
+pub const SOLID_LIGHT_APPEARANCE_THRESHOLD: f32 = 0.56
+
+// Authentic macOS Sequoia / iOS 18 System Accent Blue (#007AFF light / #0A84FF dark)
+pub const ACCENT_LIGHT_R: f32 = 0.000
+pub const ACCENT_LIGHT_G: f32 = 0.478
+pub const ACCENT_LIGHT_B: f32 = 1.000
+
+pub const ACCENT_DARK_R: f32 = 0.039
+pub const ACCENT_DARK_G: f32 = 0.518
+pub const ACCENT_DARK_B: f32 = 1.000
+
+// Authentic macOS Sequoia / iOS 18 System Destructive Red (#FF3B30 light / #FF453A dark)
+pub const DESTRUCTIVE_LIGHT_R: f32 = 1.000
+pub const DESTRUCTIVE_LIGHT_G: f32 = 0.231
+pub const DESTRUCTIVE_LIGHT_B: f32 = 0.188
+
+pub const DESTRUCTIVE_DARK_R: f32 = 1.000
+pub const DESTRUCTIVE_DARK_G: f32 = 0.271
+pub const DESTRUCTIVE_DARK_B: f32 = 0.227
+
+// Default Sequoia / iOS 18 solid shadow tokens (tighter & crisper than Liquid Glass)
+pub const SOLID_SHADOW_AMB_OPACITY: f32 = 0.08
+pub const SOLID_SHADOW_AMB_SPREAD_PX: f32 = 2.0
+pub const SOLID_SHADOW_AMB_OFFSET_Y_PX: f32 = 2.4
+pub const SOLID_SHADOW_CON_OPACITY: f32 = 0.12
+pub const SOLID_SHADOW_CON_OFFSET_Y_PX: f32 = 1.0
+
+@derive(Copy, Eq)
+pub struct SolidAppearanceEnv {
+    pub backdrop_luma: f32,        // <= 0.56 = Dark Sequoia/iOS 18, > 0.56 = Light Sequoia/iOS 18
+    pub reduce_transparency: bool, // Solid fills are already opaque; strengthens hairline border slightly
+    pub increase_contrast: bool,   // macOS/iOS Accessibility -> Increase Contrast
+    pub reduce_motion: bool,       // macOS/iOS Accessibility -> Reduce Motion
+}
+
+pub fn default_solid_env() -> SolidAppearanceEnv {
+    SolidAppearanceEnv {
+        backdrop_luma: 0.18,
+        reduce_transparency: false,
+        increase_contrast: false,
+        reduce_motion: false,
+    }
+}
+
+pub fn dark_solid_env() -> SolidAppearanceEnv {
+    SolidAppearanceEnv {
+        backdrop_luma: 0.14,
+        reduce_transparency: false,
+        increase_contrast: false,
+        reduce_motion: false,
+    }
+}
+
+pub fn light_solid_env() -> SolidAppearanceEnv {
+    SolidAppearanceEnv {
+        backdrop_luma: 0.88,
+        reduce_transparency: false,
+        increase_contrast: false,
+        reduce_motion: false,
+    }
+}
+
+pub fn is_light_appearance(env: SolidAppearanceEnv) -> bool {
+    env.backdrop_luma > SOLID_LIGHT_APPEARANCE_THRESHOLD
+}
+
+@derive(Copy)
+pub struct SolidMaterialTokens {
+    pub variant: i32,
+    pub fill_r: f32,
+    pub fill_g: f32,
+    pub fill_b: f32,
+    pub fill_a: f32,
+    pub border_r: f32,
+    pub border_g: f32,
+    pub border_b: f32,
+    pub border_a: f32,
+    pub border_px: f32,
+    pub top_highlight_a: f32,
+    pub fg_r: f32,
+    pub fg_g: f32,
+    pub fg_b: f32,
+    pub sub_r: f32,
+    pub sub_g: f32,
+    pub sub_b: f32,
+    pub hover_wash_r: f32,
+    pub hover_wash_g: f32,
+    pub hover_wash_b: f32,
+    pub hover_wash_a: f32,
+    pub press_wash_r: f32,
+    pub press_wash_g: f32,
+    pub press_wash_b: f32,
+    pub press_wash_a: f32,
+    pub has_shadow: bool,
+}
+
+fn clamp_sm_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_sm_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_sm_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+pub fn solid_surface_variant_name(variant: i32) -> str {
+    match variant {
+        1 => "Secondary",
+        2 => "Prominent",
+        3 => "Elevated",
+        4 => "Plain",
+        _ => "Primary",
+    }
+}
+
+pub fn solid_button_variant_name(variant: i32) -> str {
+    match variant {
+        1 => "Borderless",
+        2 => "Prominent",
+        3 => "Destructive",
+        _ => "Default",
+    }
+}
+
+pub fn system_accent_rgb(env: SolidAppearanceEnv) -> (f32, f32, f32) {
+    if is_light_appearance(env) {
+        (ACCENT_LIGHT_R, ACCENT_LIGHT_G, ACCENT_LIGHT_B)
+    } else {
+        (ACCENT_DARK_R, ACCENT_DARK_G, ACCENT_DARK_B)
+    }
+}
+
+pub fn system_destructive_rgb(env: SolidAppearanceEnv) -> (f32, f32, f32) {
+    if is_light_appearance(env) {
+        (DESTRUCTIVE_LIGHT_R, DESTRUCTIVE_LIGHT_G, DESTRUCTIVE_LIGHT_B)
+    } else {
+        (DESTRUCTIVE_DARK_R, DESTRUCTIVE_DARK_G, DESTRUCTIVE_DARK_B)
+    }
+}
+
+// Resolve macOS Sequoia / iOS 18 opaque surface tokens.
+pub fn resolve_solid_surface_tokens(
+    variant: i32,
+    env: SolidAppearanceEnv,
+    disabled: bool,
+    use_custom_fill: bool,
+    custom_fill_r: f32,
+    custom_fill_g: f32,
+    custom_fill_b: f32,
+    use_custom_accent: bool,
+    accent_r: f32,
+    accent_g: f32,
+    accent_b: f32,
+    border_width_px: f32,
+    border_opacity: f32,
+    use_custom_border: bool,
+    custom_border_r: f32,
+    custom_border_g: f32,
+    custom_border_b: f32,
+    top_highlight_alpha: f32,
+    hover_overlay_strength: f32,
+    press_overlay_strength: f32,
+) -> SolidMaterialTokens {
+    let light = is_light_appearance(env)
+    let (sys_ar, sys_ag, sys_ab) = system_accent_rgb(env)
+    let ar = if use_custom_accent { clamp_sm_f32(accent_r, 0.0, 1.0) } else { sys_ar }
+    let ag = if use_custom_accent { clamp_sm_f32(accent_g, 0.0, 1.0) } else { sys_ag }
+    let ab = if use_custom_accent { clamp_sm_f32(accent_b, 0.0, 1.0) } else { sys_ab }
+
+    let out = if variant == SOLID_SURFACE_PLAIN {
+        SolidMaterialTokens {
+            variant: SOLID_SURFACE_PLAIN,
+            fill_r: 0.0, fill_g: 0.0, fill_b: 0.0, fill_a: 0.0,
+            border_r: 0.0, border_g: 0.0, border_b: 0.0, border_a: 0.0,
+            border_px: 0.0,
+            top_highlight_a: 0.0,
+            fg_r: if light { 0.08 } else { 0.96 },
+            fg_g: if light { 0.08 } else { 0.96 },
+            fg_b: if light { 0.10 } else { 0.98 },
+            sub_r: if light { 0.36 } else { 0.68 },
+            sub_g: if light { 0.36 } else { 0.68 },
+            sub_b: if light { 0.40 } else { 0.72 },
+            hover_wash_r: if light { 0.0 } else { 1.0 },
+            hover_wash_g: if light { 0.0 } else { 1.0 },
+            hover_wash_b: if light { 0.0 } else { 1.0 },
+            hover_wash_a: clamp_sm_f32(hover_overlay_strength, 0.0, 0.30),
+            press_wash_r: 0.0, press_wash_g: 0.0, press_wash_b: 0.0,
+            press_wash_a: clamp_sm_f32(press_overlay_strength, 0.0, 0.35),
+            has_shadow: false,
+        }
+    } else if variant == SOLID_SURFACE_PROMINENT {
+        SolidMaterialTokens {
+            variant: SOLID_SURFACE_PROMINENT,
+            fill_r: ar, fill_g: ag, fill_b: ab, fill_a: 1.0,
+            border_r: if light { ar * 0.72 } else { min_sm_f32(ar + 0.24, 1.0) },
+            border_g: if light { ag * 0.72 } else { min_sm_f32(ag + 0.20, 1.0) },
+            border_b: if light { ab * 0.80 } else { 1.0 },
+            border_a: clamp_sm_f32(border_opacity + 0.18, 0.0, 1.0),
+            border_px: clamp_sm_f32(border_width_px, 0.0, 4.0),
+            top_highlight_a: clamp_sm_f32(top_highlight_alpha * 1.25, 0.0, 0.35),
+            fg_r: 1.00, fg_g: 1.00, fg_b: 1.00,
+            sub_r: 0.90, sub_g: 0.95, sub_b: 1.00,
+            hover_wash_r: 1.0, hover_wash_g: 1.0, hover_wash_b: 1.0,
+            hover_wash_a: clamp_sm_f32(hover_overlay_strength, 0.0, 0.30),
+            press_wash_r: 0.0, press_wash_g: 0.0, press_wash_b: 0.0,
+            press_wash_a: clamp_sm_f32(press_overlay_strength, 0.0, 0.35),
+            has_shadow: true,
+        }
+    } else if variant == SOLID_SURFACE_SECONDARY {
+        // iOS 18 secondarySystemBackground (#F2F2F7 light / #1C1C1E dark)
+        SolidMaterialTokens {
+            variant: SOLID_SURFACE_SECONDARY,
+            fill_r: if light { 0.949 } else { 0.110 },
+            fill_g: if light { 0.949 } else { 0.110 },
+            fill_b: if light { 0.969 } else { 0.118 },
+            fill_a: 1.0,
+            border_r: if light { 0.0 } else { 1.0 },
+            border_g: if light { 0.0 } else { 1.0 },
+            border_b: if light { 0.0 } else { 1.0 },
+            border_a: clamp_sm_f32(border_opacity * 0.85, 0.0, 1.0),
+            border_px: clamp_sm_f32(border_width_px, 0.0, 4.0),
+            top_highlight_a: if light { 0.0 } else { clamp_sm_f32(top_highlight_alpha * 0.65, 0.0, 0.35) },
+            fg_r: if light { 0.08 } else { 0.96 },
+            fg_g: if light { 0.08 } else { 0.96 },
+            fg_b: if light { 0.10 } else { 0.98 },
+            sub_r: if light { 0.36 } else { 0.64 },
+            sub_g: if light { 0.36 } else { 0.64 },
+            sub_b: if light { 0.40 } else { 0.68 },
+            hover_wash_r: if light { 0.0 } else { 1.0 },
+            hover_wash_g: if light { 0.0 } else { 1.0 },
+            hover_wash_b: if light { 0.0 } else { 1.0 },
+            hover_wash_a: clamp_sm_f32(hover_overlay_strength * 0.75, 0.0, 0.30),
+            press_wash_r: 0.0, press_wash_g: 0.0, press_wash_b: 0.0,
+            press_wash_a: clamp_sm_f32(press_overlay_strength * 0.85, 0.0, 0.35),
+            has_shadow: true,
+        }
+    } else if variant == SOLID_SURFACE_ELEVATED {
+        // macOS Sequoia popover / iOS 18 tertiarySystemBackground (#FAFAFC light / #3A3A3C dark)
+        SolidMaterialTokens {
+            variant: SOLID_SURFACE_ELEVATED,
+            fill_r: if light { 0.980 } else { 0.227 },
+            fill_g: if light { 0.980 } else { 0.227 },
+            fill_b: if light { 0.988 } else { 0.235 },
+            fill_a: 1.0,
+            border_r: if light { 0.0 } else { 1.0 },
+            border_g: if light { 0.0 } else { 1.0 },
+            border_b: if light { 0.0 } else { 1.0 },
+            border_a: clamp_sm_f32(border_opacity * 1.15, 0.0, 1.0),
+            border_px: clamp_sm_f32(border_width_px, 0.0, 4.0),
+            top_highlight_a: if light { 0.0 } else { clamp_sm_f32(top_highlight_alpha * 1.25, 0.0, 0.35) },
+            fg_r: if light { 0.07 } else { 0.98 },
+            fg_g: if light { 0.07 } else { 0.98 },
+            fg_b: if light { 0.09 } else { 1.00 },
+            sub_r: if light { 0.34 } else { 0.70 },
+            sub_g: if light { 0.34 } else { 0.70 },
+            sub_b: if light { 0.38 } else { 0.74 },
+            hover_wash_r: if light { 0.0 } else { 1.0 },
+            hover_wash_g: if light { 0.0 } else { 1.0 },
+            hover_wash_b: if light { 0.0 } else { 1.0 },
+            hover_wash_a: clamp_sm_f32(hover_overlay_strength, 0.0, 0.30),
+            press_wash_r: 0.0, press_wash_g: 0.0, press_wash_b: 0.0,
+            press_wash_a: clamp_sm_f32(press_overlay_strength, 0.0, 0.35),
+            has_shadow: true,
+        }
+    } else {
+        // Primary (default): macOS Sequoia control/card (#FFFFFF light / #2C2C2E dark)
+        SolidMaterialTokens {
+            variant: SOLID_SURFACE_PRIMARY,
+            fill_r: if light { 1.000 } else { 0.173 },
+            fill_g: if light { 1.000 } else { 0.173 },
+            fill_b: if light { 1.000 } else { 0.180 },
+            fill_a: 1.0,
+            border_r: if light { 0.0 } else { 1.0 },
+            border_g: if light { 0.0 } else { 1.0 },
+            border_b: if light { 0.0 } else { 1.0 },
+            border_a: clamp_sm_f32(border_opacity, 0.0, 1.0),
+            border_px: clamp_sm_f32(border_width_px, 0.0, 4.0),
+            top_highlight_a: if light { 0.0 } else { clamp_sm_f32(top_highlight_alpha, 0.0, 0.35) },
+            fg_r: if light { 0.08 } else { 0.96 },
+            fg_g: if light { 0.08 } else { 0.96 },
+            fg_b: if light { 0.10 } else { 0.98 },
+            sub_r: if light { 0.36 } else { 0.66 },
+            sub_g: if light { 0.36 } else { 0.66 },
+            sub_b: if light { 0.40 } else { 0.70 },
+            hover_wash_r: if light { 0.0 } else { 1.0 },
+            hover_wash_g: if light { 0.0 } else { 1.0 },
+            hover_wash_b: if light { 0.0 } else { 1.0 },
+            hover_wash_a: clamp_sm_f32(hover_overlay_strength, 0.0, 0.30),
+            press_wash_r: 0.0, press_wash_g: 0.0, press_wash_b: 0.0,
+            press_wash_a: clamp_sm_f32(press_overlay_strength, 0.0, 0.35),
+            has_shadow: true,
+        }
+    }
+
+    if use_custom_fill && variant != SOLID_SURFACE_PLAIN && variant != SOLID_SURFACE_PROMINENT {
+        out.fill_r = clamp_sm_f32(custom_fill_r, 0.0, 1.0)
+        out.fill_g = clamp_sm_f32(custom_fill_g, 0.0, 1.0)
+        out.fill_b = clamp_sm_f32(custom_fill_b, 0.0, 1.0)
+        out.fill_a = 1.0
+    }
+    if use_custom_border && variant != SOLID_SURFACE_PLAIN {
+        out.border_r = clamp_sm_f32(custom_border_r, 0.0, 1.0)
+        out.border_g = clamp_sm_f32(custom_border_g, 0.0, 1.0)
+        out.border_b = clamp_sm_f32(custom_border_b, 0.0, 1.0)
+    }
+
+    // Reduce Transparency: solid fills are already opaque; gently reinforce border clarity.
+    if env.reduce_transparency && variant != SOLID_SURFACE_PLAIN {
+        out.border_a = clamp_sm_f32(out.border_a + 0.12, 0.0, 1.0)
+    }
+
+    // Increase Contrast: crisp 1.5px high-contrast border and pure black/white foreground ink.
+    if env.increase_contrast && variant != SOLID_SURFACE_PLAIN {
+        out.border_px = max_sm_f32(out.border_px, 1.5)
+        if variant == SOLID_SURFACE_PROMINENT {
+            if light {
+                out.border_r = 0.00
+                out.border_g = 0.24
+                out.border_b = 0.68
+                out.border_a = 0.92
+            } else {
+                out.border_r = 1.0
+                out.border_g = 1.0
+                out.border_b = 1.0
+                out.border_a = 0.92
+            }
+        } else if light {
+            out.border_r = 0.05
+            out.border_g = 0.05
+            out.border_b = 0.08
+            out.border_a = 0.86
+            out.fg_r = 0.00
+            out.fg_g = 0.00
+            out.fg_b = 0.00
+        } else {
+            out.border_r = 1.00
+            out.border_g = 1.00
+            out.border_b = 1.00
+            out.border_a = 0.88
+            out.fg_r = 1.00
+            out.fg_g = 1.00
+            out.fg_b = 1.00
+        }
+    }
+
+    // Disabled state: soften opaque fill slightly toward neutral gray and calm border/highlight.
+    if disabled && variant != SOLID_SURFACE_PLAIN {
+        let neut: f32 = if light { 0.88 } else { 0.22 }
+        out.fill_r = out.fill_r * 0.55 + neut * 0.45
+        out.fill_g = out.fill_g * 0.55 + neut * 0.45
+        out.fill_b = out.fill_b * 0.55 + neut * 0.45
+        out.border_a = out.border_a * 0.55
+        out.top_highlight_a = 0.0
+    }
+
+    out
+}
+
+// Resolve macOS Sequoia / iOS 18 opaque button tokens.
+pub fn resolve_solid_button_tokens(
+    variant: i32,
+    env: SolidAppearanceEnv,
+    disabled: bool,
+    use_custom_fill: bool,
+    custom_fill_r: f32,
+    custom_fill_g: f32,
+    custom_fill_b: f32,
+    use_custom_accent: bool,
+    accent_r: f32,
+    accent_g: f32,
+    accent_b: f32,
+    border_width_px: f32,
+    border_opacity: f32,
+    use_custom_border: bool,
+    custom_border_r: f32,
+    custom_border_g: f32,
+    custom_border_b: f32,
+    top_highlight_alpha: f32,
+    hover_overlay_strength: f32,
+    press_overlay_strength: f32,
+) -> SolidMaterialTokens {
+    let light = is_light_appearance(env)
+    let (sys_ar, sys_ag, sys_ab) = system_accent_rgb(env)
+    let ar = if use_custom_accent { clamp_sm_f32(accent_r, 0.0, 1.0) } else { sys_ar }
+    let ag = if use_custom_accent { clamp_sm_f32(accent_g, 0.0, 1.0) } else { sys_ag }
+    let ab = if use_custom_accent { clamp_sm_f32(accent_b, 0.0, 1.0) } else { sys_ab }
+    let (dr, dg, db) = system_destructive_rgb(env)
+
+    let out = if variant == SOLID_BTN_PROMINENT {
+        // macOS Sequoia / iOS 18 .borderedProminent — System Accent Blue opaque CTA
+        SolidMaterialTokens {
+            variant: SOLID_BTN_PROMINENT,
+            fill_r: ar, fill_g: ag, fill_b: ab, fill_a: 1.0,
+            border_r: if light { ar * 0.70 } else { min_sm_f32(ar + 0.25, 1.0) },
+            border_g: if light { ag * 0.70 } else { min_sm_f32(ag + 0.20, 1.0) },
+            border_b: if light { ab * 0.80 } else { 1.0 },
+            border_a: clamp_sm_f32(border_opacity + 0.16, 0.0, 1.0),
+            border_px: clamp_sm_f32(border_width_px, 0.0, 4.0),
+            top_highlight_a: clamp_sm_f32(top_highlight_alpha * 1.40, 0.0, 0.35),
+            fg_r: 1.00, fg_g: 1.00, fg_b: 1.00,
+            sub_r: 0.90, sub_g: 0.95, sub_b: 1.00,
+            hover_wash_r: 1.0, hover_wash_g: 1.0, hover_wash_b: 1.0,
+            hover_wash_a: clamp_sm_f32(hover_overlay_strength, 0.0, 0.30),
+            press_wash_r: 0.0, press_wash_g: 0.0, press_wash_b: 0.0,
+            press_wash_a: clamp_sm_f32(press_overlay_strength, 0.0, 0.35),
+            has_shadow: true,
+        }
+    } else if variant == SOLID_BTN_DESTRUCTIVE {
+        // macOS Sequoia / iOS 18 Destructive Prominent — System Red opaque CTA
+        SolidMaterialTokens {
+            variant: SOLID_BTN_DESTRUCTIVE,
+            fill_r: dr, fill_g: dg, fill_b: db, fill_a: 1.0,
+            border_r: if light { 0.76 } else { 1.00 },
+            border_g: if light { 0.14 } else { 0.50 },
+            border_b: if light { 0.12 } else { 0.46 },
+            border_a: clamp_sm_f32(border_opacity + 0.16, 0.0, 1.0),
+            border_px: clamp_sm_f32(border_width_px, 0.0, 4.0),
+            top_highlight_a: clamp_sm_f32(top_highlight_alpha * 1.25, 0.0, 0.35),
+            fg_r: 1.00, fg_g: 1.00, fg_b: 1.00,
+            sub_r: 1.00, sub_g: 0.90, sub_b: 0.90,
+            hover_wash_r: 1.0, hover_wash_g: 1.0, hover_wash_b: 1.0,
+            hover_wash_a: clamp_sm_f32(hover_overlay_strength, 0.0, 0.30),
+            press_wash_r: 0.0, press_wash_g: 0.0, press_wash_b: 0.0,
+            press_wash_a: clamp_sm_f32(press_overlay_strength, 0.0, 0.35),
+            has_shadow: true,
+        }
+    } else if variant == SOLID_BTN_BORDERLESS {
+        // macOS Sequoia / iOS 18 .borderless / .plain — Accent ink, zero fill at rest, subtle hover pill
+        SolidMaterialTokens {
+            variant: SOLID_BTN_BORDERLESS,
+            fill_r: 0.0, fill_g: 0.0, fill_b: 0.0, fill_a: 0.0,
+            border_r: 0.0, border_g: 0.0, border_b: 0.0, border_a: 0.0,
+            border_px: 0.0,
+            top_highlight_a: 0.0,
+            fg_r: ar, fg_g: ag, fg_b: ab,
+            sub_r: ar, sub_g: ag, sub_b: ab,
+            hover_wash_r: if light { 0.0 } else { 1.0 },
+            hover_wash_g: if light { 0.0 } else { 1.0 },
+            hover_wash_b: if light { 0.0 } else { 1.0 },
+            hover_wash_a: clamp_sm_f32(hover_overlay_strength * 1.30, 0.0, 0.30),
+            press_wash_r: if light { 0.0 } else { 1.0 },
+            press_wash_g: if light { 0.0 } else { 1.0 },
+            press_wash_b: if light { 0.0 } else { 1.0 },
+            press_wash_a: clamp_sm_f32(press_overlay_strength * 1.15, 0.0, 0.35),
+            has_shadow: false,
+        }
+    } else {
+        // Default: macOS Sequoia bordered push button (#FFFFFF light / #3F3F42 dark)
+        SolidMaterialTokens {
+            variant: SOLID_BTN_DEFAULT,
+            fill_r: if light { 1.000 } else { 0.247 },
+            fill_g: if light { 1.000 } else { 0.247 },
+            fill_b: if light { 1.000 } else { 0.259 },
+            fill_a: 1.0,
+            border_r: if light { 0.0 } else { 1.0 },
+            border_g: if light { 0.0 } else { 1.0 },
+            border_b: if light { 0.0 } else { 1.0 },
+            border_a: clamp_sm_f32(border_opacity, 0.0, 1.0),
+            border_px: clamp_sm_f32(border_width_px, 0.0, 4.0),
+            top_highlight_a: if light { 0.0 } else { clamp_sm_f32(top_highlight_alpha, 0.0, 0.35) },
+            fg_r: if light { 0.08 } else { 0.96 },
+            fg_g: if light { 0.08 } else { 0.96 },
+            fg_b: if light { 0.10 } else { 0.98 },
+            sub_r: if light { 0.36 } else { 0.70 },
+            sub_g: if light { 0.36 } else { 0.70 },
+            sub_b: if light { 0.40 } else { 0.74 },
+            hover_wash_r: if light { 0.0 } else { 1.0 },
+            hover_wash_g: if light { 0.0 } else { 1.0 },
+            hover_wash_b: if light { 0.0 } else { 1.0 },
+            hover_wash_a: clamp_sm_f32(hover_overlay_strength, 0.0, 0.30),
+            press_wash_r: 0.0, press_wash_g: 0.0, press_wash_b: 0.0,
+            press_wash_a: clamp_sm_f32(press_overlay_strength, 0.0, 0.35),
+            has_shadow: true,
+        }
+    }
+
+    if use_custom_fill && variant == SOLID_BTN_DEFAULT {
+        out.fill_r = clamp_sm_f32(custom_fill_r, 0.0, 1.0)
+        out.fill_g = clamp_sm_f32(custom_fill_g, 0.0, 1.0)
+        out.fill_b = clamp_sm_f32(custom_fill_b, 0.0, 1.0)
+        out.fill_a = 1.0
+    }
+    if use_custom_border && variant != SOLID_BTN_BORDERLESS {
+        out.border_r = clamp_sm_f32(custom_border_r, 0.0, 1.0)
+        out.border_g = clamp_sm_f32(custom_border_g, 0.0, 1.0)
+        out.border_b = clamp_sm_f32(custom_border_b, 0.0, 1.0)
+    }
+
+    if env.reduce_transparency && variant != SOLID_BTN_BORDERLESS {
+        out.border_a = clamp_sm_f32(out.border_a + 0.12, 0.0, 1.0)
+    }
+
+    if env.increase_contrast && variant != SOLID_BTN_BORDERLESS {
+        out.border_px = max_sm_f32(out.border_px, 1.5)
+        if variant == SOLID_BTN_PROMINENT || variant == SOLID_BTN_DESTRUCTIVE {
+            if light {
+                if variant == SOLID_BTN_DESTRUCTIVE {
+                    out.border_r = 0.58
+                    out.border_g = 0.04
+                    out.border_b = 0.04
+                } else {
+                    out.border_r = 0.00
+                    out.border_g = 0.24
+                    out.border_b = 0.68
+                }
+                out.border_a = 0.92
+            } else {
+                out.border_r = 1.0
+                out.border_g = 1.0
+                out.border_b = 1.0
+                out.border_a = 0.92
+            }
+        } else if light {
+            out.border_r = 0.05
+            out.border_g = 0.05
+            out.border_b = 0.08
+            out.border_a = 0.88
+            out.fg_r = 0.00
+            out.fg_g = 0.00
+            out.fg_b = 0.00
+        } else {
+            out.border_r = 1.00
+            out.border_g = 1.00
+            out.border_b = 1.00
+            out.border_a = 0.90
+            out.fg_r = 1.00
+            out.fg_g = 1.00
+            out.fg_b = 1.00
+        }
+    }
+
+    if disabled {
+        if variant != SOLID_BTN_BORDERLESS {
+            let neut: f32 = if light { 0.88 } else { 0.22 }
+            out.fill_r = out.fill_r * 0.50 + neut * 0.50
+            out.fill_g = out.fill_g * 0.50 + neut * 0.50
+            out.fill_b = out.fill_b * 0.50 + neut * 0.50
+            out.border_a = out.border_a * 0.55
+            out.top_highlight_a = 0.0
+        }
+    }
+
+    out
+}
+
+// Two-layer macOS Sequoia / iOS 18 solid elevation + contact shadow (vibrancy-free).
+pub fn push_solid_shadow_tuned(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+    env: SolidAppearanceEnv,
+    shadow_enabled: bool,
+    ambient_opacity: f32,
+    ambient_spread_px: f32,
+    ambient_offset_y_px: f32,
+    contact_opacity: f32,
+    contact_offset_y_px: f32,
+) needs { vitro_spike.host.VitroHost } {
+    if !shadow_enabled {
+        return
+    }
+    let hov = clamp_sm_f32(hover_v, 0.0, 1.2)
+    let prs = clamp_sm_f32(press_v, 0.0, 1.2)
+    let dis_scale: f32 = if disabled { 0.40 } else { 1.0 }
+    let luma_scale: f32 = if is_light_appearance(env) { 0.82 } else { 1.12 }
+    let base_scale = dis_scale * luma_scale
+
+    let amb_spread = clamp_sm_f32(ambient_spread_px + hov * 1.1 - prs * 0.9, 0.0, 14.0)
+    let amb_dy = clamp_sm_f32(ambient_offset_y_px + hov * 1.4 - prs * 1.2, 0.0, 18.0)
+    let amb_a = clamp_sm_f32((ambient_opacity + hov * 0.025 - prs * 0.02) * base_scale, 0.0, 0.42)
+    if amb_a > 0.005 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x - amb_spread,
+            y: y + amb_dy - amb_spread * 0.5,
+            w: w + amb_spread * 2.0,
+            h: h + amb_spread * 1.3,
+            radius: radius + amb_spread,
+            r: 0.0, g: 0.0, b: 0.0, a: amb_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    let con_spread = clamp_sm_f32(0.5 + hov * 0.2 - prs * 0.2, 0.0, 1.4)
+    let con_dy = clamp_sm_f32(contact_offset_y_px + hov * 0.3 - prs * 0.4, 0.0, 8.0)
+    let con_a = clamp_sm_f32((contact_opacity - prs * 0.025) * base_scale, 0.0, 0.48)
+    if con_a > 0.005 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x - con_spread,
+            y: y + con_dy - con_spread * 0.25,
+            w: w + con_spread * 2.0,
+            h: h + con_spread * 0.6,
+            radius: radius + con_spread,
+            r: 0.0, g: 0.0, b: 0.0, a: con_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+pub fn push_solid_shadow(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+    env: SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    push_solid_shadow_tuned(
+        x, y, w, h, radius,
+        hover_v, press_v, disabled, env,
+        true,
+        SOLID_SHADOW_AMB_OPACITY,
+        SOLID_SHADOW_AMB_SPREAD_PX,
+        SOLID_SHADOW_AMB_OFFSET_Y_PX,
+        SOLID_SHADOW_CON_OPACITY,
+        SOLID_SHADOW_CON_OFFSET_Y_PX,
+    )
+}
+
+// Push opaque solid body + subtle 1px hairline border + optional Sequoia top inner highlight
+// + opaque hover/press interaction wash (0 extra overlay rects at rest).
+pub fn push_solid_body(
+    tokens: SolidMaterialTokens,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+) needs { vitro_spike.host.VitroHost } {
+    let hov = clamp_sm_f32(hover_v, 0.0, 1.2)
+    let prs = clamp_sm_f32(press_v, 0.0, 1.2)
+
+    // 1. Opaque solid body + subtle border
+    if tokens.fill_a > 0.004 || (tokens.border_px > 0.0 && tokens.border_a > 0.004) {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x,
+            y: y,
+            w: w,
+            h: h,
+            radius: radius,
+            r: tokens.fill_r,
+            g: tokens.fill_g,
+            b: tokens.fill_b,
+            a: tokens.fill_a,
+            border_px: tokens.border_px,
+            br: tokens.border_r,
+            bg: tokens.border_g,
+            bb: tokens.border_b,
+            ba: tokens.border_a,
+            _pad0: 0.0,
+            _pad1: 0.0,
+        })
+    }
+
+    // 2. Subtle macOS Sequoia 1px top inner highlight (crisp flat bevel, NOT glass specular)
+    if !disabled && tokens.top_highlight_a > 0.006 && w > 8.0 {
+        let inset = min_sm_f32(radius * 0.65, w * 0.25)
+        let hl_w = max_sm_f32(w - inset * 2.0, w * 0.40)
+        let hl_x = x + (w - hl_w) * 0.5
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: hl_x,
+            y: y + 1.0,
+            w: hl_w,
+            h: 1.0,
+            radius: 0.5,
+            r: 1.0, g: 1.0, b: 1.0, a: tokens.top_highlight_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 3. State hover wash (emits 0 rects at rest)
+    if !disabled && hov > 0.01 && tokens.hover_wash_a > 0.004 {
+        let ha = clamp_sm_f32(tokens.hover_wash_a * hov, 0.0, 0.30)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x,
+            y: y,
+            w: w,
+            h: h,
+            radius: radius,
+            r: tokens.hover_wash_r,
+            g: tokens.hover_wash_g,
+            b: tokens.hover_wash_b,
+            a: ha,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 4. State press darkening wash (emits 0 rects at rest)
+    if !disabled && prs > 0.01 && tokens.press_wash_a > 0.004 {
+        let pa = clamp_sm_f32(tokens.press_wash_a * prs, 0.0, 0.35)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x,
+            y: y,
+            w: w,
+            h: h,
+            radius: radius,
+            r: tokens.press_wash_r,
+            g: tokens.press_wash_g,
+            b: tokens.press_wash_b,
+            a: pa,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+// Contrast-safe concentric Apple HIG outer focus ring for solid controls (0 rects at rest).
+pub fn push_solid_focus_ring(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    focus_v: f32,
+    is_prominent: bool,
+    env: SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    if focus_v <= 0.01 {
+        return
+    }
+    let fv = clamp_sm_f32(focus_v, 0.0, 1.0)
+    if is_prominent || env.increase_contrast {
+        let sep_out: f32 = 1.0
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x - sep_out,
+            y: y - sep_out,
+            w: w + sep_out * 2.0,
+            h: h + sep_out * 2.0,
+            radius: radius + sep_out,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.2,
+            br: 1.0, bg: 1.0, bb: 1.0, ba: 0.88 * fv,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    let (ar, ag, ab) = system_accent_rgb(env)
+    let outset: f32 = if is_prominent || env.increase_contrast { 2.6 } else { 2.0 }
+    let stroke: f32 = if env.increase_contrast { 3.0 } else { 2.5 }
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: x - outset,
+        y: y - outset,
+        w: w + outset * 2.0,
+        h: h + outset * 2.0,
+        radius: radius + outset,
+        r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+        border_px: stroke,
+        br: ar, bg: ag, bb: ab, ba: (if env.increase_contrast { 0.98 } else { 0.85 }) * fv,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
