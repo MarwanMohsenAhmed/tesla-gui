@@ -1,9 +1,8 @@
 namespace vitro_spike.toggle
 
-// Component #3: GlassToggle (v0.3.0 — LiquidLens iOS-style Switch)
-// At rest: solid/subtle crisp knob on tinted/neutral pill track.
-// During press/drag: thumb morphs into LiquidLens (refraction up, translucent dome,
-// velocity-driven squash/stretch) via Apple-calibrated interruptible springs.
+// Component #3: GlassToggle (v0.7.2 — macOS Tahoe System Settings Switch + Shared GlassMaterial)
+// Sleek 48x28 Tahoe pill track with translucent off-state, vibrant Apple on-tint,
+// font-metric vertically centered label, and LiquidLens thumb via shared GlassMaterial.
 
 pub struct GlassToggleState {
     pub id: str,
@@ -18,6 +17,7 @@ pub struct GlassToggleState {
     pub pressed: bool,
     pub dragging: bool,
     pub focused: bool,
+    pub font_family: i32,
     pub press_start_x: f32,
     pub drag_start_norm: f32,
     pub drag_norm: f32,
@@ -47,14 +47,15 @@ pub fn toggle_new(
         label: label.clone(),
         x: x,
         y: y,
-        track_w: 58.0,
-        track_h: 32.0,
+        track_w: 48.0,
+        track_h: 28.0,
         cfg: cfg,
         value: initial_on,
         hovered: false,
         pressed: false,
         dragging: false,
         focused: false,
+        font_family: 0,
         press_start_x: 0.0,
         drag_start_norm: init_v,
         drag_norm: init_v,
@@ -79,7 +80,7 @@ fn toggle_tint_rgb(variant: i32) -> (f32, f32, f32) {
         1 => (0.14, 0.56, 1.00), // Apple Blue
         2 => (1.00, 0.62, 0.12), // Warm Amber
         3 => (0.68, 0.36, 0.98), // Indigo/Purple
-        _ => (0.20, 0.80, 0.42), // iOS Green
+        _ => (0.20, 0.80, 0.42), // Apple System Green
     }
 }
 
@@ -108,7 +109,6 @@ pub fn update_toggle(
     vitro_spike.spring.retune_response(mut tg.thumb_spring, mcfg.toggle_slide_response, 0.76)
     vitro_spike.spring.retune_response(mut tg.lens_spring, mcfg.lens_expand_response, mcfg.lens_expand_damping)
     vitro_spike.spring.retune_response(mut tg.stretch_spring, mcfg.stretch_decay_response, 0.70)
-    // Returns (changed, consumed_pointer)
     let hit_pad: f32 = 8.0
     let inside = !ui_consumed &&
         inp.mouse_x >= tg.x - hit_pad && inp.mouse_x <= tg.x + tg.track_w + hit_pad &&
@@ -157,7 +157,6 @@ pub fn update_toggle(
             tg.pressed = false
             tg.dragging = false
             let next_val = if was_dragging {
-                // Momentum-assisted threshold: project drag position by clamped flick impulse (no reversal bias)
                 let projected = tg.drag_norm + clamp_f32(vel_x * 0.0008, -0.35, 0.35)
                 projected >= 0.5
             } else {
@@ -215,18 +214,18 @@ pub fn draw_toggle(
     let t = clamp_f32(tg.thumb_spring.value, 0.0, 1.0)
     let (on_r, on_g, on_b) = toggle_tint_rgb(tg.cfg.tint_variant)
     let off_r: f32 = 0.24
-    let off_g: f32 = 0.26
-    let off_b: f32 = 0.32
+    let off_g: f32 = 0.28
+    let off_b: f32 = 0.36
 
     let tr = off_r + (on_r - off_r) * t
     let tg_c = off_g + (on_g - off_g) * t
     let tb = off_b + (on_b - off_b) * t
-    let ta: f32 = if tg.cfg.disabled { 0.32 } else { 0.46 + 0.46 * t }
+    let ta: f32 = if tg.cfg.disabled { 0.32 } else { 0.52 + 0.38 * t }
 
-    // 1. Track pill (drawn in UI Rect pass, underneath group_id=2 LiquidLens thumb!)
-    let border_a: f32 = if tg.focused { 0.90 } else { 0.28 }
-    let border_r: f32 = if tg.focused { 0.28 } else { 1.0 }
-    let border_g: f32 = if tg.focused { 0.72 } else { 1.0 }
+    // 1. Sleek Tahoe translucent track pill (underneath LiquidLens thumb)
+    let border_a: f32 = if tg.focused { 0.88 } else { 0.22 - 0.06 * t }
+    let border_r: f32 = if tg.focused { 0.26 } else { 1.0 }
+    let border_g: f32 = if tg.focused { 0.68 } else { 1.0 }
     let border_b: f32 = if tg.focused { 1.00 } else { 1.0 }
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
         x: tg.x,
@@ -238,7 +237,7 @@ pub fn draw_toggle(
         g: tg_c,
         b: tb,
         a: ta,
-        border_px: if tg.focused { 2.0 } else { 1.0 },
+        border_px: if tg.focused { 1.8 } else { 0.9 },
         br: border_r,
         bg: border_g,
         bb: border_b,
@@ -247,55 +246,68 @@ pub fn draw_toggle(
         _pad1: 0.0,
     })
 
-    // Subtle ON/OFF glyphs inside track (visible through LiquidLens during drag!)
-    if t > 0.25 {
+    // Subtle macOS accessibility state pips (visible through LiquidLens during drag)
+    if t > 0.30 {
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-            x: tg.x + 12.0,
-            y: tg.y + tg.track_h * 0.5 - 5.0,
-            w: 2.2,
-            h: 10.0,
-            radius: 1.0,
-            r: 1.0, g: 1.0, b: 1.0, a: 0.75 * t,
+            x: tg.x + 10.5,
+            y: tg.y + tg.track_h * 0.5 - 4.0,
+            w: 1.5,
+            h: 8.0,
+            radius: 0.75,
+            r: 1.0, g: 1.0, b: 1.0, a: 0.50 * t,
             border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
         })
     }
-    if t < 0.75 {
+    if t < 0.70 {
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-            x: tg.x + tg.track_w - 17.0,
-            y: tg.y + tg.track_h * 0.5 - 4.5,
-            w: 9.0,
-            h: 9.0,
-            radius: 4.5,
+            x: tg.x + tg.track_w - 14.5,
+            y: tg.y + tg.track_h * 0.5 - 3.5,
+            w: 7.0,
+            h: 7.0,
+            radius: 3.5,
             r: 0.0, g: 0.0, b: 0.0, a: 0.0,
-            border_px: 1.6, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.55 * (1.0 - t), _pad0: 0.0, _pad1: 0.0,
+            border_px: 1.2, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.36 * (1.0 - t), _pad0: 0.0, _pad1: 0.0,
         })
     }
 
-    // 2. Label beside track
-    let l_alpha: f32 = if tg.cfg.disabled { 0.45 } else { 0.94 }
-    vitro_spike.host.draw_text(label_x, tg.y + 10.0, 1.55, tg.label, 0.94, 0.96, 1.0, l_alpha)
+    // 2. Vertically centered label using active font metrics
+    let lbl_scale: f32 = 1.30
+    let cap_h = vitro_spike.font_metrics.text_cap_height_for(tg.font_family, lbl_scale)
+    let l_alpha: f32 = if tg.cfg.disabled { 0.42 } else { 0.94 }
+    vitro_spike.host.draw_text(label_x, tg.y + (tg.track_h - cap_h) * 0.5, lbl_scale, tg.label, 0.96, 0.98, 1.0, l_alpha)
 
-    // 3. LiquidLens Thumb (group_id = 2: drawn ON TOP of track in Step 6!)
-    let pad: f32 = 3.0
+    // 3. LiquidLens Thumb via shared GlassMaterial preset
+    let pad: f32 = 2.5
     let thumb_r = (tg.track_h - pad * 2.0) * 0.5
     let min_cx = tg.x + pad + thumb_r
     let max_cx = tg.x + tg.track_w - pad - thumb_r
     let thumb_cx = min_cx + (max_cx - min_cx) * clamp_f32(tg.thumb_spring.value, -0.06, 1.06)
     let thumb_cy = tg.y + tg.track_h * 0.5
     let lens_amt = clamp_f32(tg.lens_spring.value, 0.0, 1.2)
-    // Combine spring-driven stretch with thumb velocity stretch
     let vel_stretch = clamp_f32(tg.stretch_spring.value + abs_f32(tg.thumb_spring.velocity) * 0.022 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
 
-    let pill = vitro_spike.material.build_glass_pill(
-        vitro_spike.material.mat_liquid_lens(), glass_cfg,
-        thumb_cx, thumb_cy, thumb_r + 2.0, thumb_r, thumb_r,
-        0.98, 0.99, 1.00,
-        lens_amt, tg.hover_spring.value, tg.focus_spring.value, 0.0,
-        vel_stretch, if reg.selected_id == tg.id { 1 } else { 0 },
-        if tg.cfg.disabled { 1 } else { 0 }, 2,
+    let mat = vitro_spike.material.resolve_liquid_lens(
+        vitro_spike.material.LENS_ROLE_THUMB,
+        glass_cfg,
+        mcfg.lens_refraction_gain,
+        lens_amt,
+        tg.hover_spring.value,
+        tg.focus_spring.value,
     )
-    pill.variant = 0
-    pill.refraction_strength = glass_cfg.refraction_strength * 0.82 * mcfg.lens_refraction_gain
+    let pill = vitro_spike.material.build_pill(
+        mat,
+        thumb_cx,
+        thumb_cy,
+        thumb_r + 1.0,
+        thumb_r,
+        thumb_r,
+        lens_amt,
+        tg.hover_spring.value,
+        tg.focus_spring.value,
+        vel_stretch,
+        if reg.selected_id == tg.id { 1 } else { 0 },
+        if tg.cfg.disabled { 1 } else { 0 },
+    )
     vitro_spike.host.VitroHost.push_pill(pill)
 
     vitro_spike.meta.register_node(mut reg, tg.id, "GlassToggle", tg.x, tg.y, tg.track_w, tg.track_h)

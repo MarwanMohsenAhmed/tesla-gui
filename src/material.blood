@@ -1,26 +1,37 @@
 namespace vitro_spike.material
 
-// Shared macOS Tahoe GlassMaterial Preset System (v0.7.2)
-// Every component selects one of 5 canonical material presets instead of hand-tuning raw
-// refraction/bevel/blur/tint/rim/veil parameters. All pills still funnel into the single
-// shared WGSL `shade_glass_rgba` function in `native/shaders.h`.
+// Shared GlassMaterial Preset System (v0.7.2)
+// Single source of truth for macOS Tahoe Liquid Glass optical tokens and vibrancy veils.
+// Components select a named material preset (Regular, Clear, Prominent, Chrome, LiquidLens)
+// and pass semantic interaction state (active/press, hover, focus) — never hand-tuning raw
+// refraction/bevel/blur/tint constants per widget.
 
-pub fn mat_regular() -> i32 { 0 }
-pub fn mat_clear() -> i32 { 1 }
-pub fn mat_prominent() -> i32 { 2 }
-pub fn mat_chrome() -> i32 { 3 }
-pub fn mat_liquid_lens() -> i32 { 4 }
+pub const MATERIAL_REGULAR: i32 = 0
+pub const MATERIAL_CLEAR: i32 = 1
+pub const MATERIAL_PROMINENT: i32 = 2
+pub const MATERIAL_CHROME: i32 = 3
+pub const MATERIAL_LIQUID_LENS: i32 = 4
 
+// Sub-roles for MATERIAL_LIQUID_LENS (maps to fs_lens shader variants in native/shaders.h)
+pub const LENS_ROLE_THUMB: i32 = 0
+pub const LENS_ROLE_CAPSULE: i32 = 1
+pub const LENS_ROLE_DROPLET: i32 = 2
+
+@derive(Copy)
 pub struct GlassMaterialTokens {
-    pub id: i32,
-    pub refraction: f32,
+    pub preset: i32,
+    pub shader_variant: i32,
+    pub group_id: i32,
+    pub refraction_strength: f32,
     pub bevel_width_px: f32,
     pub blur_mix: f32,
     pub rim_intensity: f32,
     pub dispersion: f32,
     pub tint_alpha: f32,
     pub clarity: f32,
-    pub variant: i32,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
     pub veil_r: f32,
     pub veil_g: f32,
     pub veil_b: f32,
@@ -31,12 +42,12 @@ pub struct GlassMaterialTokens {
     pub border_a: f32,
 }
 
-fn clamp_m(v: f32, lo: f32, hi: f32) -> f32 {
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
     if v < lo { lo } else if v > hi { hi } else { v }
 }
 
-pub fn material_name(preset_id: i32) -> str {
-    match preset_id {
+pub fn preset_name(preset: i32) -> str {
+    match preset {
         1 => "Clear",
         2 => "Prominent",
         3 => "Chrome",
@@ -45,169 +56,241 @@ pub fn material_name(preset_id: i32) -> str {
     }
 }
 
-pub fn resolve_material(preset_id: i32, base: vitro_spike.meta.GlassSurfaceConfig) -> GlassMaterialTokens {
-    match preset_id {
-        // Clear: high-clarity transparent glass for subtle secondary/media controls
-        1 => GlassMaterialTokens {
-            id: 1,
-            refraction: base.refraction_strength * 0.62,
-            bevel_width_px: clamp_m(base.bevel_width_px * 0.62, 8.0, 22.0),
-            blur_mix: clamp_m(base.blur_mix * 0.38, 0.08, 0.36),
-            rim_intensity: base.rim_intensity * 1.12,
-            dispersion: base.dispersion * 0.65,
-            tint_alpha: clamp_m(base.tint_alpha * 0.45, 0.06, 0.16),
-            clarity: clamp_m(base.clarity + 0.32, 0.55, 0.96),
-            variant: 1,
-            veil_r: 0.94, veil_g: 0.96, veil_b: 1.00, veil_a: 0.08,
-            border_r: 1.00, border_g: 1.00, border_b: 1.00, border_a: 0.24,
-        },
-        // Prominent: luminous Apple-accent tinted glass for primary CTAs & destructive actions
-        2 => GlassMaterialTokens {
-            id: 2,
-            refraction: base.refraction_strength * 0.85,
-            bevel_width_px: clamp_m(base.bevel_width_px * 0.72, 10.0, 24.0),
-            blur_mix: clamp_m(base.blur_mix * 0.58, 0.16, 0.48),
-            rim_intensity: base.rim_intensity * 1.24,
-            dispersion: base.dispersion * 0.78,
-            tint_alpha: clamp_m(base.tint_alpha * 1.25, 0.20, 0.42),
-            clarity: clamp_m(base.clarity + 0.10, 0.25, 0.80),
-            variant: 2,
-            veil_r: 0.14, veil_g: 0.52, veil_b: 1.00, veil_a: 0.22,
-            border_r: 1.00, border_g: 1.00, border_b: 1.00, border_a: 0.34,
-        },
-        // Chrome: recessed Tahoe control well (segmented track, tab shelf, text/search well)
-        3 => GlassMaterialTokens {
-            id: 3,
-            refraction: base.refraction_strength * 0.58,
-            bevel_width_px: clamp_m(base.bevel_width_px * 0.60, 10.0, 18.0),
-            blur_mix: clamp_m(base.blur_mix * 0.88, 0.32, 0.78),
-            rim_intensity: base.rim_intensity * 0.92,
-            dispersion: base.dispersion * 0.50,
-            tint_alpha: clamp_m(base.tint_alpha * 1.15, 0.20, 0.34),
-            clarity: clamp_m(base.clarity, 0.18, 0.65),
-            variant: 0,
-            veil_r: 0.08, veil_g: 0.10, veil_b: 0.15, veil_a: 0.46,
-            border_r: 1.00, border_g: 1.00, border_b: 1.00, border_a: 0.20,
-        },
-        // LiquidLens: sharp magnifying optical glass for thumbs & sliding selection capsules
-        4 => GlassMaterialTokens {
-            id: 4,
-            refraction: clamp_m(base.refraction_strength * 0.32, 4.0, 12.0),
-            bevel_width_px: 7.5,
-            blur_mix: 0.0,
-            rim_intensity: clamp_m(base.rim_intensity * 1.32, 1.15, 1.75),
-            dispersion: base.dispersion * 0.62,
-            tint_alpha: 0.18,
-            clarity: 0.88,
-            variant: 1,
-            veil_r: 1.00, veil_g: 1.00, veil_b: 1.00, veil_a: 0.14,
-            border_r: 1.00, border_g: 1.00, border_b: 1.00, border_a: 0.42,
-        },
-        // Regular (default): balanced adaptive macOS Tahoe floating glass
-        _ => GlassMaterialTokens {
-            id: 0,
-            refraction: base.refraction_strength * 0.72,
-            bevel_width_px: clamp_m(base.bevel_width_px * 0.68, 10.0, 22.0),
-            blur_mix: clamp_m(base.blur_mix * 0.82, 0.28, 0.68),
-            rim_intensity: base.rim_intensity * 1.04,
-            dispersion: base.dispersion * 0.58,
-            tint_alpha: clamp_m(base.tint_alpha * 0.90, 0.14, 0.28),
-            clarity: clamp_m(base.clarity + 0.08, 0.25, 0.72),
-            variant: 0,
-            veil_r: 0.09, veil_g: 0.11, veil_b: 0.16, veil_a: 0.42,
-            border_r: 1.00, border_g: 1.00, border_b: 1.00, border_a: 0.26,
-        },
+pub fn resolve_material(
+    preset: i32,
+    global_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    lens_gain: f32,
+    active: f32,
+    hover: f32,
+    focus: f32,
+) -> GlassMaterialTokens {
+    let g_gain = clamp_f32(0.68 + 0.32 * lens_gain, 0.55, 1.45)
+    let act = clamp_f32(active, 0.0, 1.2)
+    let hov = clamp_f32(hover, 0.0, 1.0)
+    let foc = clamp_f32(focus, 0.0, 1.2)
+
+    if preset == MATERIAL_CLEAR {
+        // Tahoe Clear: ultra-light glass with subtle protective contrast veil
+        GlassMaterialTokens {
+            preset: MATERIAL_CLEAR,
+            shader_variant: 1,
+            group_id: 0,
+            refraction_strength: global_cfg.refraction_strength * 0.48 * g_gain * (1.0 + act * 0.25),
+            bevel_width_px: clamp_f32(global_cfg.bevel_width_px * 0.55, 8.0, 16.0),
+            blur_mix: clamp_f32(global_cfg.blur_mix * 0.58, 0.24, 0.68),
+            rim_intensity: global_cfg.rim_intensity * (1.05 + 0.20 * hov + 0.30 * foc),
+            dispersion: global_cfg.dispersion * 0.45,
+            tint_alpha: clamp_f32(global_cfg.tint_alpha * 0.45, 0.06, 0.16),
+            clarity: clamp_f32(global_cfg.clarity + 0.18, 0.15, 0.95),
+            tint_r: 0.96, tint_g: 0.98, tint_b: 1.00,
+            veil_r: 0.08, veil_g: 0.11, veil_b: 0.17, veil_a: 0.28 + 0.08 * hov,
+            border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.26 + 0.12 * hov + 0.22 * foc,
+        }
+    } else if preset == MATERIAL_PROMINENT {
+        // Tahoe Prominent: vibrant Apple-tinted primary/destructive glass CTA
+        GlassMaterialTokens {
+            preset: MATERIAL_PROMINENT,
+            shader_variant: 2,
+            group_id: 0,
+            refraction_strength: global_cfg.refraction_strength * 0.66 * g_gain * (1.0 + act * 0.30),
+            bevel_width_px: clamp_f32(global_cfg.bevel_width_px * 0.62, 10.0, 18.0),
+            blur_mix: clamp_f32(global_cfg.blur_mix * 0.92, 0.45, 0.88),
+            rim_intensity: global_cfg.rim_intensity * (1.18 + 0.18 * hov + 0.32 * foc),
+            dispersion: global_cfg.dispersion * 0.65,
+            tint_alpha: clamp_f32(global_cfg.tint_alpha * 1.15, 0.20, 0.42),
+            clarity: clamp_f32(global_cfg.clarity + 0.08, 0.10, 0.90),
+            tint_r: 0.14, tint_g: 0.52, tint_b: 1.00,
+            veil_r: 0.0, veil_g: 0.0, veil_b: 0.0, veil_a: 0.0,
+            border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.28 + 0.14 * hov,
+        }
+    } else if preset == MATERIAL_CHROME {
+        // Tahoe Chrome: luminous frosted shell for bars, pickers, steppers, fields, settings cards
+        GlassMaterialTokens {
+            preset: MATERIAL_CHROME,
+            shader_variant: 0,
+            group_id: 0,
+            refraction_strength: global_cfg.refraction_strength * 0.56 * g_gain * (1.0 + act * 0.20 + foc * 0.18),
+            bevel_width_px: clamp_f32(global_cfg.bevel_width_px * 0.54, 10.0, 15.0),
+            blur_mix: clamp_f32(global_cfg.blur_mix * 1.12, 0.64, 0.92),
+            rim_intensity: global_cfg.rim_intensity * (1.14 + 0.14 * hov + 0.34 * foc),
+            dispersion: global_cfg.dispersion * 0.52,
+            tint_alpha: clamp_f32(0.20 + 0.06 * act + 0.06 * foc, 0.16, 0.36),
+            clarity: clamp_f32(global_cfg.clarity + 0.12, 0.15, 0.92),
+            tint_r: 0.91, tint_g: 0.95, tint_b: 1.00,
+            veil_r: 0.08, veil_g: 0.11, veil_b: 0.17, veil_a: 0.42 + 0.06 * foc,
+            border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.25 + 0.10 * hov + 0.18 * foc,
+        }
+    } else if preset == MATERIAL_LIQUID_LENS {
+        resolve_liquid_lens(LENS_ROLE_THUMB, global_cfg, lens_gain, active, hover, focus)
+    } else {
+        // Tahoe Regular (default): balanced Liquid Glass for cards, popovers, sidebars, buttons
+        GlassMaterialTokens {
+            preset: MATERIAL_REGULAR,
+            shader_variant: 0,
+            group_id: 0,
+            refraction_strength: global_cfg.refraction_strength * 0.62 * g_gain * (1.0 + act * 0.28),
+            bevel_width_px: clamp_f32(global_cfg.bevel_width_px * 0.60, 11.0, 17.0),
+            blur_mix: clamp_f32(global_cfg.blur_mix * 1.05, 0.58, 0.90),
+            rim_intensity: global_cfg.rim_intensity * (1.16 + 0.16 * hov + 0.30 * foc),
+            dispersion: global_cfg.dispersion * 0.58,
+            tint_alpha: clamp_f32(global_cfg.tint_alpha * 0.92, 0.16, 0.30),
+            clarity: clamp_f32(global_cfg.clarity + 0.10, 0.12, 0.92),
+            tint_r: 0.92, tint_g: 0.95, tint_b: 1.00,
+            veil_r: 0.09, veil_g: 0.12, veil_b: 0.18, veil_a: 0.26 + 0.06 * hov,
+            border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.26 + 0.12 * hov + 0.20 * foc,
+        }
     }
 }
 
-pub fn build_glass_pill(
-    preset_id: i32,
-    base: vitro_spike.meta.GlassSurfaceConfig,
+pub fn resolve_liquid_lens(
+    lens_role: i32,
+    global_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    lens_gain: f32,
+    active: f32,
+    hover: f32,
+    focus: f32,
+) -> GlassMaterialTokens {
+    let act = clamp_f32(active, 0.0, 1.2)
+    let hov = clamp_f32(hover, 0.0, 1.0)
+    let foc = clamp_f32(focus, 0.0, 1.2)
+
+    if lens_role == LENS_ROLE_CAPSULE {
+        // Sliding selection capsule (SegmentedControl, NavigationSidebar)
+        GlassMaterialTokens {
+            preset: MATERIAL_LIQUID_LENS,
+            shader_variant: LENS_ROLE_CAPSULE,
+            group_id: 2,
+            refraction_strength: clamp_f32(5.2 * lens_gain, 3.0, 8.2),
+            bevel_width_px: 6.5,
+            blur_mix: 0.0,
+            rim_intensity: 1.38 + 0.12 * act + 0.08 * hov,
+            dispersion: global_cfg.dispersion * 0.50,
+            tint_alpha: 0.22,
+            clarity: 0.0,
+            tint_r: 0.96, tint_g: 0.98, tint_b: 1.00,
+            veil_r: 0.0, veil_g: 0.0, veil_b: 0.0, veil_a: 0.0,
+            border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.34,
+        }
+    } else if lens_role == LENS_ROLE_DROPLET {
+        // Floating tab bar droplet with gentle bevel-only refraction
+        GlassMaterialTokens {
+            preset: MATERIAL_LIQUID_LENS,
+            shader_variant: LENS_ROLE_DROPLET,
+            group_id: 2,
+            refraction_strength: clamp_f32(5.8 * lens_gain, 3.0, 8.5),
+            bevel_width_px: 7.5,
+            blur_mix: 0.0,
+            rim_intensity: 1.44 + 0.16 * act,
+            dispersion: global_cfg.dispersion * 0.52,
+            tint_alpha: 0.22,
+            clarity: 0.0,
+            tint_r: 0.96, tint_g: 0.98, tint_b: 1.00,
+            veil_r: 0.0, veil_g: 0.0, veil_b: 0.0, veil_a: 0.0,
+            border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.36,
+        }
+    } else {
+        // Magnifying thumb dome (GlassToggle, GlassSlider)
+        GlassMaterialTokens {
+            preset: MATERIAL_LIQUID_LENS,
+            shader_variant: LENS_ROLE_THUMB,
+            group_id: 2,
+            refraction_strength: global_cfg.refraction_strength * lens_gain,
+            bevel_width_px: 11.0,
+            blur_mix: 0.12,
+            rim_intensity: 1.46 + 0.12 * foc,
+            dispersion: global_cfg.dispersion * 1.15,
+            tint_alpha: 0.16,
+            clarity: 0.88,
+            tint_r: 0.98, tint_g: 0.99, tint_b: 1.00,
+            veil_r: 0.0, veil_g: 0.0, veil_b: 0.0, veil_a: 0.0,
+            border_r: 1.0, border_g: 1.0, border_b: 1.0, border_a: 0.38,
+        }
+    }
+}
+
+pub fn with_tint(tokens: GlassMaterialTokens, r: f32, g: f32, b: f32) -> GlassMaterialTokens {
+    let out = tokens
+    out.tint_r = r
+    out.tint_g = g
+    out.tint_b = b
+    out
+}
+
+pub fn build_pill(
+    tokens: GlassMaterialTokens,
     cx: f32,
     cy: f32,
     half_w: f32,
     half_h: f32,
     radius: f32,
-    tint_r: f32,
-    tint_g: f32,
-    tint_b: f32,
-    press_amount: f32,
-    hover_amount: f32,
-    focus_amount: f32,
-    loading_phase: f32,
+    press_amt: f32,
+    hover_amt: f32,
+    focus_amt: f32,
     smooth_min_k: f32,
     selected: i32,
     disabled: i32,
-    group_id: i32,
 ) -> vitro_spike.host.VitroGlassPill {
-    let tok = resolve_material(preset_id, base)
     vitro_spike.host.VitroGlassPill {
         cx: cx,
         cy: cy,
         half_w: half_w,
         half_h: half_h,
         radius: radius,
-        refraction_strength: tok.refraction * (1.0 + press_amount * 0.22),
-        bevel_width_px: tok.bevel_width_px,
-        blur_mix: tok.blur_mix,
-        rim_intensity: tok.rim_intensity,
-        dispersion: tok.dispersion,
-        tint_alpha: tok.tint_alpha,
-        clarity: tok.clarity,
-        press_amount: press_amount,
-        hover_amount: hover_amount,
-        focus_amount: focus_amount,
-        loading_phase: loading_phase,
-        tint_r: tint_r,
-        tint_g: tint_g,
-        tint_b: tint_b,
+        refraction_strength: tokens.refraction_strength,
+        bevel_width_px: tokens.bevel_width_px,
+        blur_mix: tokens.blur_mix,
+        rim_intensity: tokens.rim_intensity,
+        dispersion: tokens.dispersion,
+        tint_alpha: tokens.tint_alpha,
+        clarity: tokens.clarity,
+        press_amount: press_amt,
+        hover_amount: hover_amt,
+        focus_amount: focus_amt,
+        loading_phase: 0.0,
+        tint_r: tokens.tint_r,
+        tint_g: tokens.tint_g,
+        tint_b: tokens.tint_b,
         smooth_min_k: smooth_min_k,
-        variant: tok.variant,
+        variant: tokens.shader_variant,
         selected: selected,
         disabled: disabled,
-        group_id: group_id,
+        group_id: tokens.group_id,
     }
 }
 
 pub fn push_material_veil(
-    preset_id: i32,
-    base: vitro_spike.meta.GlassSurfaceConfig,
+    tokens: GlassMaterialTokens,
     x: f32,
     y: f32,
     w: f32,
     h: f32,
     radius: f32,
-    alpha_mul: f32,
+    alpha_scale: f32,
     border_px: f32,
 ) needs { vitro_spike.host.VitroHost } {
-    let tok = resolve_material(preset_id, base)
+    if tokens.veil_a * alpha_scale <= 0.004 && (border_px <= 0.0 || tokens.border_a * alpha_scale <= 0.004) {
+        return
+    }
+    let inset: f32 = 1.0
+    let iw = if w > inset * 2.0 { w - inset * 2.0 } else { w }
+    let ih = if h > inset * 2.0 { h - inset * 2.0 } else { h }
+    let ir = if radius > inset { radius - inset } else { radius }
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: x,
-        y: y,
-        w: w,
-        h: h,
-        radius: radius,
-        r: tok.veil_r,
-        g: tok.veil_g,
-        b: tok.veil_b,
-        a: tok.veil_a * alpha_mul,
+        x: x + inset,
+        y: y + inset,
+        w: iw,
+        h: ih,
+        radius: ir,
+        r: tokens.veil_r,
+        g: tokens.veil_g,
+        b: tokens.veil_b,
+        a: tokens.veil_a * alpha_scale,
         border_px: border_px,
-        br: tok.border_r,
-        bg: tok.border_g,
-        bb: tok.border_b,
-        ba: tok.border_a * alpha_mul,
+        br: tokens.border_r,
+        bg: tokens.border_g,
+        bb: tokens.border_b,
+        ba: tokens.border_a * alpha_scale,
         _pad0: 0.0,
         _pad1: 0.0,
     })
-}
-
-// Single shared macOS Tahoe accent color palette
-pub fn accent_rgb(index: i32) -> (f32, f32, f32) {
-    match index {
-        1 => (0.14, 0.56, 1.00), // Tahoe Blue
-        2 => (1.00, 0.58, 0.14), // Amber / Orange
-        3 => (0.64, 0.38, 0.98), // Indigo / Purple
-        4 => (0.98, 0.26, 0.30), // Destructive Crimson
-        _ => (0.18, 0.80, 0.44), // System Green
-    }
 }

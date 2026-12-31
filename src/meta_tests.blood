@@ -1206,40 +1206,52 @@ test "v071_roast_font_family_wired_all_older_components" {
     assert diff > 0.1
 }
 
-test "v072_shared_glass_material_presets_and_tokens" {
-    let base = vitro_spike.meta.default_glass_config()
-    let reg = vitro_spike.material.resolve_material(vitro_spike.material.mat_regular(), base)
-    let clr = vitro_spike.material.resolve_material(vitro_spike.material.mat_clear(), base)
-    let pro = vitro_spike.material.resolve_material(vitro_spike.material.mat_prominent(), base)
-    let chr = vitro_spike.material.resolve_material(vitro_spike.material.mat_chrome(), base)
-    let lns = vitro_spike.material.resolve_material(vitro_spike.material.mat_liquid_lens(), base)
 
-    assert vitro_spike.material.material_name(0) == "Regular"
-    assert vitro_spike.material.material_name(1) == "Clear"
-    assert vitro_spike.material.material_name(2) == "Prominent"
-    assert vitro_spike.material.material_name(3) == "Chrome"
-    assert vitro_spike.material.material_name(4) == "LiquidLens"
+test "v072_glass_material_presets_and_tokens" {
+    let gcfg = vitro_spike.meta.default_glass_config()
+    let reg = vitro_spike.material.resolve_material(vitro_spike.material.MATERIAL_REGULAR, gcfg, 1.0, 0.0, 0.0, 0.0)
+    let clr = vitro_spike.material.resolve_material(vitro_spike.material.MATERIAL_CLEAR, gcfg, 1.0, 0.0, 0.0, 0.0)
+    let pro = vitro_spike.material.resolve_material(vitro_spike.material.MATERIAL_PROMINENT, gcfg, 1.0, 0.0, 0.0, 0.0)
+    let chr = vitro_spike.material.resolve_material(vitro_spike.material.MATERIAL_CHROME, gcfg, 1.0, 0.0, 0.0, 0.0)
+    let lth = vitro_spike.material.resolve_liquid_lens(vitro_spike.material.LENS_ROLE_THUMB, gcfg, 1.2, 0.5, 0.0, 0.0)
+    let lcp = vitro_spike.material.resolve_liquid_lens(vitro_spike.material.LENS_ROLE_CAPSULE, gcfg, 1.2, 0.5, 0.0, 0.0)
+    let ldr = vitro_spike.material.resolve_liquid_lens(vitro_spike.material.LENS_ROLE_DROPLET, gcfg, 1.2, 0.5, 0.0, 0.0)
 
-    // Material hierarchy invariants
-    assert clr.blur_mix < reg.blur_mix
-    assert clr.clarity > reg.clarity
-    assert clr.veil_a < reg.veil_a
-    assert lns.blur_mix == 0.0
-    assert lns.rim_intensity > reg.rim_intensity
-    assert pro.tint_alpha > reg.tint_alpha
-    assert chr.veil_a > clr.veil_a
+    assert(vitro_spike.material.preset_name(reg.preset) == "Regular")
+    assert(vitro_spike.material.preset_name(clr.preset) == "Clear")
+    assert(vitro_spike.material.preset_name(pro.preset) == "Prominent")
+    assert(vitro_spike.material.preset_name(chr.preset) == "Chrome")
+    assert(vitro_spike.material.preset_name(lth.preset) == "LiquidLens")
 
-    // Shared pill builder populates valid VitroGlassPill from preset
-    let p = vitro_spike.material.build_glass_pill(
-        vitro_spike.material.mat_prominent(), base,
-        200.0, 100.0, 60.0, 21.0, 21.0,
-        0.14, 0.52, 1.00,
-        0.0, 0.5, 1.0, 0.0,
-        0.0, 0, 0, 0,
-    )
-    assert p.variant == pro.variant
-    assert p.tint_alpha == pro.tint_alpha
-    assert p.rim_intensity == pro.rim_intensity
-    let (ar, ag, ab) = vitro_spike.material.accent_rgb(1)
-    assert ab > ar && ab > ag
+    // Optical hierarchy invariants
+    assert(clr.shader_variant == 1 && clr.blur_mix < reg.blur_mix && clr.tint_alpha < reg.tint_alpha)
+    assert(pro.shader_variant == 2 && pro.veil_a == 0.0)
+    assert(chr.shader_variant == 0 && chr.veil_a > 0.20 && chr.veil_a < 0.45)
+    assert(lth.group_id == 2 && lth.shader_variant == 0)
+    assert(lcp.group_id == 2 && lcp.shader_variant == 1)
+    assert(ldr.group_id == 2 && ldr.shader_variant == 2)
+
+    let pill = vitro_spike.material.build_pill(chr, 100.0, 50.0, 40.0, 17.0, 17.0, 0.0, 0.2, 0.5, 0.0, 1, 0)
+    assert(pill.variant == chr.shader_variant)
+    assert(pill.group_id == 0)
+    assert(pill.selected == 1)
+    assert(pill.refraction_strength == chr.refraction_strength)
+}
+
+test "v072_roast_round2_earlier8_tahoe_proportions" {
+    // GlassButton Tahoe HIG sizes
+    assert(vitro_spike.button.size_height(0) == 28.0)
+    assert(vitro_spike.button.size_height(1) == 36.0)
+    assert(vitro_spike.button.size_height(2) == 44.0)
+
+    // GlassToggle sleek Tahoe proportions + font_family support
+    let tg = vitro_spike.toggle.toggle_new("tg_test", "Wi-Fi", 20.0, 20.0, true, 0, false)
+    assert(tg.track_w == 48.0 && tg.track_h == 28.0)
+    assert(tg.font_family == 0)
+
+    // TextField rounded-rect vs SearchField pill distinction
+    let tf = vitro_spike.textfield.textfield_new("tf_t", 0.0, 0.0, 240.0, 34.0, "Hello", "Placeholder", false, false)
+    let sf = vitro_spike.searchfield.searchfield_new("sf_t", 0.0, 0.0, 200.0, 280.0, 34.0, "Search...")
+    assert(!tf.is_pill)
+    assert(sf.field.is_pill)
 }

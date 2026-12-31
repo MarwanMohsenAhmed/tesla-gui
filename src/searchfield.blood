@@ -42,6 +42,7 @@ pub fn searchfield_new(
     tf.left_pad_extra = 22.0
     tf.cfg.max_length = cfg.max_length
     tf.skip_register_node = true
+    tf.is_pill = true
 
     let rec: Vec<str> = ["LiquidLens", "GlassTabBar", "Inter font", "Spring physics"]
     SearchFieldState {
@@ -231,67 +232,88 @@ pub fn draw_searchfield(
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
-    // 1. Draw base glass TextField (skip_register_node = true so sf_global registers ONCE)
+    // 1. Draw base pill glass TextField (skip_register_node = true so sf_global registers ONCE)
     vitro_spike.textfield.draw_textfield(sf.field, glass_cfg, mut reg)
     vitro_spike.meta.register_node(mut reg, sf.id, "SearchField", sf.field.x, sf.field.y, sf.field.width, sf.field.height)
 
-    // 2. Magnifier icon inside left padding
-    let mx = sf.field.x + 19.0
+    // 2. Crisp SF-style magnifying glass with diagonal handle
+    let mx = sf.field.x + 18.0
     let my = sf.field.y + sf.field.height * 0.5
     let foc = clamp_f32(sf.field.focus_spring.value, 0.0, 1.0)
-    let mr = 0.78 - 0.34 * foc
-    let mg = 0.84 + 0.02 * foc
-    let mb = 0.94 + 0.06 * foc
-    let ma: f32 = if sf.cfg.disabled { 0.40 } else { 0.88 + 0.12 * foc }
+    let mr = 0.84 - 0.30 * foc
+    let mg = 0.88 - 0.04 * foc
+    let mb = 0.96 + 0.04 * foc
+    let ma: f32 = if sf.cfg.disabled { 0.40 } else { 0.84 + 0.14 * foc }
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: mx - 6.0, y: my - 6.5, w: 10.5, h: 10.5, radius: 5.25,
+        x: mx - 5.8, y: my - 6.0, w: 9.6, h: 9.6, radius: 4.8,
         r: 0.0, g: 0.0, b: 0.0, a: 0.0,
-        border_px: 1.7, br: mr, bg: mg, bb: mb, ba: ma,
+        border_px: 1.5, br: mr, bg: mg, bb: mb, ba: ma,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    // Diagonal 45-degree handle segments
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: mx + 2.0, y: my + 1.8, w: 2.2, h: 2.2, radius: 0.9,
+        r: mr, g: mg, b: mb, a: ma,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
         _pad0: 0.0, _pad1: 0.0,
     })
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: mx + 2.5, y: my + 2.2, w: 4.5, h: 2.0, radius: 1.0,
+        x: mx + 3.8, y: my + 3.6, w: 2.2, h: 2.2, radius: 0.9,
         r: mr, g: mg, b: mb, a: ma,
         border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
         _pad0: 0.0, _pad1: 0.0,
     })
 
-    // 3. Recent-searches glass popover with smooth-min droplet merge (group_id = 1)
+    // 3. Recent-searches airy Tahoe Regular glass popover with smooth-min droplet merge (group_id = 1)
     let pop_t = clamp_f32(sf.popover_spring.value, 0.0, 1.0)
     if pop_t > 0.06 && sf.recent.len() > 0 {
         let (px, py, pw, ph) = popover_rect(sf)
         vitro_spike.meta.register_node(mut reg, "${sf.id}_popover", "SearchPopover", px, py, pw, ph)
 
-        let pop_pill = vitro_spike.material.build_glass_pill(
-            vitro_spike.material.mat_regular(), glass_cfg,
-            px + pw * 0.5, py + ph * 0.5, pw * 0.5, ph * 0.5, 16.0,
-            0.12, 0.15, 0.22,
-            0.0, 0.0, 0.35 * pop_t, 0.0,
-            pop_t * 22.0, 0, 0, 1,
+        let pop_mat = vitro_spike.material.resolve_material(
+            vitro_spike.material.MATERIAL_REGULAR,
+            glass_cfg,
+            1.0,
+            0.0,
+            0.0,
+            0.30 * pop_t,
         )
-        pop_pill.tint_alpha = pop_pill.tint_alpha * pop_t
+        let pop_pill = vitro_spike.material.build_pill(
+            pop_mat,
+            px + pw * 0.5,
+            py + ph * 0.5,
+            pw * 0.5,
+            ph * 0.5,
+            14.0,
+            0.0,
+            0.0,
+            0.30 * pop_t,
+            pop_t * 22.0,
+            0,
+            0,
+        )
+        pop_pill.group_id = 1
         vitro_spike.host.VitroHost.push_pill(pop_pill)
 
-        vitro_spike.material.push_material_veil(
-            vitro_spike.material.mat_regular(), glass_cfg,
-            px + 2.0, py + 2.0, pw - 4.0, ph - 4.0, 14.0, pop_t * 1.10, 1.0,
-        )
+        // Airy Tahoe vibrancy veil matching Menu popovers
+        vitro_spike.material.push_material_veil(pop_mat, px, py, pw, ph, 14.0, pop_t * 1.45, 1.0)
 
         if pop_t > 0.35 {
             let ta = clamp_f32((pop_t - 0.35) / 0.65, 0.0, 1.0)
-            vitro_spike.host.draw_text(px + 14.0, py + 7.0, 1.0, "RECENT SEARCHES", 0.58, 0.78, 1.0, 0.78 * ta)
-            let cap_h = vitro_spike.font_metrics.text_cap_height_for(sf.field.font_family, 1.2)
+            vitro_spike.host.draw_text(px + 13.0, py + 7.0, 0.94, "Recent Searches", 0.78, 0.85, 0.96, 0.68 * ta)
+            let cap_h = vitro_spike.font_metrics.text_cap_height_for(sf.field.font_family, 1.14)
             for i in 0..sf.recent.len() {
                 let ry = py + 21.0 + i.to_f32() * 28.0
-                if sf.hovered_recent == i.to_i32() {
+                let is_hov = sf.hovered_recent == i.to_i32()
+                if is_hov {
                     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-                        x: px + 7.0, y: ry + 2.0, w: pw - 14.0, h: 24.0, radius: 8.0,
-                        r: 0.24, g: 0.58, b: 1.0, a: 0.32 * ta,
-                        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                        x: px + 6.0, y: ry + 2.0, w: pw - 12.0, h: 24.0, radius: 7.5,
+                        r: 0.14, g: 0.50, b: 1.00, a: 0.62 * ta,
+                        border_px: 0.8, br: 0.68, bg: 0.88, bb: 1.00, ba: 0.45 * ta,
                         _pad0: 0.0, _pad1: 0.0,
                     })
                 }
-                vitro_spike.host.draw_text(px + 16.0, ry + (28.0 - cap_h) * 0.5, 1.2, sf.recent[i], 0.94, 0.97, 1.0, 0.92 * ta)
+                vitro_spike.host.draw_text(px + 14.0, ry + (28.0 - cap_h) * 0.5, 1.14, sf.recent[i], 0.97, 0.98, 1.0, (if is_hov { 1.0 } else { 0.88 }) * ta)
             }
         }
     }

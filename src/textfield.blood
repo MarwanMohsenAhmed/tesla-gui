@@ -27,6 +27,7 @@ pub struct TextFieldState {
     pub smooth_min_k_override: f32,
     pub font_family: i32,
     pub skip_register_node: bool,
+    pub is_pill: bool,
     pub local_clipboard: str,
     pub undo_texts: Vec<str>,
     pub undo_carets: Vec<i32>,
@@ -101,6 +102,7 @@ pub fn textfield_new(
         smooth_min_k_override: 0.0,
         font_family: 0,
         skip_register_node: false,
+        is_pill: false,
         local_clipboard: "",
         undo_texts: move ut,
         undo_carets: move uc,
@@ -607,46 +609,57 @@ pub fn draw_textfield(
     let foc = clamp_f32(tf.focus_spring.value, 0.0, 1.2)
     let err = clamp_f32(tf.error_spring.value, 0.0, 1.0)
     let hov = clamp_f32(tf.hover_spring.value, 0.0, 1.0)
+    let corner_r: f32 = if tf.is_pill { tf.height * 0.5 } else { 10.0 }
 
-    let base_r = 0.08 + 0.06 * foc * (1.0 - err) + 0.86 * err
-    let base_g = 0.10 + 0.34 * foc * (1.0 - err) + 0.12 * err
-    let base_b = 0.16 + 0.78 * foc * (1.0 - err) + 0.14 * err
-    let tint_a = 0.34 + 0.08 * foc + 0.14 * err
-
-    // 1. Tahoe Chrome Glass Well with smooth focus lift
+    // 1. Tahoe Chrome glass shell via shared GlassMaterial (preserves SearchField droplet merge)
+    let mat = vitro_spike.material.resolve_material(
+        vitro_spike.material.MATERIAL_CHROME,
+        glass_cfg,
+        1.0,
+        0.0,
+        hov,
+        foc,
+    )
+    if err > 0.25 {
+        mat = vitro_spike.material.with_tint(mat, 0.98, 0.34, 0.38)
+    }
     let eff_group = if tf.group_id_override == 1 && tf.smooth_min_k_override > 0.5 { 1 } else { 0 }
-    let tf_pill = vitro_spike.material.build_glass_pill(
-        vitro_spike.material.mat_chrome(), glass_cfg,
-        tf.x + tf.width * 0.5, tf.y + tf.height * 0.5,
-        tf.width * 0.5, tf.height * 0.5, tf.height * 0.5,
-        base_r, base_g, base_b,
-        0.0, hov * 0.4, foc, 0.0,
+    let pill = vitro_spike.material.build_pill(
+        mat,
+        tf.x + tf.width * 0.5,
+        tf.y + tf.height * 0.5,
+        tf.width * 0.5,
+        tf.height * 0.5,
+        corner_r,
+        0.0,
+        hov * 0.35,
+        foc,
         tf.smooth_min_k_override,
         if reg.selected_id == tf.id { 1 } else { 0 },
         if tf.cfg.disabled { 1 } else { 0 },
-        eff_group,
     )
-    tf_pill.tint_alpha = tint_a * 0.82
-    vitro_spike.host.VitroHost.push_pill(tf_pill)
+    pill.group_id = eff_group
+    vitro_spike.host.VitroHost.push_pill(pill)
 
-    // 2. Interior frosted well + crisp focus/error hairline
-    let br = if err > 0.25 { 0.98 } else if foc > 0.15 { 0.32 } else { 1.0 }
-    let bg = if err > 0.25 { 0.28 } else if foc > 0.15 { 0.74 } else { 1.0 }
-    let bb = if err > 0.25 { 0.32 } else if foc > 0.15 { 1.00 } else { 1.0 }
-    let ba = if err > 0.25 { 0.72 + 0.22 * foc } else { 0.16 + 0.64 * foc }
+    // 2. Subtle Tahoe recessed input well + crisp Apple focus ring
+    let br = if err > 0.25 { 0.96 } else if foc > 0.15 { 0.26 } else { 1.0 }
+    let bg = if err > 0.25 { 0.30 } else if foc > 0.15 { 0.64 } else { 1.0 }
+    let bb = if err > 0.25 { 0.34 } else if foc > 0.15 { 1.00 } else { 1.0 }
+    let ba = if err > 0.25 { 0.68 + 0.22 * foc } else { 0.22 + 0.58 * foc }
+    let inner_r = if corner_r > 1.0 { corner_r - 1.0 } else { corner_r }
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: tf.x + 2.0,
-        y: tf.y + 2.0,
-        w: tf.width - 4.0,
-        h: tf.height - 4.0,
-        radius: (tf.height - 4.0) * 0.5,
-        r: 0.09 + 0.14 * err, g: 0.11, b: 0.17, a: if tf.cfg.disabled { 0.28 } else { 0.38 },
-        border_px: 1.0 + 1.1 * foc,
+        x: tf.x + 1.0,
+        y: tf.y + 1.0,
+        w: tf.width - 2.0,
+        h: tf.height - 2.0,
+        radius: inner_r,
+        r: 0.08 + 0.14 * err, g: 0.10, b: 0.16, a: if tf.cfg.disabled { 0.26 } else { 0.38 },
+        border_px: 1.0 + 0.8 * foc,
         br: br, bg: bg, bb: bb, ba: ba,
         _pad0: 0.0, _pad1: 0.0,
     })
 
-    let text_left = tf.x + 14.0 + tf.left_pad_extra
+    let text_left = tf.x + 13.0 + tf.left_pad_extra
     let clear_reserve: f32 = if tf.clear_spring.value > 0.1 { 26.0 } else { 10.0 }
     let text_right = tf.x + tf.width - clear_reserve
     let vis_w = if text_right - text_left > 16.0 { text_right - text_left } else { 16.0 }
@@ -654,8 +667,6 @@ pub fn draw_textfield(
     let text_y = tf.y + (tf.height - cap_h) * 0.5
     let alpha_mul: f32 = if tf.cfg.disabled { 0.42 } else { 1.0 }
 
-    // Clip selection, glyphs, and caret strictly to the field's inner text viewport
-    // so sub-character scroll_x keeps text, caret, and selection 100% pixel-aligned.
     vitro_spike.host.VitroHost.set_ui_clip(text_left, tf.y + 4.0, vis_w, tf.height - 8.0)
 
     // 3. Selection highlight bar
@@ -666,39 +677,39 @@ pub fn draw_textfield(
         if x1 - x0 > 1.0 {
             vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
                 x: text_left + x0,
-                y: tf.y + 8.0,
+                y: tf.y + 7.0,
                 w: x1 - x0,
-                h: tf.height - 16.0,
+                h: tf.height - 14.0,
                 radius: 4.0,
-                r: 0.22, g: 0.58, b: 1.00, a: 0.42,
+                r: 0.20, g: 0.56, b: 1.00, a: 0.42,
                 border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
                 _pad0: 0.0, _pad1: 0.0,
             })
         }
     }
 
-    // 4. Text or Placeholder (sub-character offset by -scroll_x, clipped by host UV clipper)
+    // 4. Text or Placeholder
     if tf.cfg.text.len() == 0 {
-        vitro_spike.host.draw_text(text_left, text_y, 1.35, tf.cfg.placeholder, 0.72, 0.78, 0.88, 0.56 * alpha_mul)
+        vitro_spike.host.draw_text(text_left, text_y, 1.35, tf.cfg.placeholder, 0.78, 0.84, 0.94, 0.58 * alpha_mul)
     } else {
-        let tr = if err > 0.25 { 1.00 } else { 0.96 }
+        let tr = if err > 0.25 { 1.00 } else { 0.97 }
         let tg = if err > 0.25 { 0.84 } else { 0.98 }
         let tb = if err > 0.25 { 0.86 } else { 1.00 }
         vitro_spike.host.draw_text(text_left - tf.scroll_x, text_y, 1.35, tf.cfg.text, tr, tg, tb, 0.96 * alpha_mul)
     }
 
-    // 5. Spring-blinking caret (exact sub-character alignment with text_left - scroll_x)
+    // 5. Spring-blinking caret
     let blink_a = clamp_f32(tf.caret_blink_spring.value * foc, 0.0, 1.0)
     if blink_a > 0.03 && !tf.cfg.disabled {
         let cx_off = tf.caret_x_spring.value - tf.scroll_x
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: text_left + cx_off,
-            y: tf.y + 9.0,
-            w: 1.8,
-            h: tf.height - 18.0,
-            radius: 0.9,
-            r: if err > 0.25 { 1.0 } else { 0.36 },
-            g: if err > 0.25 { 0.38 } else { 0.78 },
+            y: tf.y + 8.0,
+            w: 1.6,
+            h: tf.height - 16.0,
+            radius: 0.8,
+            r: if err > 0.25 { 1.0 } else { 0.30 },
+            g: if err > 0.25 { 0.38 } else { 0.72 },
             b: if err > 0.25 { 0.42 } else { 1.00 },
             a: blink_a,
             border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
@@ -708,20 +719,24 @@ pub fn draw_textfield(
 
     vitro_spike.host.VitroHost.clear_ui_clip()
 
-    // 6. Clear "x" button (spring fade-in when text is non-empty)
+    // 6. Crisp circular vector clear button (replaces ASCII "x")
     let clr_a = clamp_f32(tf.clear_spring.value, 0.0, 1.0)
     if clr_a > 0.05 {
-        let cx = tf.x + tf.width - 18.0
+        let cx = tf.x + tf.width - 17.0
         let cy = tf.y + tf.height * 0.5
-        vitro_spike.meta.register_node(mut reg, "${tf.id}_clear", "ClearButton", cx - 9.0, cy - 9.0, 18.0, 18.0)
+        vitro_spike.meta.register_node(mut reg, "${tf.id}_clear", "ClearButton", cx - 8.5, cy - 8.5, 17.0, 17.0)
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-            x: cx - 8.5, y: cy - 8.5, w: 17.0, h: 17.0, radius: 8.5,
-            r: 1.0, g: 1.0, b: 1.0, a: 0.20 * clr_a,
+            x: cx - 7.5, y: cy - 7.5, w: 15.0, h: 15.0, radius: 7.5,
+            r: 1.0, g: 1.0, b: 1.0, a: 0.22 * clr_a,
             border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
             _pad0: 0.0, _pad1: 0.0,
         })
-        let xw = vitro_spike.font_metrics.measure_text_width_for(tf.font_family, 1.05, "x")
-        let xh = vitro_spike.font_metrics.text_cap_height_for(tf.font_family, 1.05)
-        vitro_spike.host.draw_text(cx - xw * 0.5, cy - xh * 0.5, 1.05, "x", 0.96, 0.98, 1.0, 0.90 * clr_a)
+        // Stepped diagonal cross (SF xmark.circle.fill)
+        let ca = 0.92 * clr_a
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 2.8, y: cy - 2.8, w: 1.8, h: 1.8, radius: 0.7, r: 0.96, g: 0.98, b: 1.0, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx + 1.0, y: cy - 2.8, w: 1.8, h: 1.8, radius: 0.7, r: 0.96, g: 0.98, b: 1.0, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 1.0, y: cy - 1.0, w: 2.0, h: 2.0, radius: 0.8, r: 0.96, g: 0.98, b: 1.0, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx - 2.8, y: cy + 1.0, w: 1.8, h: 1.8, radius: 0.7, r: 0.96, g: 0.98, b: 1.0, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect { x: cx + 1.0, y: cy + 1.0, w: 1.8, h: 1.8, radius: 0.7, r: 0.96, g: 0.98, b: 1.0, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
     }
 }
