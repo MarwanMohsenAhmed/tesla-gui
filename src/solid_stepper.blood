@@ -1,0 +1,1307 @@
+namespace vitro_spike.solid_stepper
+
+// Component #17: SolidStepper (Ship Round 3, Stage 4 -- Solid Twin)
+// Separate macOS Sequoia (macOS 15) / iOS 18 solid stepper component mirroring GlassStepper:
+// - Identical SwiftUI Spring(duration:bounce:) physics across all 7 springs (morph_spring,
+//   minus_press_spring, plus_press_spring, hover_spring, minus_hover_spring, plus_hover_spring,
+//   focus_spring) + retune_accessible critical damping under Reduce Motion
+// - HIG-proportioned Small / Regular / Large presets (both 3-part [-] | [val] | [+] and
+//   pure 2-segment [- | +] capsule via show_value: 108x26/76x26, 128x32/94x32, 148x38/112x38)
+// - 100% opaque Sequoia/iOS 18 solid style across 4 semantic variants (Default #FFFFFF/#2C2C2E,
+//   Secondary #EEEEF0/#3A3A3C, Prominent System Blue #007AFF/#0A84FF, Plain borderless)
+// - Crisp 1px hairline border, Sequoia 1px top inner highlight, subtle recessed center value well,
+//   opaque segment hover/press washes (0 extra rects at rest), grounded 2-layer shadow
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO backdrop blur/refraction
+// - Full SolidAppearanceEnv accessibility: Dark/Light backdrop_luma adaptation (>0.56 flips to
+//   Light), Reduce Transparency, Increase Contrast, Reduce Motion, >= 44x44pt hit targets, <1% GPU idle
+// - Apple UIStepper-grade hold-to-repeat (0.45s delay, smooth acceleration 0.15s -> 0.045s,
+//   drag-away pause/resume, Escape cancel, optional autorepeat & wraps) + full keyboard ARIA support
+// - Complete Unity-style SolidStepperEditorProps & JSON bridges (60 properties across 10 groups).
+
+pub const SOLID_STEPPER_SIZE_SMALL: i32 = 0
+pub const SOLID_STEPPER_SIZE_REGULAR: i32 = 1
+pub const SOLID_STEPPER_SIZE_LARGE: i32 = 2
+
+pub const SOLID_STEPPER_MIN_HIT_PX: f32 = 44.0
+pub const SOLID_STEPPER_REPEAT_DELAY_SEC: f32 = 0.45
+
+pub struct SolidStepperState {
+    pub id: str,
+    pub label: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub cfg: vitro_spike.meta.SolidStepperConfig,
+    pub prev_value: f32,
+    pub morph_dir: f32,          // +1.0 increment, -1.0 decrement
+    pub focused: bool,
+    pub hovered_side: i32,       // -1=minus, 0=none, 1=plus
+    pub held_side: i32,          // -1=minus, 0=none, 1=plus
+    pub hold_elapsed: f32,
+    pub repeat_accum: f32,
+    pub repeat_count: i32,
+    pub font_family: i32,
+    pub dark_ink: bool,
+    pub morph_spring: vitro_spike.spring.Spring1D,
+    pub minus_press_spring: vitro_spike.spring.Spring1D,
+    pub plus_press_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub minus_hover_spring: vitro_spike.spring.Spring1D,
+    pub plus_hover_spring: vitro_spike.spring.Spring1D,
+    pub size_preset: i32,
+    pub show_value: bool,
+    pub autorepeat: bool,
+    pub wraps: bool,
+    pub hold_active: bool,
+    pub reduce_motion: bool,
+    pub increase_contrast: bool,
+    pub reduce_transparency: bool,
+    pub label_hit_x: f32,
+    pub label_hit_w: f32,
+    pub solid_enabled: bool,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub backdrop_luma: f32,
+    pub use_env_luma: bool,
+    pub use_custom_springs: bool,
+    pub morph_duration: f32,
+    pub morph_bounce: f32,
+    pub press_duration: f32,
+    pub press_bounce: f32,
+    pub hover_duration: f32,
+    pub hover_bounce: f32,
+    pub seg_hover_duration: f32,
+    pub seg_hover_bounce: f32,
+    pub focus_duration: f32,
+    pub focus_bounce: f32,
+    pub min_hit_target_px: f32,
+    pub repeat_delay_sec: f32,
+    pub label_scale: f32,
+    pub value_scale: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+}
+
+fn clamp_ss_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn abs_ss_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn min_ss_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_ss_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn round_ss_4dp(v: f32) -> f32 {
+    let scaled = if v >= 0.0 { (v * 10000.0 + 0.5).to_i64() } else { (v * 10000.0 - 0.5).to_i64() }
+    scaled.to_f32() / 10000.0
+}
+
+fn infer_solid_stepper_size_preset(height: f32) -> i32 {
+    if height <= 27.0 {
+        SOLID_STEPPER_SIZE_SMALL
+    } else if height >= 36.0 {
+        SOLID_STEPPER_SIZE_LARGE
+    } else {
+        SOLID_STEPPER_SIZE_REGULAR
+    }
+}
+
+// Apple HIG / SwiftUI .controlSize(.small / .regular / .large) dimensions (identical to GlassStepper).
+// show_value=false matches native 2-segment [- | +] capsule (94x32 Regular);
+// show_value=true adds a balanced center value well (128x32 Regular).
+pub fn solid_stepper_dimensions_for_size(size_preset: i32, show_value: bool) -> (f32, f32) {
+    if show_value {
+        match size_preset {
+            0 => (108.0, 26.0), // Small / Compact macOS Sequoia control
+            2 => (148.0, 38.0), // Large / iOS 18 generous touch stepper
+            _ => (128.0, 32.0), // Regular macOS Sequoia / iOS 18 stepper with value well
+        }
+    } else {
+        match size_preset {
+            0 => (76.0, 26.0),  // Small 2-segment [- | +]
+            2 => (112.0, 38.0), // Large 2-segment [- | +]
+            _ => (94.0, 32.0),  // Regular Apple HIG 94x32pt 2-segment [- | +]
+        }
+    }
+}
+
+// Segment width for minus/plus ends: exact 50/50 split when show_value=false,
+// or balanced 30% end segments capped so the center value well never collapses.
+pub fn solid_stepper_segment_width(st: SolidStepperState) -> f32 {
+    if !st.show_value {
+        max_ss_f32(st.width * 0.5, 16.0)
+    } else {
+        let raw = st.width * 0.30
+        let max_seg = max_ss_f32(st.width * 0.34, 24.0)
+        let hi = min_ss_f32(44.0, max_seg)
+        let lo = min_ss_f32(28.0, hi)
+        clamp_ss_f32(raw, lo, hi)
+    }
+}
+
+// Non-overlapping >= 44x44pt Apple HIG hit rect for the minus (-) segment.
+pub fn solid_stepper_minus_hit_rect(st: SolidStepperState) -> (f32, f32, f32, f32) {
+    let seg_w = solid_stepper_segment_width(st)
+    let min_hit = clamp_ss_f32(st.min_hit_target_px, 28.0, 88.0)
+    let hit_h = max_ss_f32(st.height, min_hit)
+    let hy = st.y + (st.height - hit_h) * 0.5
+    let right = st.x + seg_w
+    let hit_w = max_ss_f32(seg_w + 4.0, min_hit)
+    let hx = right - hit_w
+    (hx, hy, hit_w, hit_h)
+}
+
+// Non-overlapping >= 44x44pt Apple HIG hit rect for the plus (+) segment.
+pub fn solid_stepper_plus_hit_rect(st: SolidStepperState) -> (f32, f32, f32, f32) {
+    let seg_w = solid_stepper_segment_width(st)
+    let min_hit = clamp_ss_f32(st.min_hit_target_px, 28.0, 88.0)
+    let hit_h = max_ss_f32(st.height, min_hit)
+    let hy = st.y + (st.height - hit_h) * 0.5
+    let hx = st.x + st.width - seg_w
+    let hit_w = max_ss_f32(seg_w + 4.0, min_hit)
+    (hx, hy, hit_w, hit_h)
+}
+
+// Full Apple HIG >= 44pt-tall interactive hit rect (union of minus, plus, and optional label).
+pub fn solid_stepper_hit_rect(st: SolidStepperState) -> (f32, f32, f32, f32) {
+    let (mx, my, _mw, mh) = solid_stepper_minus_hit_rect(st)
+    let (px, _py, pw, _ph) = solid_stepper_plus_hit_rect(st)
+    let left = min_ss_f32(mx, st.x)
+    let right = max_ss_f32(px + pw, st.x + st.width)
+    if st.label_hit_w > 1.0 {
+        let u_left = min_ss_f32(left, st.label_hit_x)
+        let u_right = max_ss_f32(right, st.label_hit_x + st.label_hit_w)
+        (u_left, my, u_right - u_left, mh)
+    } else {
+        (left, my, right - left, mh)
+    }
+}
+
+// Tight GPU scissor damage rect covering capsule, grounded ambient shadow, and outer focus ring.
+pub fn solid_stepper_damage_rect(st: SolidStepperState) -> (f32, f32, f32, f32) {
+    let pad = clamp_ss_f32(st.damage_pad_px, 4.0, 32.0)
+    (st.x - pad, st.y - pad, st.width + pad * 2.0, st.height + pad * 2.0)
+}
+
+fn solid_point_in_rect(px: f32, py: f32, rx: f32, ry: f32, rw: f32, rh: f32) -> bool {
+    px >= rx && px <= rx + rw && py >= ry && py <= ry + rh
+}
+
+pub fn format_solid_stepper_value(val: f32, step: f32) -> str {
+    let step_int = abs_ss_f32(step - (step + 0.5).to_i64().to_f32()) < 0.001
+    let val_round = if val >= 0.0 { (val + 0.5).to_i64() } else { (val - 0.5).to_i64() }
+    let val_int = abs_ss_f32(val - val_round.to_f32()) < 0.001
+    if step_int && val_int {
+        let clean = if val_round == 0 { 0 } else { val_round }
+        "${clean}"
+    } else {
+        let s10_step = step * 10.0
+        let step_1dp = abs_ss_f32(s10_step - (s10_step + 0.5).to_i64().to_f32()) < 0.01
+        if step_1dp {
+            let s10 = if val >= 0.0 { (val * 10.0 + 0.5).to_i64() } else { (val * 10.0 - 0.5).to_i64() }
+            if s10 == 0 {
+                return "0.0"
+            }
+            let neg = s10 < 0
+            let a = if neg { 0 - s10 } else { s10 }
+            let whole = a / 10
+            let dec = a - whole * 10
+            if neg { "-${whole}.${dec}" } else { "${whole}.${dec}" }
+        } else {
+            let s100 = if val >= 0.0 { (val * 100.0 + 0.5).to_i64() } else { (val * 100.0 - 0.5).to_i64() }
+            if s100 == 0 {
+                return "0.00"
+            }
+            let neg = s100 < 0
+            let a = if neg { 0 - s100 } else { s100 }
+            let whole = a / 100
+            let dec = a - whole * 100
+            let dec_str = if dec < 10 { "0${dec}" } else { "${dec}" }
+            if neg { "-${whole}.${dec_str}" } else { "${whole}.${dec_str}" }
+        }
+    }
+}
+
+pub fn solid_stepper_new(
+    id: str,
+    label: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    min_val: f32,
+    max_val: f32,
+    step: f32,
+    initial_val: f32,
+    solid_variant: i32,
+    disabled: bool,
+) -> SolidStepperState {
+    let cfg = vitro_spike.meta.default_solid_stepper_config()
+    let lo = min_val
+    let hi = if max_val < lo { lo } else { max_val }
+    cfg.min_val = lo
+    cfg.max_val = hi
+    cfg.step = if step > 0.001 { step } else { 1.0 }
+    cfg.value = clamp_ss_f32(initial_val, lo, hi)
+    cfg.solid_variant = if solid_variant < 0 { 0 } else if solid_variant > 3 { 3 } else { solid_variant }
+    cfg.disabled = disabled
+    let (def_w, def_h) = solid_stepper_dimensions_for_size(SOLID_STEPPER_SIZE_REGULAR, true)
+    let eff_w = if width > 1.0 { width } else { def_w }
+    let eff_h = if height > 1.0 { height } else { def_h }
+    SolidStepperState {
+        id: id.clone(),
+        label: label.clone(),
+        x: x,
+        y: y,
+        width: eff_w,
+        height: eff_h,
+        cfg: cfg,
+        prev_value: cfg.value,
+        morph_dir: 1.0,
+        focused: false,
+        hovered_side: 0,
+        held_side: 0,
+        hold_elapsed: 0.0,
+        repeat_accum: 0.0,
+        repeat_count: 0,
+        font_family: 0,
+        dark_ink: false,
+        morph_spring: vitro_spike.spring.preset_stepper_roll(1.0),
+        minus_press_spring: vitro_spike.spring.preset_stepper_press(0.0),
+        plus_press_spring: vitro_spike.spring.preset_stepper_press(0.0),
+        hover_spring: vitro_spike.spring.preset_hover_lift(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        minus_hover_spring: vitro_spike.spring.preset_stepper_segment_hover(0.0),
+        plus_hover_spring: vitro_spike.spring.preset_stepper_segment_hover(0.0),
+        size_preset: infer_solid_stepper_size_preset(eff_h),
+        show_value: true,
+        autorepeat: true,
+        wraps: false,
+        hold_active: false,
+        reduce_motion: false,
+        increase_contrast: false,
+        reduce_transparency: false,
+        label_hit_x: 0.0,
+        label_hit_w: 0.0,
+        solid_enabled: true,
+        use_custom_tint: false,
+        custom_tint_r: vitro_spike.solid_material.ACCENT_DARK_R,
+        custom_tint_g: vitro_spike.solid_material.ACCENT_DARK_G,
+        custom_tint_b: vitro_spike.solid_material.ACCENT_DARK_B,
+        backdrop_luma: 0.18,
+        use_env_luma: false,
+        use_custom_springs: false,
+        morph_duration: 0.20,
+        morph_bounce: 0.22,
+        press_duration: 0.16,
+        press_bounce: 0.28,
+        hover_duration: 0.24,
+        hover_bounce: 0.18,
+        seg_hover_duration: 0.22,
+        seg_hover_bounce: 0.15,
+        focus_duration: 0.26,
+        focus_bounce: 0.0,
+        min_hit_target_px: SOLID_STEPPER_MIN_HIT_PX,
+        repeat_delay_sec: SOLID_STEPPER_REPEAT_DELAY_SEC,
+        label_scale: 1.0,
+        value_scale: 1.0,
+        shadow_enabled: true,
+        shadow_ambient_opacity: vitro_spike.solid_material.SOLID_SHADOW_AMB_OPACITY,
+        shadow_ambient_spread_px: vitro_spike.solid_material.SOLID_SHADOW_AMB_SPREAD_PX,
+        shadow_ambient_offset_y_px: vitro_spike.solid_material.SOLID_SHADOW_AMB_OFFSET_Y_PX,
+        shadow_contact_opacity: vitro_spike.solid_material.SOLID_SHADOW_CON_OPACITY,
+        shadow_contact_offset_y_px: vitro_spike.solid_material.SOLID_SHADOW_CON_OFFSET_Y_PX,
+        damage_pad_px: 12.0,
+    }
+}
+
+pub fn reposition_solid_stepper(mut st: SolidStepperState, x: f32, y: f32, width: f32, height: f32) {
+    st.x = x
+    st.y = y
+    st.width = width
+    st.height = height
+    st.size_preset = infer_solid_stepper_size_preset(height)
+}
+
+pub fn solid_stepper_set_size(mut st: SolidStepperState, size_preset: i32) {
+    st.size_preset = if size_preset < 0 { 0 } else if size_preset > 2 { 2 } else { size_preset }
+    let (w, h) = solid_stepper_dimensions_for_size(st.size_preset, st.show_value)
+    st.width = w
+    st.height = h
+}
+
+pub fn solid_stepper_set_show_value(mut st: SolidStepperState, show_value: bool) {
+    st.show_value = show_value
+    let (w, h) = solid_stepper_dimensions_for_size(st.size_preset, st.show_value)
+    st.width = w
+    st.height = h
+}
+
+pub fn solid_stepper_set_behavior(mut st: SolidStepperState, autorepeat: bool, wraps: bool) {
+    st.autorepeat = autorepeat
+    st.wraps = wraps
+}
+
+pub fn solid_stepper_set_accessibility(
+    mut st: SolidStepperState,
+    reduce_motion: bool,
+    increase_contrast: bool,
+    reduce_transparency: bool,
+) {
+    st.reduce_motion = reduce_motion
+    st.increase_contrast = increase_contrast
+    st.reduce_transparency = reduce_transparency
+}
+
+pub fn solid_stepper_set_label_hit_bounds(mut st: SolidStepperState, label_x: f32, label_w: f32) {
+    st.label_hit_x = label_x
+    st.label_hit_w = if label_w > 0.0 { label_w } else { 0.0 }
+}
+
+// Resolve effective SolidAppearanceEnv (supports both continuous backdrop_luma and legacy dark_ink).
+pub fn solid_stepper_appearance_env(st: SolidStepperState) -> vitro_spike.solid_material.SolidAppearanceEnv {
+    let eff_luma = if st.use_env_luma {
+        clamp_ss_f32(st.backdrop_luma, 0.0, 1.0)
+    } else if st.dark_ink {
+        0.88
+    } else {
+        clamp_ss_f32(st.backdrop_luma, 0.0, 1.0)
+    }
+    vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: eff_luma,
+        reduce_transparency: st.reduce_transparency,
+        increase_contrast: st.increase_contrast,
+        reduce_motion: st.reduce_motion,
+    }
+}
+
+pub fn solid_stepper_set_appearance_env(mut st: SolidStepperState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    st.backdrop_luma = clamp_ss_f32(env.backdrop_luma, 0.0, 1.0)
+    st.use_env_luma = true
+    st.dark_ink = vitro_spike.solid_material.is_light_appearance(env)
+    st.reduce_transparency = env.reduce_transparency
+    st.increase_contrast = env.increase_contrast
+    st.reduce_motion = env.reduce_motion
+}
+
+pub fn solid_stepper_set_backdrop_luma(mut st: SolidStepperState, luma: f32) {
+    let cl = clamp_ss_f32(luma, 0.0, 1.0)
+    st.backdrop_luma = cl
+    st.use_env_luma = true
+    st.dark_ink = cl > vitro_spike.solid_material.SOLID_LIGHT_APPEARANCE_THRESHOLD
+}
+
+pub fn solid_stepper_set_variant(mut st: SolidStepperState, solid_variant: i32, solid_enabled: bool) {
+    st.cfg.solid_variant = if solid_variant < 0 { 0 } else if solid_variant > 3 { 3 } else { solid_variant }
+    st.solid_enabled = solid_enabled
+}
+
+pub fn solid_stepper_set_custom_tint(mut st: SolidStepperState, enabled: bool, r: f32, g: f32, b: f32) {
+    st.use_custom_tint = enabled
+    st.custom_tint_r = clamp_ss_f32(r, 0.0, 1.0)
+    st.custom_tint_g = clamp_ss_f32(g, 0.0, 1.0)
+    st.custom_tint_b = clamp_ss_f32(b, 0.0, 1.0)
+}
+
+pub fn solid_stepper_set_spring_params(
+    mut st: SolidStepperState,
+    morph_dur: f32,
+    morph_bounce: f32,
+    press_dur: f32,
+    press_bounce: f32,
+) {
+    st.use_custom_springs = true
+    st.morph_duration = clamp_ss_f32(morph_dur, 0.08, 0.60)
+    st.morph_bounce = clamp_ss_f32(morph_bounce, 0.0 - 0.50, 0.60)
+    st.press_duration = clamp_ss_f32(press_dur, 0.08, 0.60)
+    st.press_bounce = clamp_ss_f32(press_bounce, 0.0 - 0.50, 0.60)
+}
+
+pub fn set_solid_stepper_value(mut st: SolidStepperState, val: f32) {
+    let clamped = clamp_ss_f32(val, st.cfg.min_val, st.cfg.max_val)
+    st.prev_value = clamped
+    st.cfg.value = clamped
+    st.morph_spring.value = 1.0
+    st.morph_spring.target = 1.0
+    st.morph_spring.velocity = 0.0
+}
+
+pub fn solid_stepper_at_min(st: SolidStepperState) -> bool {
+    if st.cfg.disabled { return true }
+    if st.wraps && st.cfg.max_val > st.cfg.min_val + 0.0001 { return false }
+    st.cfg.value <= st.cfg.min_val + 0.0001
+}
+
+pub fn solid_stepper_at_max(st: SolidStepperState) -> bool {
+    if st.cfg.disabled { return true }
+    if st.wraps && st.cfg.max_val > st.cfg.min_val + 0.0001 { return false }
+    st.cfg.value >= st.cfg.max_val - 0.0001
+}
+
+fn commit_solid_stepper_value(mut st: SolidStepperState, next: f32, dir_sign: f32) -> bool {
+    let clamped = clamp_ss_f32(round_ss_4dp(next), st.cfg.min_val, st.cfg.max_val)
+    if abs_ss_f32(clamped - st.cfg.value) < 0.0001 { return false }
+    st.prev_value = st.cfg.value
+    st.cfg.value = clamped
+    st.morph_dir = dir_sign
+    st.morph_spring.value = 0.0
+    if st.reduce_motion {
+        st.morph_spring.velocity = 0.0
+        vitro_spike.spring.retarget(mut st.morph_spring, 1.0)
+    } else {
+        let carry_v = clamp_ss_f32(st.morph_spring.velocity * 0.25, 0.0 - 2.0, 2.0)
+        vitro_spike.spring.retarget_with_velocity(mut st.morph_spring, 1.0, carry_v + 1.8)
+    }
+    true
+}
+
+pub fn solid_stepper_step_value_by(mut st: SolidStepperState, delta_steps: i32) -> bool {
+    if st.cfg.disabled || delta_steps == 0 { return false }
+    let dir_sign: f32 = if delta_steps > 0 { 1.0 } else { 0.0 - 1.0 }
+    if delta_steps < 0 && solid_stepper_at_min(st) { return false }
+    if delta_steps > 0 && solid_stepper_at_max(st) { return false }
+
+    let raw = st.cfg.value + delta_steps.to_f32() * st.cfg.step
+    let next = if st.wraps && st.cfg.max_val > st.cfg.min_val + 0.0001 {
+        if delta_steps < 0 && st.cfg.value <= st.cfg.min_val + 0.0001 {
+            st.cfg.max_val
+        } else if delta_steps > 0 && st.cfg.value >= st.cfg.max_val - 0.0001 {
+            st.cfg.min_val
+        } else {
+            clamp_ss_f32(raw, st.cfg.min_val, st.cfg.max_val)
+        }
+    } else {
+        clamp_ss_f32(raw, st.cfg.min_val, st.cfg.max_val)
+    }
+    commit_solid_stepper_value(mut st, next, dir_sign)
+}
+
+pub fn solid_stepper_step_value(mut st: SolidStepperState, dir: i32) -> bool {
+    let unit = if dir > 0 { 1 } else if dir < 0 { -1 } else { 0 }
+    solid_stepper_step_value_by(mut st, unit)
+}
+
+// Hold-to-repeat acceleration curve: 0.15s down to 0.045s as repeat_count increases (identical to GlassStepper).
+pub fn solid_stepper_repeat_interval_for_count(repeat_count: i32) -> f32 {
+    let c = if repeat_count < 0 { 0 } else { repeat_count }
+    let base: f32 = 0.15
+    let dec = c.to_f32() * 0.016
+    let v = base - dec
+    if v < 0.045 { 0.045 } else { v }
+}
+
+// GPU Idle <1% gate: only returns true while actively autorepeating or while springs are moving.
+pub fn is_solid_stepper_animating(st: SolidStepperState) -> bool {
+    if st.held_side != 0 && st.hold_active && st.autorepeat && !st.cfg.disabled {
+        return true
+    }
+    vitro_spike.spring.is_moving(st.morph_spring) ||
+    vitro_spike.spring.is_moving(st.minus_press_spring) ||
+    vitro_spike.spring.is_moving(st.plus_press_spring) ||
+    vitro_spike.spring.is_moving(st.hover_spring) ||
+    vitro_spike.spring.is_moving(st.focus_spring) ||
+    vitro_spike.spring.is_moving(st.minus_hover_spring) ||
+    vitro_spike.spring.is_moving(st.plus_hover_spring)
+}
+
+fn clear_solid_stepper_hold(mut st: SolidStepperState) {
+    st.held_side = 0
+    st.hold_active = false
+    st.hold_elapsed = 0.0
+    st.repeat_accum = 0.0
+    st.repeat_count = 0
+}
+
+pub fn update_solid_stepper(
+    mut st: SolidStepperState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+) -> (bool, bool) {
+    // Exact same SwiftUI Spring(duration:bounce:) retuning across all 7 springs as GlassStepper
+    let eff_morph_dur = if st.use_custom_springs { st.morph_duration } else { 0.20 }
+    let eff_morph_bounce = if st.use_custom_springs { st.morph_bounce } else { 0.22 }
+    let eff_press_dur = if st.use_custom_springs { st.press_duration } else { 0.16 }
+    let eff_press_bounce = if st.use_custom_springs { st.press_bounce } else { 0.28 }
+
+    vitro_spike.spring.retune_accessible(mut st.morph_spring, eff_morph_dur, eff_morph_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.minus_press_spring, eff_press_dur, eff_press_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.plus_press_spring, eff_press_dur, eff_press_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.hover_spring, st.hover_duration, st.hover_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.minus_hover_spring, st.seg_hover_duration, st.seg_hover_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.plus_hover_spring, st.seg_hover_duration, st.seg_hover_bounce, st.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut st.focus_spring, st.focus_duration, st.focus_bounce, st.reduce_motion)
+
+    let changed = false
+    let consumed = false
+
+    let (mx, my, mw, mh) = solid_stepper_minus_hit_rect(st)
+    let (px, py, pw, ph) = solid_stepper_plus_hit_rect(st)
+    let (hx, hy, hw, hh) = solid_stepper_hit_rect(st)
+
+    let in_minus = !ui_consumed && solid_point_in_rect(inp.mouse_x, inp.mouse_y, mx, my, mw, mh)
+    let in_plus = !ui_consumed && !in_minus && solid_point_in_rect(inp.mouse_x, inp.mouse_y, px, py, pw, ph)
+    let inside = !ui_consumed && solid_point_in_rect(inp.mouse_x, inp.mouse_y, hx, hy, hw, hh)
+
+    if st.cfg.disabled {
+        st.hovered_side = 0
+        clear_solid_stepper_hold(mut st)
+        st.focused = false
+    } else {
+        st.hovered_side = if in_minus && !solid_stepper_at_min(st) { -1 } else if in_plus && !solid_stepper_at_max(st) { 1 } else { 0 }
+
+        if inp.mouse_just_pressed != 0 {
+            if in_minus && !solid_stepper_at_min(st) {
+                st.focused = true
+                st.held_side = -1
+                st.hold_active = true
+                st.hold_elapsed = 0.0
+                st.repeat_accum = 0.0
+                st.repeat_count = 0
+                if solid_stepper_step_value(mut st, -1) { changed = true }
+                consumed = true
+            } else if in_plus && !solid_stepper_at_max(st) {
+                st.focused = true
+                st.held_side = 1
+                st.hold_active = true
+                st.hold_elapsed = 0.0
+                st.repeat_accum = 0.0
+                st.repeat_count = 0
+                if solid_stepper_step_value(mut st, 1) { changed = true }
+                consumed = true
+            } else if inside {
+                st.focused = true
+                consumed = true
+            } else if !ui_consumed {
+                st.focused = false
+            }
+        }
+
+        // Escape cancels an active hold
+        if st.held_side != 0 && inp.key_escape != 0 {
+            clear_solid_stepper_hold(mut st)
+            consumed = true
+        }
+
+        // Hold-to-repeat with drag-away pause/resume and smooth acceleration
+        if st.held_side != 0 && inp.mouse_down != 0 {
+            consumed = true
+            let cancel_pad: f32 = 20.0
+            let still_in_held = if st.held_side == -1 {
+                solid_point_in_rect(
+                    inp.mouse_x, inp.mouse_y,
+                    mx - cancel_pad, my - cancel_pad, mw + cancel_pad * 2.0, mh + cancel_pad * 2.0,
+                )
+            } else {
+                solid_point_in_rect(
+                    inp.mouse_x, inp.mouse_y,
+                    px - cancel_pad, py - cancel_pad, pw + cancel_pad * 2.0, ph + cancel_pad * 2.0,
+                )
+            }
+            st.hold_active = still_in_held
+            if st.hold_active && st.autorepeat {
+                st.hold_elapsed = st.hold_elapsed + inp.dt_sec
+                let eff_repeat_delay = clamp_ss_f32(st.repeat_delay_sec, 0.15, 1.5)
+                if st.hold_elapsed >= eff_repeat_delay {
+                    st.repeat_accum = st.repeat_accum + inp.dt_sec
+                    let interval = solid_stepper_repeat_interval_for_count(st.repeat_count)
+                    if st.repeat_accum >= interval {
+                        st.repeat_accum = st.repeat_accum - interval
+                        if st.repeat_accum > interval {
+                            st.repeat_accum = 0.0
+                        }
+                        st.repeat_count = st.repeat_count + 1
+                        if solid_stepper_step_value(mut st, st.held_side) {
+                            changed = true
+                        } else {
+                            clear_solid_stepper_hold(mut st)
+                        }
+                    }
+                }
+            } else if !st.hold_active {
+                st.repeat_accum = 0.0
+            }
+        }
+
+        if st.held_side != 0 && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+            clear_solid_stepper_hold(mut st)
+        }
+
+        // Full Apple HIG / ARIA spinbutton keyboard support when focused:
+        // Left/Down decrement, Right/Up increment, Shift = 10x step, Home/End = min/max, +/- chars
+        if st.focused && !ui_consumed {
+            let step_mult: i32 = if inp.key_shift != 0 { 10 } else { 1 }
+            let char_minus = inp.char_count > 0 && inp.char_0 == 45
+            let char_plus = inp.char_count > 0 && (inp.char_0 == 43 || inp.char_0 == 61)
+
+            if inp.key_left != 0 || inp.key_down != 0 || char_minus {
+                if solid_stepper_step_value_by(mut st, 0 - step_mult) {
+                    changed = true
+                    if !st.reduce_motion {
+                        vitro_spike.spring.retarget_with_velocity(mut st.minus_press_spring, 0.0, 5.2)
+                    }
+                }
+                consumed = true
+            }
+            if inp.key_right != 0 || inp.key_up != 0 || char_plus {
+                if solid_stepper_step_value_by(mut st, step_mult) {
+                    changed = true
+                    if !st.reduce_motion {
+                        vitro_spike.spring.retarget_with_velocity(mut st.plus_press_spring, 0.0, 5.2)
+                    }
+                }
+                consumed = true
+            }
+            if inp.key_home != 0 {
+                if commit_solid_stepper_value(mut st, st.cfg.min_val, 0.0 - 1.0) {
+                    changed = true
+                    if !st.reduce_motion {
+                        vitro_spike.spring.retarget_with_velocity(mut st.minus_press_spring, 0.0, 5.2)
+                    }
+                }
+                consumed = true
+            }
+            if inp.key_end != 0 {
+                if commit_solid_stepper_value(mut st, st.cfg.max_val, 1.0) {
+                    changed = true
+                    if !st.reduce_motion {
+                        vitro_spike.spring.retarget_with_velocity(mut st.plus_press_spring, 0.0, 5.2)
+                    }
+                }
+                consumed = true
+            }
+            if inp.key_escape != 0 && !consumed {
+                st.focused = false
+                consumed = true
+            }
+        }
+    }
+
+    let minus_pressed = st.held_side == -1 && st.hold_active && !st.cfg.disabled
+    let plus_pressed = st.held_side == 1 && st.hold_active && !st.cfg.disabled
+    vitro_spike.spring.retarget(mut st.minus_press_spring, if minus_pressed { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut st.plus_press_spring, if plus_pressed { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut st.minus_hover_spring, if st.hovered_side == -1 && !st.cfg.disabled { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut st.plus_hover_spring, if st.hovered_side == 1 && !st.cfg.disabled { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut st.hover_spring, if (inside || st.held_side != 0) && !st.cfg.disabled { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut st.focus_spring, if st.focused && !st.cfg.disabled { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut st.morph_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut st.minus_press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut st.plus_press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut st.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut st.minus_hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut st.plus_hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut st.focus_spring, inp.dt_sec)
+
+    (changed, consumed)
+}
+
+fn draw_solid_vector_minus(cx: f32, cy: f32, span: f32, thick: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: cx - span * 0.5, y: cy - thick * 0.5, w: span, h: thick, radius: thick * 0.5,
+        r: r, g: g, b: b, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+fn draw_solid_vector_plus(cx: f32, cy: f32, span: f32, thick: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: cx - span * 0.5, y: cy - thick * 0.5, w: span, h: thick, radius: thick * 0.5,
+        r: r, g: g, b: b, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+    })
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: cx - thick * 0.5, y: cy - span * 0.5, w: thick, h: span, radius: thick * 0.5,
+        r: r, g: g, b: b, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+pub fn draw_solid_stepper_with_env(
+    st: SolidStepperState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let tokens = vitro_spike.solid_material.resolve_solid_stepper_tokens(
+        st.cfg.solid_variant,
+        st.use_custom_tint,
+        st.custom_tint_r,
+        st.custom_tint_g,
+        st.custom_tint_b,
+        st.cfg.border_width_px,
+        st.cfg.border_opacity,
+        st.cfg.top_highlight_alpha,
+        st.cfg.hover_overlay_strength,
+        st.cfg.press_overlay_strength,
+        st.cfg.disabled,
+        env,
+    )
+
+    let foc = clamp_ss_f32(st.focus_spring.value, 0.0, 1.0)
+    let hov = clamp_ss_f32(st.hover_spring.value, 0.0, 1.0)
+    let mh_v = clamp_ss_f32(st.minus_hover_spring.value, 0.0, 1.0)
+    let ph_v = clamp_ss_f32(st.plus_hover_spring.value, 0.0, 1.0)
+    let mp = clamp_ss_f32(st.minus_press_spring.value, 0.0, 1.0)
+    let pp = clamp_ss_f32(st.plus_press_spring.value, 0.0, 1.0)
+    let max_p = if mp > pp { mp } else { pp }
+    let cap_r = st.height * 0.5
+    let is_prominent = tokens.variant == vitro_spike.solid_material.SOLID_STEPPER_PROMINENT
+    let seg_w = solid_stepper_segment_width(st)
+    let min_dis = solid_stepper_at_min(st)
+    let max_dis = solid_stepper_at_max(st)
+
+    // 1. Opaque Sequoia / iOS 18 Solid Capsule + Grounded 2-Layer Shadow (ZERO VitroHost.push_pill)
+    if st.solid_enabled {
+        if tokens.has_shadow {
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                st.x,
+                st.y,
+                st.width,
+                st.height,
+                cap_r,
+                hov * 0.45,
+                max_p * 0.55,
+                st.cfg.disabled,
+                env,
+                st.shadow_enabled,
+                st.shadow_ambient_opacity,
+                st.shadow_ambient_spread_px,
+                st.shadow_ambient_offset_y_px,
+                st.shadow_contact_opacity,
+                st.shadow_contact_offset_y_px,
+            )
+        }
+
+        if tokens.fill_a > 0.004 || (tokens.border_px > 0.0 && tokens.border_a > 0.004) {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: st.x,
+                y: st.y,
+                w: st.width,
+                h: st.height,
+                radius: cap_r,
+                r: tokens.fill_r,
+                g: tokens.fill_g,
+                b: tokens.fill_b,
+                a: tokens.fill_a,
+                border_px: tokens.border_px,
+                br: tokens.border_r,
+                bg: tokens.border_g,
+                bb: tokens.border_b,
+                ba: tokens.border_a,
+                _pad0: 0.0,
+                _pad1: 0.0,
+            })
+        }
+
+        // Subtle recessed center value well (authentic macOS Sequoia / iOS 18 3-part contrast)
+        if st.show_value && tokens.well_a > 0.004 {
+            let inset_y: f32 = if tokens.border_px > 0.0 { max_ss_f32(tokens.border_px, 1.0) } else { 1.0 }
+            let well_x = st.x + seg_w
+            let well_w = max_ss_f32(st.width - seg_w * 2.0, 0.0)
+            let well_h = max_ss_f32(st.height - inset_y * 2.0, 2.0)
+            if well_w > 2.0 {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: well_x,
+                    y: st.y + inset_y,
+                    w: well_w,
+                    h: well_h,
+                    radius: 0.0,
+                    r: tokens.well_r,
+                    g: tokens.well_g,
+                    b: tokens.well_b,
+                    a: if st.cfg.disabled { tokens.well_a * 0.55 } else { tokens.well_a },
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+
+        // Subtle macOS Sequoia 1px top inner highlight (crisp flat bevel, NOT glass specular)
+        if !st.cfg.disabled && tokens.top_highlight_a > 0.006 && st.width > 12.0 {
+            let inset = min_ss_f32(cap_r * 0.65, st.width * 0.22)
+            let hl_w = max_ss_f32(st.width - inset * 2.0, st.width * 0.40)
+            let hl_x = st.x + (st.width - hl_w) * 0.5
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: hl_x,
+                y: st.y + 1.0,
+                w: hl_w,
+                h: 1.0,
+                radius: 0.5,
+                r: 1.0, g: 1.0, b: 1.0, a: tokens.top_highlight_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // 2. Opaque Sequoia segment hover/press washes clipped cleanly to minus & plus segments (0 rects at idle)
+    let inner_inset: f32 = if tokens.border_px > 0.0 && st.solid_enabled { max_ss_f32(tokens.border_px, 1.0) } else { 1.0 }
+    let inner_h = max_ss_f32(st.height - inner_inset * 2.0, 4.0)
+    let inner_r = inner_h * 0.5
+    let a11y_boost: f32 = if env.increase_contrast { 1.35 } else { 1.0 }
+
+    if (mp > 0.01 || mh_v > 0.01) && !min_dis {
+        let clip_w = max_ss_f32(seg_w - inner_inset - 0.5, 0.0)
+        vitro_spike.host.VitroHost.set_ui_clip(st.x + inner_inset, st.y + inner_inset, clip_w, inner_h)
+        if mh_v > 0.01 && tokens.hover_wash_a > 0.004 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: st.x + inner_inset,
+                y: st.y + inner_inset,
+                w: seg_w + cap_r,
+                h: inner_h,
+                radius: inner_r,
+                r: tokens.hover_wash_r, g: tokens.hover_wash_g, b: tokens.hover_wash_b,
+                a: clamp_ss_f32(tokens.hover_wash_a * mh_v * a11y_boost, 0.0, 0.30),
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        if mp > 0.01 && tokens.press_wash_a > 0.004 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: st.x + inner_inset,
+                y: st.y + inner_inset,
+                w: seg_w + cap_r,
+                h: inner_h,
+                radius: inner_r,
+                r: tokens.press_wash_r, g: tokens.press_wash_g, b: tokens.press_wash_b,
+                a: clamp_ss_f32(tokens.press_wash_a * mp * a11y_boost, 0.0, 0.35),
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        vitro_spike.host.VitroHost.clear_ui_clip()
+    }
+
+    if (pp > 0.01 || ph_v > 0.01) && !max_dis {
+        let clip_x = st.x + st.width - seg_w + 0.5
+        let clip_w = max_ss_f32(seg_w - inner_inset - 0.5, 0.0)
+        let rect_w = seg_w + cap_r
+        let rect_x = (st.x + st.width - inner_inset) - rect_w
+        vitro_spike.host.VitroHost.set_ui_clip(clip_x, st.y + inner_inset, clip_w, inner_h)
+        if ph_v > 0.01 && tokens.hover_wash_a > 0.004 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: rect_x,
+                y: st.y + inner_inset,
+                w: rect_w,
+                h: inner_h,
+                radius: inner_r,
+                r: tokens.hover_wash_r, g: tokens.hover_wash_g, b: tokens.hover_wash_b,
+                a: clamp_ss_f32(tokens.hover_wash_a * ph_v * a11y_boost, 0.0, 0.30),
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        if pp > 0.01 && tokens.press_wash_a > 0.004 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: rect_x,
+                y: st.y + inner_inset,
+                w: rect_w,
+                h: inner_h,
+                radius: inner_r,
+                r: tokens.press_wash_r, g: tokens.press_wash_g, b: tokens.press_wash_b,
+                a: clamp_ss_f32(tokens.press_wash_a * pp * a11y_boost, 0.0, 0.35),
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        vitro_spike.host.VitroHost.clear_ui_clip()
+    }
+
+    // 3. Proportional hairline macOS Sequoia segmented dividers
+    let div_h = clamp_ss_f32(st.height * 0.54, 12.0, st.height - 8.0)
+    let div_y = st.y + (st.height - div_h) * 0.5
+    let div_w = tokens.div_w
+
+    if st.show_value {
+        let div_l_a = tokens.div_a * (1.0 - mp * 0.50)
+        let div_r_a = tokens.div_a * (1.0 - pp * 0.50)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: st.x + seg_w - div_w * 0.5, y: div_y, w: div_w, h: div_h, radius: div_w * 0.5,
+            r: tokens.div_r, g: tokens.div_g, b: tokens.div_b, a: div_l_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: st.x + st.width - seg_w - div_w * 0.5, y: div_y, w: div_w, h: div_h, radius: div_w * 0.5,
+            r: tokens.div_r, g: tokens.div_g, b: tokens.div_b, a: div_r_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else {
+        let div_c_a = tokens.div_a * (1.0 - max_p * 0.50)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: st.x + st.width * 0.5 - div_w * 0.5, y: div_y, w: div_w, h: div_h, radius: div_w * 0.5,
+            r: tokens.div_r, g: tokens.div_g, b: tokens.div_b, a: div_c_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 4. Proportionally scaled SF-Symbol vector Minus & Plus glyphs (adaptive Sequoia ink & Reduce Motion safe)
+    let cy = st.y + st.height * 0.5
+    let base_span = clamp_ss_f32(st.height * 0.31, 8.0, 12.0)
+    let base_thick = clamp_ss_f32(st.height * 0.056, 1.5, 2.1) + (if env.increase_contrast { 0.3 } else { 0.0 })
+    let squish_m: f32 = if st.reduce_motion { 0.0 } else { mp * 0.7 }
+    let squish_p: f32 = if st.reduce_motion { 0.0 } else { pp * 0.7 }
+    let dis_a: f32 = if env.increase_contrast { 0.42 } else { 0.30 }
+    let ma: f32 = if min_dis { dis_a } else if env.increase_contrast { 1.0 } else { 0.92 + 0.08 * mp }
+    let pa: f32 = if max_dis { dis_a } else if env.increase_contrast { 1.0 } else { 0.92 + 0.08 * pp }
+    draw_solid_vector_minus(st.x + seg_w * 0.5, cy, base_span - squish_m, base_thick, tokens.fg_r, tokens.fg_g, tokens.fg_b, ma)
+    draw_solid_vector_plus(st.x + st.width - seg_w * 0.5, cy, base_span - squish_p, base_thick, tokens.fg_r, tokens.fg_g, tokens.fg_b, pa)
+
+    // 5. Center value well (velocity-continuous vertical roll, or calm in-place cross-fade under Reduce Motion)
+    if st.show_value {
+        let well_x = st.x + seg_w + 2.0
+        let well_w = max_ss_f32(st.width - seg_w * 2.0 - 4.0, 4.0)
+        let mt = clamp_ss_f32(st.morph_spring.value, 0.0, 1.0)
+        let val_scale = clamp_ss_f32(st.height * 0.039, 1.02, 1.44) * clamp_ss_f32(st.value_scale, 0.7, 2.0)
+        let val_cap = vitro_spike.font_metrics.text_cap_height_for(st.font_family, val_scale)
+        let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(st.font_family, val_scale)
+        let base_y = st.y + (st.height - val_cap) * 0.5 + opt_y
+        let roll_amp: f32 = if st.reduce_motion { 0.0 } else { st.height * 0.46 }
+
+        let clip_pad = clamp_ss_f32(st.height * 0.09, 2.0, 4.0)
+        vitro_spike.host.VitroHost.set_ui_clip(well_x, st.y + clip_pad, well_w, max_ss_f32(st.height - clip_pad * 2.0, 4.0))
+        if mt < 0.96 {
+            let old_raw = format_solid_stepper_value(st.prev_value, st.cfg.step)
+            let old_str = vitro_spike.font_metrics.truncate_text_for(st.font_family, val_scale, old_raw, well_w)
+            let ow = vitro_spike.font_metrics.measure_text_width_for(st.font_family, val_scale, old_str)
+            let old_dy = (0.0 - st.morph_dir) * mt * roll_amp
+            let old_a = clamp_ss_f32(1.0 - mt * 1.25, 0.0, 1.0) * 0.85
+            if old_a > 0.02 {
+                let ox = well_x + (well_w - ow) * 0.5
+                vitro_spike.host.draw_text(ox, base_y + old_dy, val_scale, old_str, tokens.fg_r, tokens.fg_g, tokens.fg_b, old_a)
+            }
+        }
+        let cur_raw = format_solid_stepper_value(st.cfg.value, st.cfg.step)
+        let cur_str = vitro_spike.font_metrics.truncate_text_for(st.font_family, val_scale, cur_raw, well_w)
+        let cw = vitro_spike.font_metrics.measure_text_width_for(st.font_family, val_scale, cur_str)
+        let cur_dy = st.morph_dir * (1.0 - mt) * roll_amp
+        let cur_a = if st.cfg.disabled {
+            if env.increase_contrast { 0.48 } else { 0.38 }
+        } else if env.increase_contrast {
+            clamp_ss_f32(0.35 + 0.65 * mt, 0.0, 1.0)
+        } else {
+            clamp_ss_f32(0.25 + 0.75 * mt, 0.0, 1.0)
+        }
+        let cx_val = well_x + (well_w - cw) * 0.5
+        vitro_spike.host.draw_text(cx_val, base_y + cur_dy, val_scale, cur_str, tokens.fg_r, tokens.fg_g, tokens.fg_b, cur_a)
+        vitro_spike.host.VitroHost.clear_ui_clip()
+    }
+
+    // 6. Contrast-safe concentric Apple HIG outer focus ring (with Prominent separator halo; 0 rects at idle)
+    vitro_spike.solid_material.push_solid_focus_ring(
+        st.x,
+        st.y,
+        st.width,
+        st.height,
+        cap_r,
+        foc,
+        is_prominent,
+        env,
+    )
+
+    // 7. Optically centered inline label to the left (Sequoia Dark/Light adaptive ink)
+    if st.label.len() > 0 {
+        let lbl_scale = clamp_ss_f32(st.height * 0.034, 0.96, 1.24) * clamp_ss_f32(st.label_scale, 0.7, 2.2)
+        let lcap = vitro_spike.font_metrics.text_cap_height_for(st.font_family, lbl_scale)
+        let lopt = vitro_spike.font_metrics.text_optical_y_offset_for(st.font_family, lbl_scale)
+        let lw = vitro_spike.font_metrics.measure_text_width_for(st.font_family, lbl_scale, st.label)
+        let la: f32 = if st.cfg.disabled {
+            0.44
+        } else if env.increase_contrast {
+            1.00
+        } else {
+            0.96
+        }
+        let lx = st.x - lw - 8.0
+        let ly = st.y + (st.height - lcap) * 0.5 + lopt
+        vitro_spike.host.draw_text(lx, ly, lbl_scale, st.label, tokens.lbl_r, tokens.lbl_g, tokens.lbl_b, la)
+    }
+
+    // 8. Register >= 44x44pt Apple HIG hit targets in SceneRegistry
+    let (rx, ry, rw, rh) = solid_stepper_hit_rect(st)
+    let (mx, my, mw, mh) = solid_stepper_minus_hit_rect(st)
+    let (px, py, pw, ph) = solid_stepper_plus_hit_rect(st)
+    vitro_spike.meta.register_node(mut reg, st.id, "SolidStepper", rx, ry, rw, rh)
+    vitro_spike.meta.register_node(mut reg, "${st.id}_minus", "SolidStepperButton", mx, my, mw, mh)
+    vitro_spike.meta.register_node(mut reg, "${st.id}_plus", "SolidStepperButton", px, py, pw, ph)
+}
+
+pub fn draw_solid_stepper(
+    st: SolidStepperState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_stepper_with_env(st, mut reg, solid_stepper_appearance_env(st))
+}
+
+// =============================================================================
+// Ship Round 3, Stage 4: Live Unity-Style Inspector Property Bridges (60 props, 10 groups)
+// =============================================================================
+
+pub fn solid_stepper_to_editor_props(st: SolidStepperState) -> vitro_spike.meta.SolidStepperEditorProps {
+    vitro_spike.meta.SolidStepperEditorProps {
+        size_preset: st.size_preset,
+        width: st.width,
+        height: st.height,
+        show_value: st.show_value,
+        min_hit_target_px: st.min_hit_target_px,
+        label_hit_x: st.label_hit_x,
+        label_hit_w: st.label_hit_w,
+        value: st.cfg.value,
+        min_val: st.cfg.min_val,
+        max_val: st.cfg.max_val,
+        step: st.cfg.step,
+        autorepeat: st.autorepeat,
+        wraps: st.wraps,
+        repeat_delay_sec: st.repeat_delay_sec,
+        solid_variant: st.cfg.solid_variant,
+        solid_enabled: st.solid_enabled,
+        border_width_px: st.cfg.border_width_px,
+        border_opacity: st.cfg.border_opacity,
+        top_highlight_alpha: st.cfg.top_highlight_alpha,
+        hover_overlay_strength: st.cfg.hover_overlay_strength,
+        press_overlay_strength: st.cfg.press_overlay_strength,
+        use_custom_tint: st.use_custom_tint,
+        custom_tint_r: st.custom_tint_r,
+        custom_tint_g: st.custom_tint_g,
+        custom_tint_b: st.custom_tint_b,
+        label: st.label.clone(),
+        font_family: st.font_family,
+        label_scale: st.label_scale,
+        value_scale: st.value_scale,
+        disabled: st.cfg.disabled,
+        hovered_minus: st.hovered_side == -1,
+        hovered_plus: st.hovered_side == 1,
+        pressed_minus: st.held_side == -1 && st.hold_active,
+        pressed_plus: st.held_side == 1 && st.hold_active,
+        focused: st.focused,
+        use_custom_springs: st.use_custom_springs,
+        morph_duration: st.morph_duration,
+        morph_bounce: st.morph_bounce,
+        press_duration: st.press_duration,
+        press_bounce: st.press_bounce,
+        hover_duration: st.hover_duration,
+        hover_bounce: st.hover_bounce,
+        seg_hover_duration: st.seg_hover_duration,
+        seg_hover_bounce: st.seg_hover_bounce,
+        focus_duration: st.focus_duration,
+        focus_bounce: st.focus_bounce,
+        shadow_enabled: st.shadow_enabled,
+        shadow_ambient_opacity: st.shadow_ambient_opacity,
+        shadow_ambient_spread_px: st.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: st.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: st.shadow_contact_opacity,
+        shadow_contact_offset_y_px: st.shadow_contact_offset_y_px,
+        backdrop_luma: st.backdrop_luma,
+        dark_ink: st.dark_ink,
+        reduce_transparency: st.reduce_transparency,
+        increase_contrast: st.increase_contrast,
+        reduce_motion: st.reduce_motion,
+        x: st.x,
+        y: st.y,
+        damage_pad_px: st.damage_pad_px,
+    }
+}
+
+pub fn solid_stepper_apply_editor_props(mut st: SolidStepperState, p: vitro_spike.meta.SolidStepperEditorProps) {
+    // Size & Geometry
+    st.size_preset = if p.size_preset < 0 { 0 } else if p.size_preset > 2 { 2 } else { p.size_preset }
+    st.width = clamp_ss_f32(p.width, 64.0, 480.0)
+    st.height = clamp_ss_f32(p.height, 22.0, 64.0)
+    st.show_value = p.show_value
+    st.min_hit_target_px = clamp_ss_f32(p.min_hit_target_px, 28.0, 88.0)
+    st.label_hit_x = clamp_ss_f32(p.label_hit_x, -4096.0, 4096.0)
+    st.label_hit_w = clamp_ss_f32(p.label_hit_w, 0.0, 640.0)
+
+    // Value & Behavior
+    let lo = clamp_ss_f32(p.min_val, -10000.0, 10000.0)
+    let hi_raw = clamp_ss_f32(p.max_val, -10000.0, 10000.0)
+    let hi = if hi_raw < lo { lo } else { hi_raw }
+    st.cfg.min_val = lo
+    st.cfg.max_val = hi
+    st.cfg.step = clamp_ss_f32(p.step, 0.01, 1000.0)
+    let clamped_v = clamp_ss_f32(p.value, lo, hi)
+    st.cfg.value = clamped_v
+    st.prev_value = clamped_v
+    st.morph_spring.value = 1.0
+    st.morph_spring.target = 1.0
+    st.morph_spring.velocity = 0.0
+    st.autorepeat = p.autorepeat
+    st.wraps = p.wraps
+    st.repeat_delay_sec = clamp_ss_f32(p.repeat_delay_sec, 0.15, 1.5)
+
+    // Surface & Border
+    st.cfg.solid_variant = if p.solid_variant < 0 { 0 } else if p.solid_variant > 3 { 3 } else { p.solid_variant }
+    st.solid_enabled = p.solid_enabled
+    st.cfg.border_width_px = clamp_ss_f32(p.border_width_px, 0.0, 4.0)
+    st.cfg.border_opacity = clamp_ss_f32(p.border_opacity, 0.0, 1.0)
+    st.cfg.top_highlight_alpha = clamp_ss_f32(p.top_highlight_alpha, 0.0, 0.35)
+    st.cfg.hover_overlay_strength = clamp_ss_f32(p.hover_overlay_strength, 0.0, 0.30)
+    st.cfg.press_overlay_strength = clamp_ss_f32(p.press_overlay_strength, 0.0, 0.35)
+
+    // Tint
+    st.use_custom_tint = p.use_custom_tint
+    st.custom_tint_r = clamp_ss_f32(p.custom_tint_r, 0.0, 1.0)
+    st.custom_tint_g = clamp_ss_f32(p.custom_tint_g, 0.0, 1.0)
+    st.custom_tint_b = clamp_ss_f32(p.custom_tint_b, 0.0, 1.0)
+
+    // Typography
+    st.label = p.label.clone()
+    st.font_family = if p.font_family < 0 { 0 } else if p.font_family > 1 { 1 } else { p.font_family }
+    st.label_scale = clamp_ss_f32(p.label_scale, 0.7, 2.2)
+    st.value_scale = clamp_ss_f32(p.value_scale, 0.7, 2.0)
+
+    // States (with live inspector preview retargeting)
+    st.cfg.disabled = p.disabled
+    if p.disabled {
+        st.hovered_side = 0
+        clear_solid_stepper_hold(mut st)
+        st.focused = false
+    } else {
+        st.hovered_side = if p.hovered_minus { -1 } else if p.hovered_plus { 1 } else { 0 }
+        if p.pressed_minus {
+            st.held_side = -1
+            st.hold_active = true
+        } else if p.pressed_plus {
+            st.held_side = 1
+            st.hold_active = true
+        } else {
+            st.held_side = 0
+            st.hold_active = false
+        }
+        st.focused = p.focused
+    }
+    let mp_t: f32 = if st.held_side == -1 && st.hold_active { 1.0 } else { 0.0 }
+    let pp_t: f32 = if st.held_side == 1 && st.hold_active { 1.0 } else { 0.0 }
+    let mh_t: f32 = if st.hovered_side == -1 { 1.0 } else { 0.0 }
+    let ph_t: f32 = if st.hovered_side == 1 { 1.0 } else { 0.0 }
+    let hov_t: f32 = if st.hovered_side != 0 || st.held_side != 0 { 1.0 } else { 0.0 }
+    let foc_t: f32 = if st.focused { 1.0 } else { 0.0 }
+    vitro_spike.spring.retarget(mut st.minus_press_spring, mp_t)
+    vitro_spike.spring.retarget(mut st.plus_press_spring, pp_t)
+    vitro_spike.spring.retarget(mut st.minus_hover_spring, mh_t)
+    vitro_spike.spring.retarget(mut st.plus_hover_spring, ph_t)
+    vitro_spike.spring.retarget(mut st.hover_spring, hov_t)
+    vitro_spike.spring.retarget(mut st.focus_spring, foc_t)
+
+    // Springs
+    st.use_custom_springs = p.use_custom_springs
+    st.morph_duration = clamp_ss_f32(p.morph_duration, 0.08, 0.60)
+    st.morph_bounce = clamp_ss_f32(p.morph_bounce, -0.50, 0.60)
+    st.press_duration = clamp_ss_f32(p.press_duration, 0.08, 0.60)
+    st.press_bounce = clamp_ss_f32(p.press_bounce, -0.50, 0.60)
+    st.hover_duration = clamp_ss_f32(p.hover_duration, 0.08, 0.60)
+    st.hover_bounce = clamp_ss_f32(p.hover_bounce, -0.50, 0.60)
+    st.seg_hover_duration = clamp_ss_f32(p.seg_hover_duration, 0.08, 0.60)
+    st.seg_hover_bounce = clamp_ss_f32(p.seg_hover_bounce, -0.50, 0.60)
+    st.focus_duration = clamp_ss_f32(p.focus_duration, 0.08, 0.50)
+    st.focus_bounce = clamp_ss_f32(p.focus_bounce, -0.50, 0.40)
+
+    // Shadow
+    st.shadow_enabled = p.shadow_enabled
+    st.shadow_ambient_opacity = clamp_ss_f32(p.shadow_ambient_opacity, 0.0, 0.40)
+    st.shadow_ambient_spread_px = clamp_ss_f32(p.shadow_ambient_spread_px, 0.0, 12.0)
+    st.shadow_ambient_offset_y_px = clamp_ss_f32(p.shadow_ambient_offset_y_px, 0.0, 16.0)
+    st.shadow_contact_opacity = clamp_ss_f32(p.shadow_contact_opacity, 0.0, 0.45)
+    st.shadow_contact_offset_y_px = clamp_ss_f32(p.shadow_contact_offset_y_px, 0.0, 6.0)
+
+    // Accessibility
+    st.backdrop_luma = clamp_ss_f32(p.backdrop_luma, 0.0, 1.0)
+    st.dark_ink = p.dark_ink
+    st.use_env_luma = !(p.dark_ink && st.backdrop_luma <= vitro_spike.solid_material.SOLID_LIGHT_APPEARANCE_THRESHOLD)
+    st.reduce_transparency = p.reduce_transparency
+    st.increase_contrast = p.increase_contrast
+    st.reduce_motion = p.reduce_motion
+
+    // Layout
+    st.x = clamp_ss_f32(p.x, -4096.0, 4096.0)
+    st.y = clamp_ss_f32(p.y, -4096.0, 4096.0)
+    st.damage_pad_px = clamp_ss_f32(p.damage_pad_px, 4.0, 32.0)
+}
+
+pub fn solid_stepper_from_editor_props(id: str, p: vitro_spike.meta.SolidStepperEditorProps) -> SolidStepperState {
+    let st = solid_stepper_new(
+        id,
+        p.label.clone(),
+        p.x,
+        p.y,
+        p.width,
+        p.height,
+        p.min_val,
+        p.max_val,
+        p.step,
+        p.value,
+        p.solid_variant,
+        p.disabled,
+    )
+    solid_stepper_apply_editor_props(mut st, p)
+    st
+}
+
+pub fn solid_stepper_get_editor_prop(st: SolidStepperState, key: str) -> f32 {
+    let p = solid_stepper_to_editor_props(st)
+    vitro_spike.meta.get_solid_stepper_editor_prop(p, key)
+}
+
+pub fn solid_stepper_set_editor_prop(mut st: SolidStepperState, key: str, val: f32) -> bool {
+    if key == "size_preset" {
+        let clamped = clamp_ss_f32(val, 0.0, 2.0)
+        let preset = (clamped + 0.5).to_i64().to_i32()
+        solid_stepper_set_size(mut st, preset)
+        return true
+    }
+    if key == "show_value" {
+        solid_stepper_set_show_value(mut st, val >= 0.5)
+        return true
+    }
+    let p = solid_stepper_to_editor_props(st)
+    if !vitro_spike.meta.set_solid_stepper_editor_prop(mut p, key, val) {
+        return false
+    }
+    if key == "backdrop_luma" {
+        p.dark_ink = p.backdrop_luma > vitro_spike.solid_material.SOLID_LIGHT_APPEARANCE_THRESHOLD
+    } else if key == "morph_duration" || key == "morph_bounce" || key == "press_duration" || key == "press_bounce" {
+        p.use_custom_springs = true
+    }
+    solid_stepper_apply_editor_props(mut st, p)
+    if key == "backdrop_luma" {
+        st.use_env_luma = true
+    }
+    true
+}
+
+pub fn solid_stepper_get_editor_str(st: SolidStepperState, key: str) -> str {
+    let p = solid_stepper_to_editor_props(st)
+    vitro_spike.meta.get_solid_stepper_editor_str(p, key)
+}
+
+pub fn solid_stepper_set_editor_str(mut st: SolidStepperState, key: str, val: str) -> bool {
+    let p = solid_stepper_to_editor_props(st)
+    if !vitro_spike.meta.set_solid_stepper_editor_str(mut p, key, val) {
+        return false
+    }
+    solid_stepper_apply_editor_props(mut st, p)
+    true
+}
+
+pub fn solid_stepper_editor_props_json(st: SolidStepperState) -> str {
+    vitro_spike.meta.dump_solid_stepper_editor_props_json(solid_stepper_to_editor_props(st))
+}
+
+pub fn solid_stepper_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_stepper_meta_json()
+}
