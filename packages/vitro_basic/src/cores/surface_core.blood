@@ -1,0 +1,429 @@
+namespace vitro_basic.surface_core
+
+// Headless material-agnostic Surface core (Phase 3 Wave 1).
+// Shared by GlassSurface (vitro_basic_glass.surface) and SolidSurface (vitro_solid.solid_surface).
+// Zero Glass or Solid material dependencies; zero VitroHost.push_pill calls.
+
+pub const PAD_COMPACT: i32 = 0
+pub const PAD_REGULAR: i32 = 1
+pub const PAD_SPACIOUS: i32 = 2
+
+pub const SHAPE_ROUNDED_RECT: i32 = 0
+pub const SHAPE_CAPSULE: i32 = 1
+pub const SHAPE_CIRCLE: i32 = 2
+
+pub const MIN_SURFACE_DIM_PX: f32 = 44.0
+pub const MIN_HIT_TARGET_PX: f32 = 44.0
+
+pub struct SurfaceCore {
+    pub id: str,
+    pub title: str,
+    pub subtitle: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub corner_radius: f32,
+    pub padding_preset: i32,
+    pub shape_kind: i32,
+    pub interactive: bool,
+    pub disabled: bool,
+    pub loading: bool,
+    pub font_family: i32,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub focused: bool,
+    pub pointer_down: bool,
+    pub hover_spring: vitro_basic.spring.Spring1D,
+    pub press_spring: vitro_basic.spring.Spring1D,
+    pub focus_spring: vitro_basic.spring.Spring1D,
+    pub loading_phase: f32,
+    pub prev_loading_phase: f32,
+    pub click_count: i64,
+    pub pointer_local_x: f32,
+    pub pointer_local_y: f32,
+}
+
+pub fn padding_px(padding_preset: i32) -> f32 {
+    match padding_preset {
+        0 => 12.0,
+        2 => 20.0,
+        _ => 16.0,
+    }
+}
+
+pub fn effective_size(width: f32, height: f32) -> (f32, f32) {
+    (
+        vitro_basic.math.max_f32(width, MIN_SURFACE_DIM_PX),
+        vitro_basic.math.max_f32(height, MIN_SURFACE_DIM_PX),
+    )
+}
+
+pub fn effective_radius(width: f32, height: f32, corner_radius: f32) -> f32 {
+    let (ew, eh) = effective_size(width, height)
+    let max_r = vitro_basic.math.min_f32(ew, eh) * 0.5
+    vitro_basic.math.clamp_f32(corner_radius, 0.0, max_r)
+}
+
+pub fn resolve_radius(core: SurfaceCore) -> f32 {
+    let (ew, eh) = effective_size(core.width, core.height)
+    let max_r = vitro_basic.math.min_f32(ew, eh) * 0.5
+    if core.shape_kind == SHAPE_CAPSULE || core.shape_kind == SHAPE_CIRCLE {
+        max_r
+    } else {
+        vitro_basic.math.clamp_f32(core.corner_radius, 0.0, max_r)
+    }
+}
+
+pub fn concentric_inner_radius(outer_radius: f32, inset_px: f32) -> f32 {
+    if outer_radius <= 0.0 {
+        return 0.0
+    }
+    let raw = outer_radius - inset_px
+    if raw < 4.0 { 4.0 } else { raw }
+}
+
+pub fn child_concentric_radius(core: SurfaceCore) -> f32 {
+    let outer_r = resolve_radius(core)
+    let pad = padding_px(core.padding_preset)
+    concentric_inner_radius(outer_r, pad)
+}
+
+pub fn content_rect(core: SurfaceCore) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_size(core.width, core.height)
+    let pad = padding_px(core.padding_preset)
+    let max_pad = vitro_basic.math.min_f32(ew, eh) * 0.35
+    let eff_pad = vitro_basic.math.min_f32(pad, max_pad)
+    let iw = vitro_basic.math.max_f32(ew - eff_pad * 2.0, 0.0)
+    let ih = vitro_basic.math.max_f32(eh - eff_pad * 2.0, 0.0)
+    (core.x + eff_pad, core.y + eff_pad, iw, ih)
+}
+
+pub fn hit_bounds(core: SurfaceCore) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_size(core.width, core.height)
+    let cx = core.x + ew * 0.5
+    let cy = core.y + eh * 0.5
+    let hw = vitro_basic.math.max_f32(ew, MIN_HIT_TARGET_PX) * 0.5
+    let hh = vitro_basic.math.max_f32(eh, MIN_HIT_TARGET_PX) * 0.5
+    (cx - hw, cy - hh, hw * 2.0, hh * 2.0)
+}
+
+pub fn hit_test(core: SurfaceCore, px: f32, py: f32) -> bool {
+    let (hx, hy, hw, hh) = hit_bounds(core)
+    vitro_basic.registry.point_in_rect(px, py, hx, hy, hw, hh)
+}
+
+pub fn loading_tick_changed(prev_phase: f32, curr_phase: f32) -> bool {
+    let prev_head = ((prev_phase * 1.6).to_i64().to_i32()) % 8
+    let curr_head = ((curr_phase * 1.6).to_i64().to_i32()) % 8
+    prev_head != curr_head
+}
+
+pub fn is_animating(core: SurfaceCore) -> bool {
+    if core.loading {
+        return true
+    }
+    if vitro_basic.spring.is_moving(core.hover_spring) { return true }
+    if vitro_basic.spring.is_moving(core.press_spring) { return true }
+    if vitro_basic.spring.is_moving(core.focus_spring) { return true }
+    false
+}
+
+pub fn needs_redraw(core: SurfaceCore) -> bool {
+    if vitro_basic.spring.is_moving(core.hover_spring) { return true }
+    if vitro_basic.spring.is_moving(core.press_spring) { return true }
+    if vitro_basic.spring.is_moving(core.focus_spring) { return true }
+    if core.loading && loading_tick_changed(core.prev_loading_phase, core.loading_phase) {
+        return true
+    }
+    false
+}
+
+pub fn damage_rect(core: SurfaceCore) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_size(core.width, core.height)
+    vitro_basic.geometry.damage_rect_expand(core.x, core.y, ew, eh, 14.0)
+}
+
+pub fn damage_rect_with_pad(core: SurfaceCore, damage_pad_px: f32) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_size(core.width, core.height)
+    let pad = vitro_basic.math.clamp_f32(damage_pad_px, 4.0, 32.0)
+    vitro_basic.geometry.damage_rect_expand(core.x, core.y, ew, eh, pad)
+}
+
+pub fn surface_core_new(
+    id: str,
+    title: str,
+    subtitle: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    corner_radius: f32,
+    interactive: bool,
+) -> SurfaceCore {
+    let (ew, eh) = effective_size(width, height)
+    let eff_r = effective_radius(ew, eh, corner_radius)
+    SurfaceCore {
+        id: id.clone(),
+        title: title.clone(),
+        subtitle: subtitle.clone(),
+        x: x,
+        y: y,
+        width: ew,
+        height: eh,
+        corner_radius: eff_r,
+        padding_preset: PAD_REGULAR,
+        shape_kind: SHAPE_ROUNDED_RECT,
+        interactive: interactive,
+        disabled: false,
+        loading: false,
+        font_family: 0,
+        hovered: false,
+        pressed: false,
+        focused: false,
+        pointer_down: false,
+        hover_spring: vitro_basic.spring.preset_hover_lift(0.0),
+        press_spring: vitro_basic.spring.preset_glass_interactive_press(0.0),
+        focus_spring: vitro_basic.spring.preset_focus_ring(0.0),
+        loading_phase: 0.0,
+        prev_loading_phase: 0.0,
+        click_count: 0,
+        pointer_local_x: 0.5,
+        pointer_local_y: 0.35,
+    }
+}
+
+pub fn update_core_tuned(
+    mut core: SurfaceCore,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    hover_dur: f32,
+    hover_bounce: f32,
+    press_dur: f32,
+    press_bounce: f32,
+    focus_dur: f32,
+    focus_bounce: f32,
+    min_hit_target_px: f32,
+    force_hovered: bool,
+    force_pressed: bool,
+    force_focused: bool,
+    reduce_motion: bool,
+) -> bool {
+    vitro_basic.spring.retune_accessible(mut core.hover_spring, hover_dur, hover_bounce, reduce_motion)
+    vitro_basic.spring.retune_accessible(mut core.press_spring, press_dur, press_bounce, reduce_motion)
+    vitro_basic.spring.retune_accessible(mut core.focus_spring, focus_dur, focus_bounce, reduce_motion)
+
+    let activated = false
+    let can_interact = core.interactive && !core.disabled && !core.loading
+
+    if !can_interact {
+        core.hovered = false
+        core.pressed = false
+        core.pointer_down = false
+        if core.disabled || !core.interactive {
+            core.focused = false
+        }
+    } else {
+        let (ew, eh) = effective_size(core.width, core.height)
+        let cx = core.x + ew * 0.5
+        let cy = core.y + eh * 0.5
+        let min_hit = vitro_basic.math.clamp_f32(min_hit_target_px, 24.0, 88.0)
+        let hw = vitro_basic.math.max_f32(ew, min_hit) * 0.5
+        let hh = vitro_basic.math.max_f32(eh, min_hit) * 0.5
+        let inside = !ui_consumed && vitro_basic.registry.point_in_rect(
+            inp.mouse_x, inp.mouse_y, cx - hw, cy - hh, hw * 2.0, hh * 2.0,
+        )
+        core.hovered = inside || force_hovered
+        if inside || core.pointer_down {
+            core.pointer_local_x = vitro_basic.math.clamp_f32((inp.mouse_x - core.x) / ew, 0.0, 1.0)
+            core.pointer_local_y = vitro_basic.math.clamp_f32((inp.mouse_y - core.y) / eh, 0.0, 1.0)
+        }
+
+        if inp.key_escape != 0 && core.pointer_down {
+            core.pointer_down = false
+            core.pressed = false
+        } else {
+            if inside && inp.mouse_just_pressed != 0 {
+                core.pointer_down = true
+                core.pressed = true
+            }
+            if core.pointer_down && inp.mouse_down != 0 {
+                core.pressed = inside
+            }
+            if core.pointer_down && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+                core.pointer_down = false
+                core.pressed = false
+                if inside {
+                    core.click_count += 1
+                    activated = true
+                }
+            }
+        }
+
+        if core.focused && (inp.key_activate != 0 || inp.key_enter != 0) {
+            core.click_count += 1
+            activated = true
+            core.pointer_local_x = 0.5
+            core.pointer_local_y = 0.5
+            let impulse: f32 = if reduce_motion { 4.0 } else { 16.0 }
+            vitro_basic.spring.retarget_with_velocity(mut core.press_spring, 0.0, impulse)
+        }
+    }
+
+    let kb_held = can_interact && core.focused && inp.key_activate_held != 0
+    let target_hover: f32 = if (core.hovered || force_hovered) && can_interact { 1.0 } else { 0.0 }
+    let target_press: f32 = if (core.pressed || force_pressed || kb_held) && can_interact { 1.0 } else { 0.0 }
+    let target_focus: f32 = if (core.focused || force_focused) && core.interactive && !core.disabled { 1.0 } else { 0.0 }
+
+    vitro_basic.spring.retarget(mut core.hover_spring, target_hover)
+    vitro_basic.spring.retarget(mut core.press_spring, target_press)
+    vitro_basic.spring.retarget(mut core.focus_spring, target_focus)
+
+    vitro_basic.spring.step(mut core.hover_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut core.press_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut core.focus_spring, inp.dt_sec)
+
+    core.prev_loading_phase = core.loading_phase
+    if core.loading {
+        core.loading_phase = core.loading_phase + inp.dt_sec * 5.2
+        if core.loading_phase > 62.83185 {
+            core.loading_phase = core.loading_phase - 62.83185
+        }
+    } else {
+        core.loading_phase = 0.0
+    }
+
+    activated
+}
+
+pub fn update_core(
+    mut core: SurfaceCore,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    reduce_motion: bool,
+) -> bool {
+    let resp_scale = vitro_basic.math.clamp_f32(mcfg.lens_expand_response / 0.22, 0.55, 1.65)
+    let hover_dur = vitro_basic.math.clamp_f32(0.24 * resp_scale, 0.12, 0.42)
+    let press_dur = vitro_basic.math.clamp_f32(0.20 * resp_scale, 0.10, 0.34)
+    let press_bounce = vitro_basic.math.clamp_f32(1.0 - mcfg.lens_expand_damping * 0.94, 0.05, 0.45)
+    update_core_tuned(
+        mut core,
+        inp,
+        ui_consumed,
+        hover_dur,
+        0.15,
+        press_dur,
+        press_bounce,
+        0.26,
+        0.0,
+        MIN_HIT_TARGET_PX,
+        false,
+        false,
+        false,
+        reduce_motion,
+    )
+}
+
+// --- Mode-Agnostic Foreground Renderers (VitroHost.push_rect & draw_text only) ---
+
+pub fn draw_surface_spinner(
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    phase: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    base_a: f32,
+) needs { vitro_host.host.VitroHost } {
+    let head = ((phase * 1.6).to_i64().to_i32()) % 8
+    let dot_sz = vitro_basic.math.clamp_f32(radius * 0.42, 2.2, 3.6)
+    for i in 0..8 {
+        let dist = (head - i.to_i32() + 8) % 8
+        let fade: f32 = 1.0 - (dist.to_f32() / 8.0) * 0.78
+        let dx = vitro_basic.icons.spinner_cos_8(i.to_i32()) * radius
+        let dy = vitro_basic.icons.spinner_sin_8(i.to_i32()) * radius
+        vitro_basic.icons.push_icon_rect(
+            cx + dx - dot_sz * 0.5,
+            cy + dy - dot_sz * 0.5,
+            dot_sz,
+            dot_sz,
+            dot_sz * 0.5,
+            r,
+            g,
+            b,
+            base_a * fade,
+        )
+    }
+}
+
+pub fn draw_surface_content(
+    core: SurfaceCore,
+    draw_cx: f32,
+    text_center_y: f32,
+    clip_lift_y: f32,
+    title_scale: f32,
+    sub_scale: f32,
+    line_gap: f32,
+    fg_r: f32,
+    fg_g: f32,
+    fg_b: f32,
+    sub_r: f32,
+    sub_g: f32,
+    sub_b: f32,
+    alpha: f32,
+    sub_alpha_mult: f32,
+    clear_shadow: bool,
+) needs { vitro_host.host.VitroHost } {
+    let has_title = core.title.len() > 0
+    let has_sub = core.subtitle.len() > 0
+    if !has_title && !has_sub {
+        return
+    }
+
+    let (ix, iy, iw, ih) = content_rect(core)
+    vitro_host.host.VitroHost.set_ui_clip(ix, iy + clip_lift_y, iw, ih)
+
+    let title_cap = vitro_basic.text.text_cap_height_for(core.font_family, title_scale)
+    let sub_cap = vitro_basic.text.text_cap_height_for(core.font_family, sub_scale)
+    let title_opt_y = vitro_basic.text.text_optical_y_offset_for(core.font_family, title_scale)
+    let sub_opt_y = vitro_basic.text.text_optical_y_offset_for(core.font_family, sub_scale)
+
+    if has_title && has_sub {
+        let disp_title = vitro_basic.text.truncate_text_for(core.font_family, title_scale, core.title, iw)
+        let disp_sub = vitro_basic.text.truncate_text_for(core.font_family, sub_scale, core.subtitle, iw)
+        let total_h = title_cap + line_gap + sub_cap
+        let top_y = text_center_y - total_h * 0.5
+        let tw = vitro_basic.text.measure_text_width_for(core.font_family, title_scale, disp_title)
+        let sw = vitro_basic.text.measure_text_width_for(core.font_family, sub_scale, disp_sub)
+        let tx = vitro_basic.math.max_f32(ix, draw_cx - tw * 0.5)
+        let sx = vitro_basic.math.max_f32(ix, draw_cx - sw * 0.5)
+        if clear_shadow {
+            vitro_host.host.draw_text(tx, top_y + title_opt_y + 1.0, title_scale, disp_title, 0.0, 0.0, 0.0, alpha * 0.28)
+            vitro_host.host.draw_text(sx, top_y + title_cap + line_gap + sub_opt_y + 1.0, sub_scale, disp_sub, 0.0, 0.0, 0.0, alpha * 0.22)
+        }
+        vitro_host.host.draw_text(tx, top_y + title_opt_y, title_scale, disp_title, fg_r, fg_g, fg_b, alpha)
+        vitro_host.host.draw_text(sx, top_y + title_cap + line_gap + sub_opt_y, sub_scale, disp_sub, sub_r, sub_g, sub_b, alpha * sub_alpha_mult)
+    } else if has_title {
+        let disp_title = vitro_basic.text.truncate_text_for(core.font_family, title_scale, core.title, iw)
+        let tw = vitro_basic.text.measure_text_width_for(core.font_family, title_scale, disp_title)
+        let tx = vitro_basic.math.max_f32(ix, draw_cx - tw * 0.5)
+        let ty = text_center_y - title_cap * 0.5 + title_opt_y
+        if clear_shadow {
+            vitro_host.host.draw_text(tx, ty + 1.0, title_scale, disp_title, 0.0, 0.0, 0.0, alpha * 0.28)
+        }
+        vitro_host.host.draw_text(tx, ty, title_scale, disp_title, fg_r, fg_g, fg_b, alpha)
+    } else {
+        let disp_sub = vitro_basic.text.truncate_text_for(core.font_family, sub_scale, core.subtitle, iw)
+        let sw = vitro_basic.text.measure_text_width_for(core.font_family, sub_scale, disp_sub)
+        let sx = vitro_basic.math.max_f32(ix, draw_cx - sw * 0.5)
+        let sy = text_center_y - sub_cap * 0.5 + sub_opt_y
+        if clear_shadow {
+            vitro_host.host.draw_text(sx, sy + 1.0, sub_scale, disp_sub, 0.0, 0.0, 0.0, alpha * 0.22)
+        }
+        vitro_host.host.draw_text(sx, sy, sub_scale, disp_sub, sub_r, sub_g, sub_b, alpha * sub_alpha_mult)
+    }
+
+    vitro_host.host.VitroHost.clear_ui_clip()
+}

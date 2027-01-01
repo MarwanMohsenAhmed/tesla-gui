@@ -1,16 +1,9 @@
 namespace vitro_basic_glass.surface
 
-// Component #1: GlassSurface (Ship Round 1, Stage 2 — Liquid Glass Twin Match)
-// Dedicated Liquid Glass container component matching macOS 26 Tahoe / iOS 26 SwiftUI
-// .glassEffect(_:in:isEnabled:) and GlassEffectContainer participation:
-// - 5 semantic material variants (Regular, Clear, Prominent, Chrome, Identity bypass) + glass_enabled
-// - 3 shape presets (RoundedRect, Capsule, Circle) + concentric inner-radius math
-// - Backdrop-luminance adaptive contrast (dark vs light wallpapers) & 4 accessibility modes
-//   (Reduce Transparency, Increase Contrast, Reduce Motion, Tinted Mode)
-// - Two-layer contact + ambient elevation shadow, dual-lobe directional specular rim,
-//   and pointer-driven .interactive() illumination shimmer (0 extra rects at idle)
-// - Unified press/hover geometry lockstep, tail-ellipsis typography, Clear legibility shadow,
-//   discrete 8.3Hz loading redraw gating, and tight 14px damage rects (<1% idle / <5% motion GPU).
+// Component #1: GlassSurface (Phase 3 Wave 1 — Thin Liquid Glass Renderer over vitro_basic.surface_core)
+// Consumes headless SurfaceCore for sizing, concentric radius, content rect, hit-testing,
+// damage rects, interactive springs, loading spinner, and typography.
+// Owns only Liquid Glass material resolution, GPU SDF pill submission, and focus ring.
 
 pub const SURFACE_REGULAR: i32 = 0
 pub const SURFACE_CLEAR: i32 = 1
@@ -30,166 +23,84 @@ pub const MIN_SURFACE_DIM_PX: f32 = 44.0
 pub const MIN_HIT_TARGET_PX: f32 = 44.0
 
 pub struct GlassSurfaceState {
-    pub id: str,
-    pub title: str,
-    pub subtitle: str,
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-    pub corner_radius: f32,
-    pub padding_preset: i32,
+    pub core: vitro_basic.surface_core.SurfaceCore,
     pub cfg: vitro_basic.meta.GlassSurfaceConfig,
-    pub interactive: bool,
-    pub disabled: bool,
-    pub loading: bool,
     pub use_custom_tint: bool,
     pub tint_r: f32,
     pub tint_g: f32,
     pub tint_b: f32,
-    pub font_family: i32,
-    pub hovered: bool,
-    pub pressed: bool,
-    pub focused: bool,
-    pub pointer_down: bool,
-    pub hover_spring: vitro_basic.spring.Spring1D,
-    pub press_spring: vitro_basic.spring.Spring1D,
-    pub focus_spring: vitro_basic.spring.Spring1D,
-    pub loading_phase: f32,
-    pub click_count: i64,
-    // Stage 2 Liquid Glass Twin Match fields:
-    pub shape_kind: i32,
     pub glass_enabled: bool,
     pub group_id: i32,
     pub smooth_min_k: f32,
     pub union_id: i32,
     pub appearance: vitro_basic_glass.material.GlassAppearanceEnv,
-    pub pointer_local_x: f32,
-    pub pointer_local_y: f32,
-    pub prev_loading_phase: f32,
 }
 
-fn clamp_s_f32(v: f32, lo: f32, hi: f32) -> f32 {
-    if v < lo { lo } else if v > hi { hi } else { v }
-}
-
-fn min_s_f32(a: f32, b: f32) -> f32 {
-    if a < b { a } else { b }
-}
-
-fn max_s_f32(a: f32, b: f32) -> f32 {
-    if a > b { a } else { b }
-}
+// --- Thin delegates to vitro_basic.surface_core ---
 
 pub fn surface_padding_px(padding_preset: i32) -> f32 {
-    match padding_preset {
-        0 => 12.0,
-        2 => 20.0,
-        _ => 16.0,
-    }
+    vitro_basic.surface_core.padding_px(padding_preset)
 }
 
 pub fn effective_surface_size(width: f32, height: f32) -> (f32, f32) {
-    (max_s_f32(width, MIN_SURFACE_DIM_PX), max_s_f32(height, MIN_SURFACE_DIM_PX))
+    vitro_basic.surface_core.effective_size(width, height)
 }
 
 pub fn effective_surface_radius(width: f32, height: f32, corner_radius: f32) -> f32 {
-    let (ew, eh) = effective_surface_size(width, height)
-    let max_r = min_s_f32(ew, eh) * 0.5
-    clamp_s_f32(corner_radius, 0.0, max_r)
+    vitro_basic.surface_core.effective_radius(width, height, corner_radius)
 }
 
-// Resolve effective corner radius for SwiftUI shape presets (RoundedRect, Capsule, Circle).
 pub fn surface_resolve_radius(s: GlassSurfaceState) -> f32 {
-    let (ew, eh) = effective_surface_size(s.width, s.height)
-    let max_r = min_s_f32(ew, eh) * 0.5
-    if s.shape_kind == SHAPE_CAPSULE || s.shape_kind == SHAPE_CIRCLE {
-        max_r
-    } else {
-        clamp_s_f32(s.corner_radius, 0.0, max_r)
-    }
+    vitro_basic.surface_core.resolve_radius(s.core)
 }
 
-// Apple Tahoe / iOS 26 concentric corner rule: nested inner shape shares curve center.
 pub fn concentric_inner_radius(outer_radius: f32, inset_px: f32) -> f32 {
-    if outer_radius <= 0.0 {
-        return 0.0
-    }
-    let raw = outer_radius - inset_px
-    if raw < 4.0 { 4.0 } else { raw }
+    vitro_basic.surface_core.concentric_inner_radius(outer_radius, inset_px)
 }
 
 pub fn surface_child_concentric_radius(s: GlassSurfaceState) -> f32 {
-    let outer_r = surface_resolve_radius(s)
-    let pad = surface_padding_px(s.padding_preset)
-    concentric_inner_radius(outer_r, pad)
+    vitro_basic.surface_core.child_concentric_radius(s.core)
 }
 
 pub fn effective_surface_bevel(width: f32, height: f32, requested_bevel: f32) -> f32 {
-    let (ew, eh) = effective_surface_size(width, height)
-    let max_bevel = min_s_f32(ew, eh) * 0.32
-    clamp_s_f32(requested_bevel, 4.0, max_bevel)
+    let (ew, eh) = vitro_basic.surface_core.effective_size(width, height)
+    let max_bevel = vitro_basic.math.min_f32(ew, eh) * 0.32
+    vitro_basic.math.clamp_f32(requested_bevel, 4.0, max_bevel)
 }
 
 pub fn surface_content_rect(s: GlassSurfaceState) -> (f32, f32, f32, f32) {
-    let (ew, eh) = effective_surface_size(s.width, s.height)
-    let pad = surface_padding_px(s.padding_preset)
-    let max_pad = min_s_f32(ew, eh) * 0.35
-    let eff_pad = min_s_f32(pad, max_pad)
-    let iw = max_s_f32(ew - eff_pad * 2.0, 0.0)
-    let ih = max_s_f32(eh - eff_pad * 2.0, 0.0)
-    (s.x + eff_pad, s.y + eff_pad, iw, ih)
+    vitro_basic.surface_core.content_rect(s.core)
 }
 
-// Expanded Apple HIG 44x44pt minimum hit region centered on the surface.
 pub fn surface_hit_bounds(s: GlassSurfaceState) -> (f32, f32, f32, f32) {
-    let (ew, eh) = effective_surface_size(s.width, s.height)
-    let cx = s.x + ew * 0.5
-    let cy = s.y + eh * 0.5
-    let hw = max_s_f32(ew, MIN_HIT_TARGET_PX) * 0.5
-    let hh = max_s_f32(eh, MIN_HIT_TARGET_PX) * 0.5
-    (cx - hw, cy - hh, hw * 2.0, hh * 2.0)
+    vitro_basic.surface_core.hit_bounds(s.core)
 }
 
 pub fn surface_hit_test(s: GlassSurfaceState, px: f32, py: f32) -> bool {
-    let (hx, hy, hw, hh) = surface_hit_bounds(s)
-    px >= hx && px <= hx + hw && py >= hy && py <= hy + hh
+    vitro_basic.surface_core.hit_test(s.core, px, py)
 }
 
-// Discrete 8-dot spinner step detector (~8.3 Hz) so hosts avoid redundant 60/120Hz loading redraws.
 pub fn surface_loading_tick_changed(prev_phase: f32, curr_phase: f32) -> bool {
-    let prev_head = ((prev_phase * 1.6).to_i64().to_i32()) % 8
-    let curr_head = ((curr_phase * 1.6).to_i64().to_i32()) % 8
-    prev_head != curr_head
+    vitro_basic.surface_core.loading_tick_changed(prev_phase, curr_phase)
 }
 
 pub fn surface_is_animating(s: GlassSurfaceState) -> bool {
-    if s.loading {
-        return true
-    }
-    if vitro_basic.spring.is_moving(s.hover_spring) { return true }
-    if vitro_basic.spring.is_moving(s.press_spring) { return true }
-    if vitro_basic.spring.is_moving(s.focus_spring) { return true }
-    false
+    vitro_basic.surface_core.is_animating(s.core)
 }
 
-// Motion-budget-optimal redraw gate: only wakes GPU during loading when spinner head actually steps.
 pub fn surface_needs_redraw(s: GlassSurfaceState) -> bool {
-    if vitro_basic.spring.is_moving(s.hover_spring) { return true }
-    if vitro_basic.spring.is_moving(s.press_spring) { return true }
-    if vitro_basic.spring.is_moving(s.focus_spring) { return true }
-    if s.loading && surface_loading_tick_changed(s.prev_loading_phase, s.loading_phase) {
-        return true
-    }
-    false
+    vitro_basic.surface_core.needs_redraw(s.core)
 }
 
-// Tight damage region for scissor-clipped partial redraws (14px pad for shadow + outer focus ring).
 pub fn surface_damage_rect(s: GlassSurfaceState) -> (f32, f32, f32, f32) {
-    let (ew, eh) = effective_surface_size(s.width, s.height)
-    let pad: f32 = 14.0
-    (s.x - pad, s.y - pad, ew + pad * 2.0, eh + pad * 2.0)
+    vitro_basic.surface_core.damage_rect(s.core)
 }
+
+pub fn surface_damage_rect_with_pad(s: GlassSurfaceState, damage_pad_px: f32) -> (f32, f32, f32, f32) {
+    vitro_basic.surface_core.damage_rect_with_pad(s.core, damage_pad_px)
+}
+
+// --- Construction & Update ---
 
 pub fn surface_new(
     id: str,
@@ -203,47 +114,23 @@ pub fn surface_new(
     variant: i32,
     interactive: bool,
 ) -> GlassSurfaceState {
-    let (ew, eh) = effective_surface_size(width, height)
+    let core = vitro_basic.surface_core.surface_core_new(
+        id, title, subtitle, x, y, width, height, corner_radius, interactive,
+    )
     let cfg = vitro_basic.meta.default_glass_config()
     cfg.variant = variant
-    let eff_r = effective_surface_radius(ew, eh, corner_radius)
     GlassSurfaceState {
-        id: id.clone(),
-        title: title.clone(),
-        subtitle: subtitle.clone(),
-        x: x,
-        y: y,
-        width: ew,
-        height: eh,
-        corner_radius: eff_r,
-        padding_preset: SURFACE_PAD_REGULAR,
+        core: core,
         cfg: cfg,
-        interactive: interactive,
-        disabled: false,
-        loading: false,
         use_custom_tint: false,
         tint_r: 0.14,
         tint_g: 0.52,
         tint_b: 1.00,
-        font_family: 0,
-        hovered: false,
-        pressed: false,
-        focused: false,
-        pointer_down: false,
-        hover_spring: vitro_basic.spring.preset_hover_lift(0.0),
-        press_spring: vitro_basic.spring.preset_glass_interactive_press(0.0),
-        focus_spring: vitro_basic.spring.preset_focus_ring(0.0),
-        loading_phase: 0.0,
-        click_count: 0,
-        shape_kind: SHAPE_ROUNDED_RECT,
         glass_enabled: variant != SURFACE_IDENTITY,
         group_id: 0,
         smooth_min_k: 0.0,
         union_id: 0,
         appearance: vitro_basic_glass.material.default_glass_env(),
-        pointer_local_x: 0.5,
-        pointer_local_y: 0.35,
-        prev_loading_phase: 0.0,
     }
 }
 
@@ -255,89 +142,7 @@ pub fn update_surface_with_env(
     env: vitro_basic_glass.material.GlassAppearanceEnv,
 ) -> bool {
     s.appearance = env
-    let resp_scale = clamp_s_f32(mcfg.lens_expand_response / 0.22, 0.55, 1.65)
-    let hover_dur = clamp_s_f32(0.24 * resp_scale, 0.12, 0.42)
-    let press_dur = clamp_s_f32(0.20 * resp_scale, 0.10, 0.34)
-    let press_bounce = clamp_s_f32(1.0 - mcfg.lens_expand_damping * 0.94, 0.05, 0.45)
-
-    vitro_basic.spring.retune_accessible(mut s.hover_spring, hover_dur, 0.15, env.reduce_motion)
-    vitro_basic.spring.retune_accessible(mut s.press_spring, press_dur, press_bounce, env.reduce_motion)
-    vitro_basic.spring.retune_accessible(mut s.focus_spring, 0.26, 0.0, env.reduce_motion)
-
-    let activated = false
-    let can_interact = s.interactive && !s.disabled && !s.loading
-
-    if !can_interact {
-        s.hovered = false
-        s.pressed = false
-        s.pointer_down = false
-        if s.disabled || !s.interactive {
-            s.focused = false
-        }
-    } else {
-        let inside = !ui_consumed && surface_hit_test(s, inp.mouse_x, inp.mouse_y)
-        s.hovered = inside
-        if inside || s.pointer_down {
-            let (ew, eh) = effective_surface_size(s.width, s.height)
-            s.pointer_local_x = clamp_s_f32((inp.mouse_x - s.x) / ew, 0.0, 1.0)
-            s.pointer_local_y = clamp_s_f32((inp.mouse_y - s.y) / eh, 0.0, 1.0)
-        }
-
-        if inp.key_escape != 0 && s.pointer_down {
-            s.pointer_down = false
-            s.pressed = false
-        } else {
-            if inside && inp.mouse_just_pressed != 0 {
-                s.pointer_down = true
-                s.pressed = true
-            }
-            if s.pointer_down && inp.mouse_down != 0 {
-                s.pressed = inside
-            }
-            if s.pointer_down && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
-                s.pointer_down = false
-                s.pressed = false
-                if inside {
-                    s.click_count += 1
-                    activated = true
-                }
-            }
-        }
-
-        if s.focused && (inp.key_activate != 0 || inp.key_enter != 0) {
-            s.click_count += 1
-            activated = true
-            s.pointer_local_x = 0.5
-            s.pointer_local_y = 0.5
-            let impulse: f32 = if env.reduce_motion { 4.0 } else { 16.0 }
-            vitro_basic.spring.retarget_with_velocity(mut s.press_spring, 0.0, impulse)
-        }
-    }
-
-    let kb_held = can_interact && s.focused && inp.key_activate_held != 0
-    let target_hover: f32 = if s.hovered && can_interact { 1.0 } else { 0.0 }
-    let target_press: f32 = if (s.pressed || kb_held) && can_interact { 1.0 } else { 0.0 }
-    let target_focus: f32 = if s.focused && s.interactive && !s.disabled { 1.0 } else { 0.0 }
-
-    vitro_basic.spring.retarget(mut s.hover_spring, target_hover)
-    vitro_basic.spring.retarget(mut s.press_spring, target_press)
-    vitro_basic.spring.retarget(mut s.focus_spring, target_focus)
-
-    vitro_basic.spring.step(mut s.hover_spring, inp.dt_sec)
-    vitro_basic.spring.step(mut s.press_spring, inp.dt_sec)
-    vitro_basic.spring.step(mut s.focus_spring, inp.dt_sec)
-
-    s.prev_loading_phase = s.loading_phase
-    if s.loading {
-        s.loading_phase = s.loading_phase + inp.dt_sec * 5.2
-        if s.loading_phase > 62.83185 {
-            s.loading_phase = s.loading_phase - 62.83185
-        }
-    } else {
-        s.loading_phase = 0.0
-    }
-
-    activated
+    vitro_basic.surface_core.update_core(mut s.core, inp, ui_consumed, mcfg, env.reduce_motion)
 }
 
 pub fn update_surface(
@@ -350,93 +155,47 @@ pub fn update_surface(
     update_surface_with_env(mut s, inp, ui_consumed, mcfg, env)
 }
 
-fn spinner_cos_8(idx: i32) -> f32 {
-    match idx % 8 {
-        0 => 1.000,
-        1 => 0.707,
-        2 => 0.000,
-        3 => 0.0 - 0.707,
-        4 => 0.0 - 1.000,
-        5 => 0.0 - 0.707,
-        6 => 0.000,
-        _ => 0.707,
-    }
-}
+// --- Thin Glass Renderer ---
 
-fn spinner_sin_8(idx: i32) -> f32 {
-    match idx % 8 {
-        0 => 0.000,
-        1 => 0.707,
-        2 => 1.000,
-        3 => 0.707,
-        4 => 0.000,
-        5 => 0.0 - 0.707,
-        6 => 0.0 - 1.000,
-        _ => 0.0 - 0.707,
-    }
-}
-
-fn draw_surface_spinner(cx: f32, cy: f32, radius: f32, phase: f32, r: f32, g: f32, b: f32, base_a: f32) needs { vitro_host.host.VitroHost } {
-    let head = ((phase * 1.6).to_i64().to_i32()) % 8
-    let dot_sz = clamp_s_f32(radius * 0.42, 2.2, 3.6)
-    for i in 0..8 {
-        let dist = (head - i.to_i32() + 8) % 8
-        let fade: f32 = 1.0 - (dist.to_f32() / 8.0) * 0.78
-        let dx = spinner_cos_8(i.to_i32()) * radius
-        let dy = spinner_sin_8(i.to_i32()) * radius
-        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
-            x: cx + dx - dot_sz * 0.5,
-            y: cy + dy - dot_sz * 0.5,
-            w: dot_sz,
-            h: dot_sz,
-            radius: dot_sz * 0.5,
-            r: r, g: g, b: b, a: base_a * fade,
-            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
-            _pad0: 0.0, _pad1: 0.0,
-        })
-    }
-}
-
-pub fn draw_surface_with_env(
+fn draw_glass_surface_impl(
     s: GlassSurfaceState,
-    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    hover_lift_px: f32,
+    press_squish_amount: f32,
+    ref_gain: f32,
+    glass_enabled: bool,
+    clear_text_shadow_enabled: bool,
+    title_scale: f32,
+    sub_scale: f32,
+    line_gap: f32,
+    spinner_style: i32,
     mut reg: vitro_basic.registry.SceneRegistry,
     env: vitro_basic_glass.material.GlassAppearanceEnv,
 ) needs { vitro_host.host.VitroHost } {
-    let (ew, eh) = effective_surface_size(s.width, s.height)
+    let (ew, eh) = vitro_basic.surface_core.effective_size(s.core.width, s.core.height)
     let base_hw = ew * 0.5
     let base_hh = eh * 0.5
-    let base_r = surface_resolve_radius(s)
+    let base_r = vitro_basic.surface_core.resolve_radius(s.core)
 
-    vitro_basic.registry.register_node(mut reg, s.id, "GlassSurface", s.x, s.y, ew, eh)
+    vitro_basic.registry.register_node(mut reg, s.core.id, "GlassSurface", s.core.x, s.core.y, ew, eh)
 
-    let hover_v = if s.interactive { s.hover_spring.value * (mcfg.hover_lift_px / 2.5) } else { 0.0 }
-    let press_v = if s.interactive { s.press_spring.value * (mcfg.press_squish_amount / 0.05) } else { 0.0 }
-    let focus_v = if s.interactive { s.focus_spring.value } else { 0.0 }
+    let hover_v = if s.core.interactive { s.core.hover_spring.value * (hover_lift_px / 2.5) } else { 0.0 }
+    let press_v = if s.core.interactive { s.core.press_spring.value * (press_squish_amount / 0.05) } else { 0.0 }
+    let focus_v = if s.core.interactive { s.core.focus_spring.value } else { 0.0 }
 
-    // Single source of truth for motion: let the GPU glass SDF shader apply subtle lift/scale/squish
-    // (no CPU double-transform) and mirror only the vertical lift for text/spinner/focus alignment.
     let motion_mult: f32 = if env.reduce_motion { 0.0 } else { 1.0 }
     let lift_y = (0.0 - hover_v * 1.5) * motion_mult
-    let anim_w = ew
-    let anim_h = eh
-    let anim_hw = base_hw
-    let anim_hh = base_hh
-    let draw_cx = s.x + base_hw
-    let draw_cy = s.y + base_hh
-    let draw_x = s.x
-    let draw_y = s.y
-    let eff_r = effective_surface_radius(anim_w, anim_h, base_r)
+    let draw_cx = s.core.x + base_hw
+    let draw_cy = s.core.y + base_hh
+    let eff_r = vitro_basic.surface_core.effective_radius(ew, eh, base_r)
 
-    let is_sel: i32 = if reg.selected_id == s.id { 1 } else { 0 }
-    let dis_i: i32 = if s.disabled { 1 } else { 0 }
-    // Default surface renderer uses CPU 8-dot spinner only (zero double spinner).
-    let load_p: f32 = 0.0
-    let is_identity = !s.glass_enabled || s.cfg.variant == SURFACE_IDENTITY
+    let is_sel: i32 = if reg.selected_id == s.core.id { 1 } else { 0 }
+    let dis_i: i32 = if s.core.disabled { 1 } else { 0 }
+    let is_identity = !glass_enabled || !s.glass_enabled || s.cfg.variant == SURFACE_IDENTITY
+    let use_shader_spinner = spinner_style == 1 && !is_identity
+    let load_p: f32 = if s.core.loading && use_shader_spinner { s.core.loading_phase + 0.05 } else { 0.0 }
     let is_prominent = s.cfg.variant == SURFACE_PROMINENT
     let is_clear = s.cfg.variant == SURFACE_CLEAR
 
-    // SwiftUI Glass.identity / isEnabled=false bypass: zero glass passes.
     if !is_identity {
         let preset = match s.cfg.variant {
             1 => vitro_basic_glass.material.MATERIAL_CLEAR,
@@ -445,41 +204,24 @@ pub fn draw_surface_with_env(
             _ => vitro_basic_glass.material.MATERIAL_REGULAR,
         }
         let mat = vitro_basic_glass.material.resolve_adaptive_material(
-            preset,
-            s.cfg,
-            mcfg.lens_refraction_gain,
-            press_v,
-            hover_v,
-            focus_v,
-            env,
+            preset, s.cfg, ref_gain, press_v, hover_v, focus_v, env,
         )
-        mat.bevel_width_px = effective_surface_bevel(anim_w, anim_h, mat.bevel_width_px)
+        mat.bevel_width_px = effective_surface_bevel(ew, eh, mat.bevel_width_px)
 
         if s.use_custom_tint {
             mat = vitro_basic_glass.material.with_tint(mat, s.tint_r, s.tint_g, s.tint_b)
         }
-        if s.disabled {
+        if s.core.disabled {
             mat.tint_alpha = mat.tint_alpha * 0.45
             mat.rim_intensity = mat.rim_intensity * 0.55
             mat.refraction_strength = mat.refraction_strength * 0.65
         }
 
-        // Pure GPU optical glass SDF pill (refraction, blur, tint, Fresnel/caustic rim, curved shadow).
-        // Zero flat 2D veil film, zero prominent wash rect, zero flat bar rim, zero pointer circle.
         let eff_group: i32 = if s.group_id > 0 && s.smooth_min_k > 0.5 { s.group_id } else { 0 }
         let pill = vitro_basic_glass.material.build_pill(
-            mat,
-            draw_cx,
-            draw_cy,
-            anim_hw,
-            anim_hh,
-            eff_r,
-            press_v * motion_mult,
-            hover_v * motion_mult,
-            focus_v,
-            s.smooth_min_k,
-            is_sel,
-            dis_i,
+            mat, draw_cx, draw_cy, base_hw, base_hh, eff_r,
+            press_v * motion_mult, hover_v * motion_mult, focus_v,
+            s.smooth_min_k, is_sel, dis_i,
         )
         pill.loading_phase = load_p
         pill.group_id = eff_group
@@ -491,7 +233,7 @@ pub fn draw_surface_with_env(
             let bg: f32 = if is_prominent { 1.0 } else if light_bg { 0.05 } else { 1.0 }
             let bb: f32 = if is_prominent { 1.0 } else if light_bg { 0.08 } else { 1.0 }
             vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
-                x: draw_x, y: draw_y + lift_y, w: anim_w, h: anim_h, radius: eff_r,
+                x: s.core.x, y: s.core.y + lift_y, w: ew, h: eh, radius: eff_r,
                 r: 0.0, g: 0.0, b: 0.0, a: 0.0,
                 border_px: 1.5, br: br, bg: bg, bb: bb, ba: 0.88,
                 _pad0: 0.0, _pad1: 0.0,
@@ -499,86 +241,54 @@ pub fn draw_surface_with_env(
         }
     }
 
-    // Contrast-safe concentric Apple HIG outer focus ring (0 rects when unfocused)
     vitro_basic_glass.focus.push_focus_ring(
-        draw_x,
-        draw_y + lift_y,
-        anim_w,
-        anim_h,
-        eff_r,
-        focus_v,
-        is_prominent,
-        env,
+        s.core.x, s.core.y + lift_y, ew, eh, eff_r, focus_v, is_prominent, env,
     )
 
     let (fg_r, fg_g, fg_b) = vitro_basic_glass.material.adaptive_foreground_rgb(is_prominent, env)
-    let alpha: f32 = if s.disabled { 0.44 } else { 0.96 }
+    let alpha: f32 = if s.core.disabled { 0.44 } else { 0.96 }
     let light_ink = fg_r > 0.5
-    let clear_shadow = !is_identity && is_clear && light_ink && !s.disabled
+    let clear_shadow = clear_text_shadow_enabled && !is_identity && is_clear && light_ink && !s.core.disabled
 
-    if s.loading {
-        let spin_r = clamp_s_f32(min_s_f32(anim_w, anim_h) * 0.16, 6.0, 11.0)
-        draw_surface_spinner(draw_cx, draw_cy + lift_y, spin_r, s.loading_phase, fg_r, fg_g, fg_b, alpha)
+    if s.core.loading {
+        if !use_shader_spinner {
+            let spin_r = vitro_basic.math.clamp_f32(vitro_basic.math.min_f32(ew, eh) * 0.16, 6.0, 11.0)
+            vitro_basic.surface_core.draw_surface_spinner(draw_cx, draw_cy + lift_y, spin_r, s.core.loading_phase, fg_r, fg_g, fg_b, alpha)
+        }
         return
     }
-
-    let has_title = s.title.len() > 0
-    let has_sub = s.subtitle.len() > 0
-    if !has_title && !has_sub {
-        return
-    }
-
-    let (ix, iy, iw, ih) = surface_content_rect(s)
-    vitro_host.host.VitroHost.set_ui_clip(ix, iy + lift_y, iw, ih)
-
-    let title_scale = vitro_basic.text.surface_title_scale(s.padding_preset)
-    let sub_scale = vitro_basic.text.surface_subtitle_scale(s.padding_preset)
-    let title_cap = vitro_basic.text.text_cap_height_for(s.font_family, title_scale)
-    let sub_cap = vitro_basic.text.text_cap_height_for(s.font_family, sub_scale)
-    let title_opt_y = vitro_basic.text.text_optical_y_offset_for(s.font_family, title_scale)
-    let sub_opt_y = vitro_basic.text.text_optical_y_offset_for(s.font_family, sub_scale)
-    let line_gap: f32 = 5.0
 
     let sub_r: f32 = if light_ink { 0.88 } else { 0.20 }
     let sub_g: f32 = if light_ink { 0.92 } else { 0.23 }
     let sub_b: f32 = if light_ink { 0.98 } else { 0.28 }
 
-    if has_title && has_sub {
-        let disp_title = vitro_basic.text.truncate_text_for(s.font_family, title_scale, s.title, iw)
-        let disp_sub = vitro_basic.text.truncate_text_for(s.font_family, sub_scale, s.subtitle, iw)
-        let total_h = title_cap + line_gap + sub_cap
-        let top_y = (draw_cy + lift_y) - total_h * 0.5
-        let tw = vitro_basic.text.measure_text_width_for(s.font_family, title_scale, disp_title)
-        let sw = vitro_basic.text.measure_text_width_for(s.font_family, sub_scale, disp_sub)
-        let tx = max_s_f32(ix, draw_cx - tw * 0.5)
-        let sx = max_s_f32(ix, draw_cx - sw * 0.5)
-        if clear_shadow {
-            vitro_host.host.draw_text(tx, top_y + title_opt_y + 1.0, title_scale, disp_title, 0.0, 0.0, 0.0, alpha * 0.28)
-            vitro_host.host.draw_text(sx, top_y + title_cap + line_gap + sub_opt_y + 1.0, sub_scale, disp_sub, 0.0, 0.0, 0.0, alpha * 0.22)
-        }
-        vitro_host.host.draw_text(tx, top_y + title_opt_y, title_scale, disp_title, fg_r, fg_g, fg_b, alpha)
-        vitro_host.host.draw_text(sx, top_y + title_cap + line_gap + sub_opt_y, sub_scale, disp_sub, sub_r, sub_g, sub_b, alpha * 0.78)
-    } else if has_title {
-        let disp_title = vitro_basic.text.truncate_text_for(s.font_family, title_scale, s.title, iw)
-        let tw = vitro_basic.text.measure_text_width_for(s.font_family, title_scale, disp_title)
-        let tx = max_s_f32(ix, draw_cx - tw * 0.5)
-        let ty = (draw_cy + lift_y) - title_cap * 0.5 + title_opt_y
-        if clear_shadow {
-            vitro_host.host.draw_text(tx, ty + 1.0, title_scale, disp_title, 0.0, 0.0, 0.0, alpha * 0.28)
-        }
-        vitro_host.host.draw_text(tx, ty, title_scale, disp_title, fg_r, fg_g, fg_b, alpha)
-    } else {
-        let disp_sub = vitro_basic.text.truncate_text_for(s.font_family, sub_scale, s.subtitle, iw)
-        let sw = vitro_basic.text.measure_text_width_for(s.font_family, sub_scale, disp_sub)
-        let sx = max_s_f32(ix, draw_cx - sw * 0.5)
-        let sy = (draw_cy + lift_y) - sub_cap * 0.5 + sub_opt_y
-        if clear_shadow {
-            vitro_host.host.draw_text(sx, sy + 1.0, sub_scale, disp_sub, 0.0, 0.0, 0.0, alpha * 0.22)
-        }
-        vitro_host.host.draw_text(sx, sy, sub_scale, disp_sub, sub_r, sub_g, sub_b, alpha * 0.78)
-    }
+    vitro_basic.surface_core.draw_surface_content(
+        s.core, draw_cx, draw_cy + lift_y, lift_y,
+        title_scale, sub_scale, line_gap,
+        fg_r, fg_g, fg_b, sub_r, sub_g, sub_b, alpha, 0.78, clear_shadow,
+    )
+}
 
-    vitro_host.host.VitroHost.clear_ui_clip()
+pub fn draw_surface_with_env(
+    s: GlassSurfaceState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.registry.SceneRegistry,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    draw_glass_surface_impl(
+        s,
+        mcfg.hover_lift_px,
+        mcfg.press_squish_amount,
+        mcfg.lens_refraction_gain,
+        true,
+        true,
+        vitro_basic.text.surface_title_scale(s.core.padding_preset),
+        vitro_basic.text.surface_subtitle_scale(s.core.padding_preset),
+        5.0,
+        0,
+        mut reg,
+        env,
+    )
 }
 
 pub fn draw_surface(
@@ -590,26 +300,10 @@ pub fn draw_surface(
 }
 
 // --- Stage 3: Full Unity-Style Editor Property Bridge & Tuned Update/Draw ---
-// Preserves all 37 GlassSurfaceState fields and all 19 Stage 2 public functions.
 
-pub fn surface_damage_rect_with_pad(s: GlassSurfaceState, damage_pad_px: f32) -> (f32, f32, f32, f32) {
-    let (ew, eh) = effective_surface_size(s.width, s.height)
-    let pad = clamp_s_f32(damage_pad_px, 4.0, 32.0)
-    (s.x - pad, s.y - pad, ew + pad * 2.0, eh + pad * 2.0)
-}
-
-pub fn surface_from_editor_props(id: str, p: vitro_basic.meta.GlassSurfaceEditorProps) -> GlassSurfaceState {
+pub fn surface_from_editor_props(id: str, p: vitro_basic_glass.surface_meta.GlassSurfaceEditorProps) -> GlassSurfaceState {
     let s = surface_new(
-        id,
-        p.title,
-        p.subtitle,
-        p.x,
-        p.y,
-        p.width,
-        p.height,
-        p.corner_radius,
-        p.variant,
-        p.interactive,
+        id, p.title, p.subtitle, p.x, p.y, p.width, p.height, p.corner_radius, p.variant, p.interactive,
     )
     let mcfg = vitro_basic.meta_core.preset_motion_balanced()
     surface_apply_editor_props(mut s, mut mcfg, p)
@@ -619,12 +313,12 @@ pub fn surface_from_editor_props(id: str, p: vitro_basic.meta.GlassSurfaceEditor
 pub fn surface_to_editor_props(
     s: GlassSurfaceState,
     mcfg: vitro_basic.meta_core.MotionLensConfig,
-) -> vitro_basic.meta.GlassSurfaceEditorProps {
-    let out = vitro_basic.meta.default_surface_editor_props()
-    out.width = s.width
-    out.height = s.height
-    out.shape_kind = s.shape_kind
-    out.corner_radius = s.corner_radius
+) -> vitro_basic_glass.surface_meta.GlassSurfaceEditorProps {
+    let out = vitro_basic_glass.surface_meta.default_surface_editor_props()
+    out.width = s.core.width
+    out.height = s.core.height
+    out.shape_kind = s.core.shape_kind
+    out.corner_radius = s.core.corner_radius
     out.variant = s.cfg.variant
     out.glass_enabled = s.glass_enabled
     out.refraction_strength = s.cfg.refraction_strength
@@ -637,17 +331,17 @@ pub fn surface_to_editor_props(
     out.tint_r = s.tint_r
     out.tint_g = s.tint_g
     out.tint_b = s.tint_b
-    out.title = s.title.clone()
-    out.subtitle = s.subtitle.clone()
-    out.font_family = s.font_family
-    out.title_scale = vitro_basic.text.surface_title_scale(s.padding_preset)
-    out.subtitle_scale = vitro_basic.text.surface_subtitle_scale(s.padding_preset)
-    out.interactive = s.interactive
-    out.disabled = s.disabled
-    out.loading = s.loading
-    out.hovered = s.hovered
-    out.pressed = s.pressed
-    out.focused = s.focused
+    out.title = s.core.title.clone()
+    out.subtitle = s.core.subtitle.clone()
+    out.font_family = s.core.font_family
+    out.title_scale = vitro_basic.text.surface_title_scale(s.core.padding_preset)
+    out.subtitle_scale = vitro_basic.text.surface_subtitle_scale(s.core.padding_preset)
+    out.interactive = s.core.interactive
+    out.disabled = s.core.disabled
+    out.loading = s.core.loading
+    out.hovered = s.core.hovered
+    out.pressed = s.core.pressed
+    out.focused = s.core.focused
     out.hover_lift_px = mcfg.hover_lift_px
     out.press_squish_amount = mcfg.press_squish_amount
     out.rim_intensity = s.cfg.rim_intensity
@@ -656,9 +350,9 @@ pub fn surface_to_editor_props(
     out.increase_contrast = s.appearance.increase_contrast
     out.reduce_motion = s.appearance.reduce_motion
     out.tinted_mode = s.appearance.tinted_mode
-    out.x = s.x
-    out.y = s.y
-    out.padding_preset = s.padding_preset
+    out.x = s.core.x
+    out.y = s.core.y
+    out.padding_preset = s.core.padding_preset
     out.group_id = s.group_id
     out.union_id = s.union_id
     out.smooth_min_k = s.smooth_min_k
@@ -668,353 +362,127 @@ pub fn surface_to_editor_props(
 pub fn surface_apply_editor_props(
     mut s: GlassSurfaceState,
     mut mcfg: vitro_basic.meta_core.MotionLensConfig,
-    p: vitro_basic.meta.GlassSurfaceEditorProps,
+    p: vitro_basic_glass.surface_meta.GlassSurfaceEditorProps,
 ) {
-    let (ew, eh) = effective_surface_size(p.width, p.height)
-    s.x = p.x
-    s.y = p.y
-    s.width = ew
-    s.height = eh
-    s.shape_kind = p.shape_kind
-    s.corner_radius = effective_surface_radius(ew, eh, p.corner_radius)
-    s.padding_preset = p.padding_preset
+    let (ew, eh) = vitro_basic.surface_core.effective_size(p.width, p.height)
+    s.core.x = p.x
+    s.core.y = p.y
+    s.core.width = ew
+    s.core.height = eh
+    s.core.shape_kind = p.shape_kind
+    s.core.corner_radius = vitro_basic.surface_core.effective_radius(ew, eh, p.corner_radius)
+    s.core.padding_preset = p.padding_preset
 
     s.cfg.variant = p.variant
-    s.cfg.refraction_strength = clamp_s_f32(p.refraction_strength, 0.0, 60.0)
-    s.cfg.bevel_width_px = clamp_s_f32(p.bevel_width_px, 4.0, 64.0)
-    s.cfg.blur_mix = clamp_s_f32(p.blur_mix, 0.0, 1.0)
-    s.cfg.rim_intensity = clamp_s_f32(p.rim_intensity, 0.0, 2.0)
-    s.cfg.dispersion = clamp_s_f32(p.dispersion, 0.0, 12.0)
-    s.cfg.tint_alpha = clamp_s_f32(p.tint_alpha, 0.0, 0.6)
-    s.cfg.clarity = clamp_s_f32(p.clarity, 0.0, 1.0)
+    s.cfg.refraction_strength = vitro_basic.math.clamp_f32(p.refraction_strength, 0.0, 60.0)
+    s.cfg.bevel_width_px = vitro_basic.math.clamp_f32(p.bevel_width_px, 4.0, 64.0)
+    s.cfg.blur_mix = vitro_basic.math.clamp_f32(p.blur_mix, 0.0, 1.0)
+    s.cfg.rim_intensity = vitro_basic.math.clamp_f32(p.rim_intensity, 0.0, 2.0)
+    s.cfg.dispersion = vitro_basic.math.clamp_f32(p.dispersion, 0.0, 12.0)
+    s.cfg.tint_alpha = vitro_basic.math.clamp_f32(p.tint_alpha, 0.0, 0.6)
+    s.cfg.clarity = vitro_basic.math.clamp_f32(p.clarity, 0.0, 1.0)
     s.glass_enabled = p.glass_enabled && p.variant != SURFACE_IDENTITY
 
     s.use_custom_tint = p.use_custom_tint
-    s.tint_r = clamp_s_f32(p.tint_r, 0.0, 1.0)
-    s.tint_g = clamp_s_f32(p.tint_g, 0.0, 1.0)
-    s.tint_b = clamp_s_f32(p.tint_b, 0.0, 1.0)
+    s.tint_r = vitro_basic.math.clamp_f32(p.tint_r, 0.0, 1.0)
+    s.tint_g = vitro_basic.math.clamp_f32(p.tint_g, 0.0, 1.0)
+    s.tint_b = vitro_basic.math.clamp_f32(p.tint_b, 0.0, 1.0)
 
-    s.title = p.title.clone()
-    s.subtitle = p.subtitle.clone()
-    s.font_family = p.font_family
+    s.core.title = p.title.clone()
+    s.core.subtitle = p.subtitle.clone()
+    s.core.font_family = p.font_family
 
-    s.interactive = p.interactive
-    s.disabled = p.disabled
-    s.loading = p.loading
-    s.hovered = p.hovered
-    s.pressed = p.pressed
-    s.focused = p.focused
+    s.core.interactive = p.interactive
+    s.core.disabled = p.disabled
+    s.core.loading = p.loading
+    s.core.hovered = p.hovered
+    s.core.pressed = p.pressed
+    s.core.focused = p.focused
 
     s.group_id = p.group_id
     s.union_id = p.union_id
-    s.smooth_min_k = clamp_s_f32(p.smooth_min_k, 0.0, 48.0)
+    s.smooth_min_k = vitro_basic.math.clamp_f32(p.smooth_min_k, 0.0, 48.0)
 
     s.appearance = vitro_basic_glass.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_s_f32(p.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: vitro_basic.math.clamp_f32(p.backdrop_luma, 0.0, 1.0),
         reduce_transparency: p.reduce_transparency,
         increase_contrast: p.increase_contrast,
         reduce_motion: p.reduce_motion,
         tinted_mode: p.tinted_mode,
     }
 
-    mcfg.hover_lift_px = clamp_s_f32(p.hover_lift_px, 0.0, 6.0)
-    mcfg.press_squish_amount = clamp_s_f32(p.press_squish_amount, 0.0, 0.12)
+    mcfg.hover_lift_px = vitro_basic.math.clamp_f32(p.hover_lift_px, 0.0, 6.0)
+    mcfg.press_squish_amount = vitro_basic.math.clamp_f32(p.press_squish_amount, 0.0, 0.12)
 
-    vitro_basic.spring.retune_accessible(mut s.hover_spring, p.hover_spring_duration, p.hover_spring_bounce, p.reduce_motion)
-    vitro_basic.spring.retune_accessible(mut s.press_spring, p.press_spring_duration, p.press_spring_bounce, p.reduce_motion)
-    vitro_basic.spring.retune_accessible(mut s.focus_spring, p.focus_spring_duration, p.focus_spring_bounce, p.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut s.core.hover_spring, p.hover_spring_duration, p.hover_spring_bounce, p.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut s.core.press_spring, p.press_spring_duration, p.press_spring_bounce, p.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut s.core.focus_spring, p.focus_spring_duration, p.focus_spring_bounce, p.reduce_motion)
 }
 
 pub fn surface_update_with_editor_props(
     mut s: GlassSurfaceState,
     inp: vitro_host.host.VitroInput,
     ui_consumed: bool,
-    p: vitro_basic.meta.GlassSurfaceEditorProps,
+    p: vitro_basic_glass.surface_meta.GlassSurfaceEditorProps,
 ) -> bool {
     let env = vitro_basic_glass.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_s_f32(p.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: vitro_basic.math.clamp_f32(p.backdrop_luma, 0.0, 1.0),
         reduce_transparency: p.reduce_transparency,
         increase_contrast: p.increase_contrast,
         reduce_motion: p.reduce_motion,
         tinted_mode: p.tinted_mode,
     }
     s.appearance = env
-    vitro_basic.spring.retune_accessible(mut s.hover_spring, p.hover_spring_duration, p.hover_spring_bounce, env.reduce_motion)
-    vitro_basic.spring.retune_accessible(mut s.press_spring, p.press_spring_duration, p.press_spring_bounce, env.reduce_motion)
-    vitro_basic.spring.retune_accessible(mut s.focus_spring, p.focus_spring_duration, p.focus_spring_bounce, env.reduce_motion)
-
-    let activated = false
-    let can_interact = s.interactive && !s.disabled && !s.loading
-
-    if !can_interact {
-        s.hovered = false
-        s.pressed = false
-        s.pointer_down = false
-        if s.disabled || !s.interactive {
-            s.focused = false
-        }
-    } else {
-        let (ew, eh) = effective_surface_size(s.width, s.height)
-        let cx = s.x + ew * 0.5
-        let cy = s.y + eh * 0.5
-        let min_hit = clamp_s_f32(p.min_hit_target_px, 24.0, 88.0)
-        let hw = max_s_f32(ew, min_hit) * 0.5
-        let hh = max_s_f32(eh, min_hit) * 0.5
-        let inside = !ui_consumed && inp.mouse_x >= cx - hw && inp.mouse_x <= cx + hw && inp.mouse_y >= cy - hh && inp.mouse_y <= cy + hh
-        s.hovered = inside || p.hovered
-        if inside || s.pointer_down {
-            s.pointer_local_x = clamp_s_f32((inp.mouse_x - s.x) / ew, 0.0, 1.0)
-            s.pointer_local_y = clamp_s_f32((inp.mouse_y - s.y) / eh, 0.0, 1.0)
-        }
-        if inp.key_escape != 0 && s.pointer_down {
-            s.pointer_down = false
-            s.pressed = false
-        } else {
-            if inside && inp.mouse_just_pressed != 0 {
-                s.pointer_down = true
-                s.pressed = true
-            }
-            if s.pointer_down && inp.mouse_down != 0 {
-                s.pressed = inside
-            }
-            if s.pointer_down && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
-                s.pointer_down = false
-                s.pressed = false
-                if inside {
-                    s.click_count += 1
-                    activated = true
-                }
-            }
-        }
-        if s.focused && (inp.key_activate != 0 || inp.key_enter != 0) {
-            s.click_count += 1
-            activated = true
-            s.pointer_local_x = 0.5
-            s.pointer_local_y = 0.5
-            let impulse: f32 = if env.reduce_motion { 4.0 } else { 16.0 }
-            vitro_basic.spring.retarget_with_velocity(mut s.press_spring, 0.0, impulse)
-        }
-    }
-
-    let kb_held = can_interact && s.focused && inp.key_activate_held != 0
-    let target_hover: f32 = if (s.hovered || p.hovered) && can_interact { 1.0 } else { 0.0 }
-    let target_press: f32 = if (s.pressed || p.pressed || kb_held) && can_interact { 1.0 } else { 0.0 }
-    let target_focus: f32 = if (s.focused || p.focused) && s.interactive && !s.disabled { 1.0 } else { 0.0 }
-
-    vitro_basic.spring.retarget(mut s.hover_spring, target_hover)
-    vitro_basic.spring.retarget(mut s.press_spring, target_press)
-    vitro_basic.spring.retarget(mut s.focus_spring, target_focus)
-
-    vitro_basic.spring.step(mut s.hover_spring, inp.dt_sec)
-    vitro_basic.spring.step(mut s.press_spring, inp.dt_sec)
-    vitro_basic.spring.step(mut s.focus_spring, inp.dt_sec)
-
-    s.prev_loading_phase = s.loading_phase
-    if s.loading {
-        s.loading_phase = s.loading_phase + inp.dt_sec * 5.2
-        if s.loading_phase > 62.83185 {
-            s.loading_phase = s.loading_phase - 62.83185
-        }
-    } else {
-        s.loading_phase = 0.0
-    }
-    activated
+    vitro_basic.surface_core.update_core_tuned(
+        mut s.core,
+        inp,
+        ui_consumed,
+        p.hover_spring_duration,
+        p.hover_spring_bounce,
+        p.press_spring_duration,
+        p.press_spring_bounce,
+        p.focus_spring_duration,
+        p.focus_spring_bounce,
+        p.min_hit_target_px,
+        p.hovered,
+        p.pressed,
+        p.focused,
+        env.reduce_motion,
+    )
 }
 
 pub fn surface_draw_with_editor_props_ex(
     s: GlassSurfaceState,
-    p: vitro_basic.meta.GlassSurfaceEditorProps,
+    p: vitro_basic_glass.surface_meta.GlassSurfaceEditorProps,
     mut reg: vitro_basic.registry.SceneRegistry,
-    spinner_style: i32, // 0 = 8-Dot (CPU), 1 = Arc Ring (GPU shader)
+    spinner_style: i32,
 ) needs { vitro_host.host.VitroHost } {
     let env = vitro_basic_glass.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_s_f32(p.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: vitro_basic.math.clamp_f32(p.backdrop_luma, 0.0, 1.0),
         reduce_transparency: p.reduce_transparency,
         increase_contrast: p.increase_contrast,
         reduce_motion: p.reduce_motion,
         tinted_mode: p.tinted_mode,
     }
-    let (ew, eh) = effective_surface_size(s.width, s.height)
-    let base_hw = ew * 0.5
-    let base_hh = eh * 0.5
-    let base_r = surface_resolve_radius(s)
-
-    vitro_basic.registry.register_node(mut reg, s.id, "GlassSurface", s.x, s.y, ew, eh)
-
-    let hover_v = if s.interactive { s.hover_spring.value * (p.hover_lift_px / 2.5) } else { 0.0 }
-    let press_v = if s.interactive { s.press_spring.value * (p.press_squish_amount / 0.05) } else { 0.0 }
-    let focus_v = if s.interactive { s.focus_spring.value } else { 0.0 }
-
-    // Single source of truth for motion: GPU SDF shader performs subtle lift/scale/squish.
-    // Mirror only vertical lift on text/spinner/focus ring so everything stays pixel-locked.
-    let motion_mult: f32 = if env.reduce_motion { 0.0 } else { 1.0 }
-    let lift_y = (0.0 - hover_v * 1.5) * motion_mult
-    let anim_w = ew
-    let anim_h = eh
-    let anim_hw = base_hw
-    let anim_hh = base_hh
-    let draw_cx = s.x + base_hw
-    let draw_cy = s.y + base_hh
-    let draw_x = s.x
-    let draw_y = s.y
-    let eff_r = effective_surface_radius(anim_w, anim_h, base_r)
-
-    let is_sel: i32 = if reg.selected_id == s.id { 1 } else { 0 }
-    let dis_i: i32 = if s.disabled { 1 } else { 0 }
-    let is_identity = !p.glass_enabled || !s.glass_enabled || s.cfg.variant == SURFACE_IDENTITY
-    let use_shader_spinner = spinner_style == 1 && !is_identity
-    let load_p: f32 = if s.loading && use_shader_spinner { s.loading_phase + 0.05 } else { 0.0 }
-    let is_prominent = s.cfg.variant == SURFACE_PROMINENT
-    let is_clear = s.cfg.variant == SURFACE_CLEAR
-
-    if !is_identity {
-        let preset = match s.cfg.variant {
-            1 => vitro_basic_glass.material.MATERIAL_CLEAR,
-            2 => vitro_basic_glass.material.MATERIAL_PROMINENT,
-            3 => vitro_basic_glass.material.MATERIAL_CHROME,
-            _ => vitro_basic_glass.material.MATERIAL_REGULAR,
-        }
-        let mat = vitro_basic_glass.material.resolve_adaptive_material(
-            preset,
-            s.cfg,
-            1.20,
-            press_v,
-            hover_v,
-            focus_v,
-            env,
-        )
-        mat.bevel_width_px = effective_surface_bevel(anim_w, anim_h, mat.bevel_width_px)
-
-        if s.use_custom_tint {
-            mat = vitro_basic_glass.material.with_tint(mat, s.tint_r, s.tint_g, s.tint_b)
-        }
-        if s.disabled {
-            mat.tint_alpha = mat.tint_alpha * 0.45
-            mat.rim_intensity = mat.rim_intensity * 0.55
-            mat.refraction_strength = mat.refraction_strength * 0.65
-        }
-
-        // Pure GPU optical glass SDF pill (refraction, blur, tint, Fresnel/caustic rim, curved shadow).
-        // Zero flat 2D veil film, zero prominent wash rect, zero flat bar rim, zero pointer circle.
-        let eff_group: i32 = if s.group_id > 0 && s.smooth_min_k > 0.5 { s.group_id } else { 0 }
-        let pill = vitro_basic_glass.material.build_pill(
-            mat,
-            draw_cx,
-            draw_cy,
-            anim_hw,
-            anim_hh,
-            eff_r,
-            press_v * motion_mult,
-            hover_v * motion_mult,
-            focus_v,
-            s.smooth_min_k,
-            is_sel,
-            dis_i,
-        )
-        pill.loading_phase = load_p
-        pill.group_id = eff_group
-        vitro_host.host.VitroHost.push_pill(pill)
-
-        if env.increase_contrast {
-            let light_bg = vitro_basic_glass.material.is_light_backdrop(env)
-            let br: f32 = if is_prominent { 1.0 } else if light_bg { 0.04 } else { 1.0 }
-            let bg: f32 = if is_prominent { 1.0 } else if light_bg { 0.05 } else { 1.0 }
-            let bb: f32 = if is_prominent { 1.0 } else if light_bg { 0.08 } else { 1.0 }
-            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
-                x: draw_x, y: draw_y + lift_y, w: anim_w, h: anim_h, radius: eff_r,
-                r: 0.0, g: 0.0, b: 0.0, a: 0.0,
-                border_px: 1.5, br: br, bg: bg, bb: bb, ba: 0.88,
-                _pad0: 0.0, _pad1: 0.0,
-            })
-        }
-    }
-
-    vitro_basic_glass.focus.push_focus_ring(
-        draw_x,
-        draw_y + lift_y,
-        anim_w,
-        anim_h,
-        eff_r,
-        focus_v,
-        is_prominent,
+    draw_glass_surface_impl(
+        s,
+        p.hover_lift_px,
+        p.press_squish_amount,
+        1.20,
+        p.glass_enabled,
+        p.clear_text_shadow,
+        vitro_basic.math.clamp_f32(p.title_scale, 0.70, 2.50),
+        vitro_basic.math.clamp_f32(p.subtitle_scale, 0.60, 2.00),
+        vitro_basic.math.clamp_f32(p.line_gap_px, 0.0, 24.0),
+        spinner_style,
+        mut reg,
         env,
     )
-
-    let (fg_r, fg_g, fg_b) = vitro_basic_glass.material.adaptive_foreground_rgb(is_prominent, env)
-    let alpha: f32 = if s.disabled { 0.44 } else { 0.96 }
-    let light_ink = fg_r > 0.5
-    let clear_shadow = p.clear_text_shadow && !is_identity && is_clear && light_ink && !s.disabled
-
-    if s.loading {
-        if !use_shader_spinner {
-            let spin_r = clamp_s_f32(min_s_f32(anim_w, anim_h) * 0.16, 6.0, 11.0)
-            draw_surface_spinner(draw_cx, draw_cy + lift_y, spin_r, s.loading_phase, fg_r, fg_g, fg_b, alpha)
-        }
-        return
-    }
-
-    let has_title = s.title.len() > 0
-    let has_sub = s.subtitle.len() > 0
-    if !has_title && !has_sub {
-        return
-    }
-
-    let (ix, iy, iw, ih) = surface_content_rect(s)
-    vitro_host.host.VitroHost.set_ui_clip(ix, iy + lift_y, iw, ih)
-
-    let title_scale = clamp_s_f32(p.title_scale, 0.70, 2.50)
-    let sub_scale = clamp_s_f32(p.subtitle_scale, 0.60, 2.00)
-    let title_cap = vitro_basic.text.text_cap_height_for(s.font_family, title_scale)
-    let sub_cap = vitro_basic.text.text_cap_height_for(s.font_family, sub_scale)
-    let title_opt_y = vitro_basic.text.text_optical_y_offset_for(s.font_family, title_scale)
-    let sub_opt_y = vitro_basic.text.text_optical_y_offset_for(s.font_family, sub_scale)
-    let line_gap = clamp_s_f32(p.line_gap_px, 0.0, 24.0)
-
-    let sub_r: f32 = if light_ink { 0.88 } else { 0.20 }
-    let sub_g: f32 = if light_ink { 0.92 } else { 0.23 }
-    let sub_b: f32 = if light_ink { 0.98 } else { 0.28 }
-
-    if has_title && has_sub {
-        let disp_title = vitro_basic.text.truncate_text_for(s.font_family, title_scale, s.title, iw)
-        let disp_sub = vitro_basic.text.truncate_text_for(s.font_family, sub_scale, s.subtitle, iw)
-        let total_h = title_cap + line_gap + sub_cap
-        let top_y = (draw_cy + lift_y) - total_h * 0.5
-        let tw = vitro_basic.text.measure_text_width_for(s.font_family, title_scale, disp_title)
-        let sw = vitro_basic.text.measure_text_width_for(s.font_family, sub_scale, disp_sub)
-        let tx = max_s_f32(ix, draw_cx - tw * 0.5)
-        let sx = max_s_f32(ix, draw_cx - sw * 0.5)
-        if clear_shadow {
-            vitro_host.host.draw_text(tx, top_y + title_opt_y + 1.0, title_scale, disp_title, 0.0, 0.0, 0.0, alpha * 0.28)
-            vitro_host.host.draw_text(sx, top_y + title_cap + line_gap + sub_opt_y + 1.0, sub_scale, disp_sub, 0.0, 0.0, 0.0, alpha * 0.22)
-        }
-        vitro_host.host.draw_text(tx, top_y + title_opt_y, title_scale, disp_title, fg_r, fg_g, fg_b, alpha)
-        vitro_host.host.draw_text(sx, top_y + title_cap + line_gap + sub_opt_y, sub_scale, disp_sub, sub_r, sub_g, sub_b, alpha * 0.78)
-    } else if has_title {
-        let disp_title = vitro_basic.text.truncate_text_for(s.font_family, title_scale, s.title, iw)
-        let tw = vitro_basic.text.measure_text_width_for(s.font_family, title_scale, disp_title)
-        let tx = max_s_f32(ix, draw_cx - tw * 0.5)
-        let ty = (draw_cy + lift_y) - title_cap * 0.5 + title_opt_y
-        if clear_shadow {
-            vitro_host.host.draw_text(tx, ty + 1.0, title_scale, disp_title, 0.0, 0.0, 0.0, alpha * 0.28)
-        }
-        vitro_host.host.draw_text(tx, ty, title_scale, disp_title, fg_r, fg_g, fg_b, alpha)
-    } else {
-        let disp_sub = vitro_basic.text.truncate_text_for(s.font_family, sub_scale, s.subtitle, iw)
-        let sw = vitro_basic.text.measure_text_width_for(s.font_family, sub_scale, disp_sub)
-        let sx = max_s_f32(ix, draw_cx - sw * 0.5)
-        let sy = (draw_cy + lift_y) - sub_cap * 0.5 + sub_opt_y
-        if clear_shadow {
-            vitro_host.host.draw_text(sx, sy + 1.0, sub_scale, disp_sub, 0.0, 0.0, 0.0, alpha * 0.22)
-        }
-        vitro_host.host.draw_text(sx, sy, sub_scale, disp_sub, sub_r, sub_g, sub_b, alpha * 0.78)
-    }
-
-    vitro_host.host.VitroHost.clear_ui_clip()
 }
 
 pub fn surface_draw_with_editor_props(
     s: GlassSurfaceState,
-    p: vitro_basic.meta.GlassSurfaceEditorProps,
+    p: vitro_basic_glass.surface_meta.GlassSurfaceEditorProps,
     mut reg: vitro_basic.registry.SceneRegistry,
 ) needs { vitro_host.host.VitroHost } {
     surface_draw_with_editor_props_ex(s, p, mut reg, 0)
