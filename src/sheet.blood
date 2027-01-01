@@ -1,6 +1,6 @@
 namespace vitro_spike.sheet
 
-// Component #26 (Catalog Round 3, Stage 1): GlassSheet
+// Component #26 (Catalog Round 3, Stage 1 + Stage 2 Liquid Glass Twin Match): GlassSheet
 // macOS 26 Tahoe / iOS 26 Liquid Glass Twin matching Apple HIG & SwiftUI:
 // - SwiftUI .sheet(isPresented:) + .presentationDetents([.compact, .medium, .large, .fraction(...)])
 //   + .presentationDragIndicator(.visible/.hidden) + .interactiveDismissDisabled(_:)
@@ -99,10 +99,13 @@ pub struct GlassSheetState {
     pub presented: bool,
     pub active_detent: i32,
     pub dragging: bool,
+    pub drag_start_x: f32,
     pub drag_start_y: f32,
     pub drag_start_height: f32,
     pub drag_offset_y: f32,
+    pub drag_velocity_x: f32,
     pub drag_velocity_y: f32,
+    pub last_mouse_x: f32,
     pub last_mouse_y: f32,
     pub scroll_offset_px: f32,
     pub content_height_px: f32,
@@ -172,10 +175,13 @@ pub fn sheet_new(
         presented: false,
         active_detent: cfg.detent,
         dragging: false,
+        drag_start_x: 0.0,
         drag_start_y: 0.0,
         drag_start_height: 0.0,
         drag_offset_y: 0.0,
+        drag_velocity_x: 0.0,
         drag_velocity_y: 0.0,
+        last_mouse_x: 0.0,
         last_mouse_y: 0.0,
         scroll_offset_px: 0.0,
         content_height_px: 0.0,
@@ -271,6 +277,7 @@ pub fn present_sheet(mut s: GlassSheetState) {
     s.presented = true
     s.dragging = false
     s.drag_offset_y = 0.0
+    s.drag_velocity_x = 0.0
     s.drag_velocity_y = 0.0
     s.just_dismissed = false
     s.just_activated = false
@@ -308,6 +315,7 @@ pub fn force_dismiss_sheet(mut s: GlassSheetState) {
     }
     s.dragging = false
     s.drag_offset_y = 0.0
+    s.drag_velocity_x = 0.0
     s.drag_velocity_y = 0.0
     s.focused = false
     s.focused_slot = -3
@@ -353,13 +361,64 @@ pub fn is_sheet_animating(s: GlassSheetState) -> bool {
     vitro_spike.spring.is_moving(s.merge_spring)
 }
 
-// iOS 26 / macOS Tahoe stacked-sheet parent depth cue: 1.0 at rest -> 0.95 when fully presented.
+// Normalized interactive drag-to-dismiss progress (0.0 at rest -> 1.0 at full dismiss drag).
+pub fn sheet_drag_dismiss_progress(s: GlassSheetState) -> f32 {
+    if s.drag_spring.value <= 0.0 {
+        return 0.0
+    }
+    let win_w = if s.last_win_w > 64.0 { s.last_win_w } else { 1280.0 }
+    let win_h = if s.last_win_h > 64.0 { s.last_win_h } else { 720.0 }
+    let denom: f32 = if s.cfg.presentation_style == SHEET_STYLE_INSPECTOR {
+        max_s_f32(min_s_f32(max_s_f32(s.cfg.sheet_width, 280.0), win_w - 48.0), 160.0)
+    } else {
+        let frac = clamp_s_f32(s.detent_spring.value, 0.20, 0.95)
+        max_s_f32(win_h * frac, 180.0)
+    }
+    clamp_s_f32(s.drag_spring.value / denom, 0.0, 1.0)
+}
+
+// iOS 26 / macOS Tahoe stacked-sheet parent depth cue: 1.0 at rest -> 0.95 when fully presented,
+// smoothly interpolating back toward 1.0 during interactive drag-to-dismiss.
 pub fn sheet_parent_scale(s: GlassSheetState) -> f32 {
     if s.env.reduce_motion {
         return 1.0
     }
     let pt = clamp_s_f32(s.present_spring.value, 0.0, 1.0)
-    1.0 - 0.05 * pt
+    let drag_t = sheet_drag_dismiss_progress(s)
+    let eff_t = clamp_s_f32(pt * (1.0 - drag_t * 0.85), 0.0, 1.0)
+    1.0 - 0.05 * eff_t
+}
+
+// iOS 26 / macOS Tahoe stacked-sheet parent corner radius (0px at rest -> 14px when recessed).
+pub fn sheet_parent_corner_radius(s: GlassSheetState) -> f32 {
+    if s.env.reduce_motion {
+        return 0.0
+    }
+    let pt = clamp_s_f32(s.present_spring.value, 0.0, 1.0)
+    let drag_t = sheet_drag_dismiss_progress(s)
+    let eff_t = clamp_s_f32(pt * (1.0 - drag_t * 0.85), 0.0, 1.0)
+    14.0 * eff_t
+}
+
+// Live backdrop dimming scrim alpha with interactive drag-to-dismiss attenuation.
+pub fn sheet_effective_scrim_alpha(s: GlassSheetState, env: vitro_spike.material.GlassAppearanceEnv) -> f32 {
+    if !s.cfg.dim_background {
+        return 0.0
+    }
+    let scrim_t = clamp_s_f32(s.scrim_spring.value, 0.0, 1.0)
+    let drag_t = sheet_drag_dismiss_progress(s)
+    let base_a = clamp_s_f32(s.cfg.scrim_opacity + (if env.reduce_transparency { 0.12 } else { 0.0 }), 0.0, 0.85)
+    base_a * scrim_t * (1.0 - drag_t * 0.72)
+}
+
+// Catalog Round 3 Stage 2: Edge-to-edge distance for GlassEffectContainer smooth-min coordination.
+pub fn sheet_edge_distance(a: GlassSheetState, b: GlassSheetState) -> f32 {
+    let (ax, ay, aw, ah) = sheet_rect(a)
+    let (bx, by, bw, bh) = sheet_rect(b)
+    vitro_spike.container.rect_edge_distance(
+        ax + aw * 0.5, ay + ah * 0.5, aw * 0.5, ah * 0.5,
+        bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
 }
 
 fn max_enabled_detent_fraction(cfg: vitro_spike.meta.GlassSheetConfig) -> f32 {
@@ -441,16 +500,29 @@ pub fn sheet_rect(s: GlassSheetState) -> (f32, f32, f32, f32) {
         let max_w = max_s_f32(win_w - margin_x * 2.0, 260.0)
         let sw = min_s_f32(max_s_f32(s.cfg.sheet_width, 300.0), max_w)
         let frac = clamp_s_f32(s.detent_spring.value, 0.20, 0.95)
-        let sh = clamp_s_f32(win_h * frac, 180.0, win_h - 24.0)
+        let base_sh = clamp_s_f32(win_h * frac, 180.0, win_h - 24.0)
+        // iOS 26 / macOS 26 bottom sheet: upward drag expands height while keeping bottom edge anchored;
+        // downward drag slides sheet smoothly toward dismissal.
+        let eff_sh: f32 = if drag_px < 0.0 {
+            clamp_s_f32(base_sh - drag_px, 180.0, win_h - 24.0)
+        } else {
+            base_sh
+        }
+        let grow_h = eff_sh - base_sh
         let sx = (win_w - sw) * 0.5
-        let target_y = win_h - sh - 12.0
+        let target_y = win_h - base_sh - 12.0
         let slide_y = if s.env.reduce_motion {
             target_y
         } else {
             win_h + (target_y - win_h) * pt
         }
-        let sy = clamp_s_f32(slide_y + drag_px + bounce_px, 16.0, win_h + sh)
-        (sx, sy, sw, sh)
+        let sy_raw: f32 = if drag_px < 0.0 {
+            slide_y - grow_h + bounce_px
+        } else {
+            slide_y + drag_px + bounce_px
+        }
+        let sy = clamp_s_f32(sy_raw, 12.0, win_h + eff_sh)
+        (sx, sy, sw, eff_sh)
     } else if s.cfg.presentation_style == SHEET_STYLE_INSPECTOR {
         let sw = min_s_f32(max_s_f32(s.cfg.sheet_width, 280.0), max_s_f32(win_w - 48.0, 280.0))
         let sh = max_s_f32(win_h - 32.0, 220.0)
@@ -459,10 +531,12 @@ pub fn sheet_rect(s: GlassSheetState) -> (f32, f32, f32, f32) {
         let on_left = s.rtl
         let target_x: f32 = if on_left { 16.0 } else { win_w - sw - 16.0 }
         let off_x: f32 = if on_left { 0.0 - sw - 24.0 } else { win_w + 24.0 }
+        let signed_drag: f32 = if on_left { 0.0 - drag_px } else { drag_px }
+        let signed_bounce: f32 = if on_left { 0.0 - bounce_px } else { bounce_px }
         let sx = if s.env.reduce_motion {
-            target_x
+            target_x + signed_drag
         } else {
-            off_x + (target_x - off_x) * pt + (if on_left { 0.0 - bounce_px } else { bounce_px })
+            off_x + (target_x - off_x) * pt + signed_drag + signed_bounce
         }
         (sx, sy, sw, sh)
     } else {
@@ -481,7 +555,7 @@ pub fn sheet_rect(s: GlassSheetState) -> (f32, f32, f32, f32) {
 
 pub fn sheet_grabber_rect(s: GlassSheetState) -> (f32, f32, f32, f32) {
     let (sx, sy, sw, _sh) = sheet_rect(s)
-    let gw: f32 = 36.0
+    let gw: f32 = if s.dragging { 42.0 } else { 36.0 }
     let gh: f32 = 5.0
     (sx + (sw - gw) * 0.5, sy + 8.0, gw, gh)
 }
@@ -537,9 +611,72 @@ pub fn sheet_damage_rect(s: GlassSheetState) -> (f32, f32, f32, f32) {
     }
     let (sx, sy, sw, sh) = sheet_rect(s)
     let pad: f32 = 28.0
-    let rx = max_s_f32(sx - pad, 0.0)
-    let ry = max_s_f32(sy - pad, 0.0)
-    (rx, ry, min_s_f32(sw + pad * 2.0, win_w - rx), min_s_f32(sh + pad * 2.0, win_h - ry))
+    let rx = clamp_s_f32(sx - pad, 0.0, win_w)
+    let ry = clamp_s_f32(sy - pad, 0.0, win_h)
+    let rw = max_s_f32(min_s_f32(sw + pad * 2.0, win_w - rx), 0.0)
+    let rh = max_s_f32(min_s_f32(sh + pad * 2.0, win_h - ry), 0.0)
+    (rx, ry, rw, rh)
+}
+
+// Measure wrapped body text height in pixels using exact Inter/Noto Sans font metrics.
+pub fn measure_sheet_body_height(s: GlassSheetState) -> f32 {
+    let (_bx, _by, body_w, _bh) = sheet_content_rect(s)
+    if s.body_text.len() == 0 || body_w <= 12.0 {
+        return 0.0
+    }
+    let scale: f32 = 1.10
+    let line_h: f32 = 19.0
+    let n = s.body_text.len()
+    let start: u64 = 0
+    let lines: i32 = 0
+    while start < n && lines < 256 {
+        while start < n && s.body_text.byte(start).to_i32() == 32 {
+            start = start + 1
+        }
+        if start >= n {
+            break
+        }
+        let end = start
+        let last_space = start
+        let has_space = false
+        let fit_end = start
+        while end < n {
+            let bcode = s.body_text.byte(end).to_i32()
+            if bcode == 10 {
+                fit_end = end
+                end = end + 1
+                break
+            }
+            let cand = s.body_text[start..end + 1].clone()
+            let w = vitro_spike.font_metrics.measure_text_width_for(s.font_family, scale, cand)
+            if w <= body_w {
+                fit_end = end + 1
+                if bcode == 32 {
+                    last_space = end
+                    has_space = true
+                }
+                end = end + 1
+            } else {
+                break
+            }
+        }
+        if end < n && end > start && has_space && last_space > start && s.body_text.byte(end - 1).to_i32() != 10 {
+            start = last_space + 1
+        } else {
+            let slice_end = if fit_end > start { fit_end } else { min_s_u64(start + 1, n) }
+            start = if end > slice_end { end } else { slice_end }
+        }
+        lines = lines + 1
+    }
+    lines.to_f32() * line_h
+}
+
+pub fn effective_sheet_content_height(s: GlassSheetState) -> f32 {
+    if s.content_height_px > 0.0 {
+        s.content_height_px
+    } else {
+        measure_sheet_body_height(s)
+    }
 }
 
 fn next_enabled_sheet_slot(s: GlassSheetState, cur: i32, dir: i32) -> i32 {
@@ -624,12 +761,22 @@ pub fn update_sheet_with_env(
             s.ptr_norm_y = clamp_s_f32((inp.mouse_y - sy) / max_s_f32(sh, 1.0), 0.0, 1.0)
         }
 
-        // Hit-test grabber/header drag zone, close button, and action buttons
+        // Hit-test grabber/header drag zone (bottom & inspector sheets), close button, and action buttons
         let hov: i32 = -3
         let is_bottom = s.cfg.presentation_style == SHEET_STYLE_BOTTOM
-        let grab_zone_h: f32 = if is_bottom && s.cfg.show_drag_indicator { 34.0 } else { 0.0 }
-        if grab_zone_h > 0.0 && pt_in_rect_s(inp.mouse_x, inp.mouse_y, sx, sy, sw, grab_zone_h) {
+        let is_inspector = s.cfg.presentation_style == SHEET_STYLE_INSPECTOR
+        let pad_s = clamp_s_f32(s.cfg.padding_px, 12.0, 32.0)
+        let top_ex_s: f32 = if is_bottom && s.cfg.show_drag_indicator { 14.0 } else { 0.0 }
+        let hdr_drag_h: f32 = pad_s + top_ex_s + (if s.subtitle.len() > 0 { 52.0 } else { 34.0 })
+        if is_bottom && pt_in_rect_s(inp.mouse_x, inp.mouse_y, sx, sy, sw, hdr_drag_h) {
             hov = -2
+        } else if is_inspector {
+            // Leading edge strip (or trailing edge in RTL) + header bar allow horizontal drag-to-dismiss
+            let edge_x: f32 = if s.rtl { sx + sw - 28.0 } else { sx }
+            if pt_in_rect_s(inp.mouse_x, inp.mouse_y, edge_x, sy, 28.0, sh) ||
+               pt_in_rect_s(inp.mouse_x, inp.mouse_y, sx, sy, sw, hdr_drag_h) {
+                hov = -2
+            }
         }
         if s.cfg.show_close_button {
             let (cx, cy, cw, ch) = sheet_close_rect(s)
@@ -652,12 +799,15 @@ pub fn update_sheet_with_env(
         if inp.mouse_just_pressed != 0 {
             if !in_sheet {
                 dismiss_sheet(mut s)
-            } else if hov == -2 && is_bottom {
+            } else if hov == -2 && (is_bottom || is_inspector) {
                 s.dragging = true
+                s.drag_start_x = inp.mouse_x
                 s.drag_start_y = inp.mouse_y
+                s.last_mouse_x = inp.mouse_x
                 s.last_mouse_y = inp.mouse_y
-                s.drag_start_height = sh
+                s.drag_start_height = if is_inspector { sw } else { sh }
                 s.drag_offset_y = 0.0
+                s.drag_velocity_x = 0.0
                 s.drag_velocity_y = 0.0
                 s.pressed_slot = -2
                 s.focused_slot = -2
@@ -667,27 +817,43 @@ pub fn update_sheet_with_env(
             }
         }
 
-        // Active bottom-sheet detent/dismiss drag with rubber-band overdrag
+        // Active drag: bottom-sheet vertical detent/dismiss OR inspector horizontal edge dismiss
         if s.dragging && inp.mouse_down != 0 {
-            let dy = inp.mouse_y - s.drag_start_y
-            let inst_vel = (inp.mouse_y - s.last_mouse_y) / dt
-            s.drag_velocity_y = s.drag_velocity_y * 0.65 + inst_vel * 0.35
-            s.last_mouse_y = inp.mouse_y
-
-            let max_frac = max_enabled_detent_fraction(s.cfg)
-            let max_h = win_h * max_frac
-            let proposed_h = s.drag_start_height - dy
-            if proposed_h > max_h {
-                let over = proposed_h - max_h
-                let damped = rubber_band(over, win_h * 0.28)
-                s.drag_offset_y = (s.drag_start_height - max_h) - damped
-            } else if dy > 0.0 && s.cfg.interactive_dismiss_disabled {
-                // Rubber-band downward drag when interactive dismiss is disabled
-                s.drag_offset_y = rubber_band(dy, win_h * 0.24)
+            if is_inspector {
+                let raw_dx: f32 = if s.rtl { s.drag_start_x - inp.mouse_x } else { inp.mouse_x - s.drag_start_x }
+                let inst_vx: f32 = if s.rtl { (s.last_mouse_x - inp.mouse_x) / dt } else { (inp.mouse_x - s.last_mouse_x) / dt }
+                s.drag_velocity_x = s.drag_velocity_x * 0.65 + inst_vx * 0.35
+                s.last_mouse_x = inp.mouse_x
+                if raw_dx < 0.0 {
+                    // Rubber-band inward overdrag
+                    s.drag_offset_y = rubber_band(raw_dx, sw * 0.22)
+                } else if s.cfg.interactive_dismiss_disabled {
+                    s.drag_offset_y = rubber_band(raw_dx, sw * 0.24)
+                } else {
+                    s.drag_offset_y = raw_dx
+                }
+                vitro_spike.spring.retarget(mut s.drag_spring, s.drag_offset_y)
             } else {
-                s.drag_offset_y = dy
+                let dy = inp.mouse_y - s.drag_start_y
+                let inst_vel = (inp.mouse_y - s.last_mouse_y) / dt
+                s.drag_velocity_y = s.drag_velocity_y * 0.65 + inst_vel * 0.35
+                s.last_mouse_y = inp.mouse_y
+
+                let max_frac = max_enabled_detent_fraction(s.cfg)
+                let max_h = win_h * max_frac
+                let proposed_h = s.drag_start_height - dy
+                if proposed_h > max_h {
+                    let over = proposed_h - max_h
+                    let damped = rubber_band(over, win_h * 0.28)
+                    s.drag_offset_y = (s.drag_start_height - max_h) - damped
+                } else if dy > 0.0 && s.cfg.interactive_dismiss_disabled {
+                    // Rubber-band downward drag when interactive dismiss is disabled
+                    s.drag_offset_y = rubber_band(dy, win_h * 0.24)
+                } else {
+                    s.drag_offset_y = dy
+                }
+                vitro_spike.spring.retarget(mut s.drag_spring, s.drag_offset_y)
             }
-            vitro_spike.spring.retarget(mut s.drag_spring, s.drag_offset_y)
         }
 
         // Pointer release: resolve drag snap/dismiss OR button click
@@ -697,20 +863,30 @@ pub fn update_sheet_with_env(
                 s.pressed_slot = -3
                 let drop_ratio = s.drag_offset_y / max_s_f32(s.drag_start_height, 120.0)
                 let thresh = clamp_s_f32(s.cfg.dismiss_drag_threshold, 0.18, 0.75)
-                let fast_flick_down = s.drag_velocity_y > 680.0 && s.drag_offset_y > 24.0
-                if drop_ratio >= thresh || fast_flick_down {
-                    dismiss_sheet(mut s)
+                if is_inspector {
+                    let fast_flick_out = s.drag_velocity_x > 680.0 && s.drag_offset_y > 24.0
+                    if drop_ratio >= thresh || fast_flick_out {
+                        dismiss_sheet(mut s)
+                    } else {
+                        s.drag_offset_y = 0.0
+                        vitro_spike.spring.retarget(mut s.drag_spring, 0.0)
+                    }
                 } else {
-                    // Snap to nearest enabled detent using projected height
-                    let proj_h = s.drag_start_height - s.drag_offset_y - s.drag_velocity_y * 0.08
-                    let target_frac = clamp_s_f32(proj_h / max_s_f32(win_h, 200.0), 0.20, 0.95)
-                    let snapped = nearest_enabled_detent(s.cfg, target_frac)
-                    s.active_detent = snapped
-                    s.cfg.detent = snapped
-                    let snap_frac = sheet_detent_fraction(s.cfg, snapped)
-                    vitro_spike.spring.retarget(mut s.detent_spring, snap_frac)
-                    s.drag_offset_y = 0.0
-                    vitro_spike.spring.retarget(mut s.drag_spring, 0.0)
+                    let fast_flick_down = s.drag_velocity_y > 680.0 && s.drag_offset_y > 24.0
+                    if drop_ratio >= thresh || fast_flick_down {
+                        dismiss_sheet(mut s)
+                    } else {
+                        // Snap to nearest enabled detent using projected height
+                        let proj_h = s.drag_start_height - s.drag_offset_y - s.drag_velocity_y * 0.08
+                        let target_frac = clamp_s_f32(proj_h / max_s_f32(win_h, 200.0), 0.20, 0.95)
+                        let snapped = nearest_enabled_detent(s.cfg, target_frac)
+                        s.active_detent = snapped
+                        s.cfg.detent = snapped
+                        let snap_frac = sheet_detent_fraction(s.cfg, snapped)
+                        vitro_spike.spring.retarget(mut s.detent_spring, snap_frac)
+                        s.drag_offset_y = 0.0
+                        vitro_spike.spring.retarget(mut s.drag_spring, 0.0)
+                    }
                 }
             } else if s.pressed_slot != -3 {
                 let slot = s.pressed_slot
@@ -750,6 +926,14 @@ pub fn update_sheet_with_env(
             } else if is_bottom && inp.key_down != 0 {
                 let next_d = step_sheet_detent(s.cfg, s.active_detent, -1)
                 set_sheet_detent(mut s, next_d)
+            } else if !is_bottom && inp.key_up != 0 {
+                let (_bx, _by, _bw, bh) = sheet_content_rect(s)
+                let max_sc = max_s_f32(effective_sheet_content_height(s) - bh, 0.0)
+                s.scroll_offset_px = clamp_s_f32(s.scroll_offset_px - 38.0, 0.0, max_sc)
+            } else if !is_bottom && inp.key_down != 0 {
+                let (_bx, _by, _bw, bh) = sheet_content_rect(s)
+                let max_sc = max_s_f32(effective_sheet_content_height(s) - bh, 0.0)
+                s.scroll_offset_px = clamp_s_f32(s.scroll_offset_px + 38.0, 0.0, max_sc)
             } else if (inp.key_enter != 0 || inp.key_activate != 0) && s.focused_slot != -3 {
                 if s.focused_slot == -1 {
                     force_dismiss_sheet(mut s)
@@ -897,9 +1081,9 @@ pub fn draw_sheet_with_env(
     let win_w = if s.last_win_w > 64.0 { s.last_win_w } else { 1280.0 }
     let win_h = if s.last_win_h > 64.0 { s.last_win_h } else { 720.0 }
 
-    // 1. Backdrop dimming scrim
-    if s.cfg.dim_background && scrim_t > 0.01 {
-        let sa = clamp_s_f32(s.cfg.scrim_opacity + (if env.reduce_transparency { 0.12 } else { 0.0 }), 0.0, 0.85) * scrim_t
+    // 1. Backdrop dimming scrim (interpolates smoothly during interactive drag-to-dismiss)
+    let sa = sheet_effective_scrim_alpha(s, env)
+    if sa > 0.005 {
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: 0.0, y: 0.0, w: win_w, h: win_h, radius: 0.0,
             r: 0.02, g: 0.03, b: 0.06, a: sa,
@@ -957,6 +1141,9 @@ pub fn draw_sheet_with_env(
     vitro_spike.material.push_specular_rim(sx, sy, sw, sh, rad, mat.rim_intensity, hov * 0.2, 0.0, s.cfg.disabled, env)
     if !s.cfg.disabled {
         vitro_spike.material.push_pointer_shimmer(sx, sy, sw, sh, s.ptr_norm_x, s.ptr_norm_y, hov * 0.3, prs * 0.25, env)
+        if is_prom {
+            vitro_spike.material.push_prominent_interaction_overlay(sx, sy, sw, sh, rad, hov * 0.22, prs * 0.22, false)
+        }
     }
     vitro_spike.material.push_focus_ring(sx, sy, sw, sh, rad, foc * pt * 0.55, is_prom, env)
 
@@ -977,7 +1164,8 @@ pub fn draw_sheet_with_env(
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: gx, y: gy, w: gw, h: gh, radius: gh * 0.5,
             r: fg_r, g: fg_g, b: fg_b, a: ga,
-            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            border_px: if env.increase_contrast { 1.0 } else { 0.0 },
+            br: div_r, bg: div_g, bb: div_b, ba: div_a * pt,
             _pad0: 0.0, _pad1: 0.0,
         })
         if s.focused_slot == -2 {
@@ -1062,13 +1250,30 @@ pub fn draw_sheet_with_env(
         s.scroll_offset_px,
         s.rtl,
     )
+    let eff_content_h = effective_sheet_content_height(s)
     if s.scroll_offset_px > 1.0 {
         let top_int = clamp_s_f32(s.scroll_offset_px / 24.0, 0.0, 1.0) * pt
         vitro_spike.material.push_scroll_edge_effect(0, s.cfg.scroll_edge_style, body_x, body_y, body_w, body_h, top_int, env)
     }
-    if s.content_height_px > body_h + s.scroll_offset_px + 1.0 {
-        let bot_int = clamp_s_f32((s.content_height_px - body_h - s.scroll_offset_px) / 24.0, 0.0, 1.0) * pt
+    if eff_content_h > body_h + s.scroll_offset_px + 1.0 {
+        let bot_int = clamp_s_f32((eff_content_h - body_h - s.scroll_offset_px) / 24.0, 0.0, 1.0) * pt
         vitro_spike.material.push_scroll_edge_effect(1, s.cfg.scroll_edge_style, body_x, body_y, body_w, body_h, bot_int, env)
+    }
+    // macOS 26 translucent overlay scroll indicator pill (mirrored to leading edge in RTL)
+    if eff_content_h > body_h + 1.0 && body_h > 28.0 {
+        let max_sc = max_s_f32(eff_content_h - body_h, 1.0)
+        let vis_frac = clamp_s_f32(body_h / eff_content_h, 0.14, 0.92)
+        let thumb_h = max_s_f32(body_h * vis_frac, 20.0)
+        let scroll_t = clamp_s_f32(s.scroll_offset_px / max_sc, 0.0, 1.0)
+        let thumb_y = body_y + scroll_t * max_s_f32(body_h - thumb_h, 0.0)
+        let thumb_w: f32 = 4.0
+        let thumb_x: f32 = if s.rtl { body_x + 2.0 } else { body_x + body_w - thumb_w - 2.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: thumb_x, y: thumb_y, w: thumb_w, h: thumb_h, radius: thumb_w * 0.5,
+            r: fg_r, g: fg_g, b: fg_b, a: (if env.increase_contrast { 0.52 } else { 0.28 }) * pt,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
     }
     vitro_spike.host.VitroHost.clear_ui_clip()
 
@@ -1120,6 +1325,14 @@ pub fn draw_sheet_with_env(
                 _pad0: 0.0, _pad1: 0.0,
             })
 
+            if is_filled && !act.disabled {
+                vitro_spike.material.push_prominent_interaction_overlay(
+                    bx, by, bw, bh, inner_rad,
+                    if is_hov { 1.0 } else { 0.0 },
+                    if is_prs { 1.0 } else { 0.0 },
+                    false,
+                )
+            }
             if is_foc && !act.disabled {
                 vitro_spike.material.push_focus_ring(bx, by, bw, bh, inner_rad, pt, is_filled, env)
             }

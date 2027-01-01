@@ -567,3 +567,133 @@ pub fn container_sync_segmented_and_tabbar(
     container_accumulate_bounds(mut c, tx, ty, tdw, tdh, vitro_spike.tabbar.is_tabbar_animating(tb))
     target_k
 }
+
+// Catalog Round 3 Stage 2: Coordinate a pair of GlassPopovers inside a GlassEffectContainer.
+// Assigns shared group_id/union_id, computes spacing-driven smooth_min_k, retunes merge_spring
+// via SwiftUI duration/bounce (respecting Reduce Motion), and accumulates tight damage bounds.
+pub fn container_sync_popover_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.popover.GlassPopoverState,
+    mut b: vitro_spike.popover.GlassPopoverState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.popover.popover_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let both_visible = (a.open || a.open_spring.value > 0.015) && (b.open || b.open_spring.value > 0.015)
+    let target_k: f32 = if both_visible && !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.popover.popover_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.popover.popover_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.popover.is_popover_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.popover.is_popover_animating(b))
+    target_k
+}
+
+// Catalog Round 3 Stage 2: Coordinate a pair of GlassSheets inside a GlassEffectContainer.
+pub fn container_sync_sheet_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.sheet.GlassSheetState,
+    mut b: vitro_spike.sheet.GlassSheetState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.sheet.sheet_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let both_visible = (a.presented || a.present_spring.value > 0.015) && (b.presented || b.present_spring.value > 0.015)
+    let target_k: f32 = if both_visible && !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.sheet.sheet_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.sheet.sheet_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.sheet.is_sheet_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.sheet.is_sheet_animating(b))
+    target_k
+}
+
+// Catalog Round 3 Stage 2: Coordinate a GlassPopover + GlassSheet pair inside a GlassEffectContainer.
+pub fn container_sync_popover_and_sheet(
+    mut c: GlassEffectContainer,
+    mut p: vitro_spike.popover.GlassPopoverState,
+    mut s: vitro_spike.sheet.GlassSheetState,
+    union_id_p: i32,
+    union_id_s: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let (px, py, pw, ph) = vitro_spike.popover.popover_rect(p)
+    let (sx, sy, sw, sh) = vitro_spike.sheet.sheet_rect(s)
+    let dist = rect_edge_distance(
+        px + pw * 0.5, py + ph * 0.5, pw * 0.5, ph * 0.5,
+        sx + sw * 0.5, sy + sh * 0.5, sw * 0.5, sh * 0.5,
+    )
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_p,
+        union_id_s,
+    )
+    let both_visible = (p.open || p.open_spring.value > 0.015) && (s.presented || s.present_spring.value > 0.015)
+    let target_k: f32 = if both_visible && !env.reduce_motion { raw_k } else { 0.0 }
+
+    p.group_id = c.cfg.group_id
+    s.group_id = c.cfg.group_id
+    p.union_id = union_id_p
+    s.union_id = union_id_s
+    p.in_group = target_k > 0.5
+    s.in_group = target_k > 0.5
+    p.smooth_min_k = target_k
+    s.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut p.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut p.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut s.merge_spring, target_k)
+
+    let (pdx, pdy, pdw, pdh) = vitro_spike.popover.popover_damage_rect(p)
+    let (sdx, sdy, sdw, sdh) = vitro_spike.sheet.sheet_damage_rect(s)
+    container_accumulate_bounds(mut c, pdx, pdy, pdw, pdh, vitro_spike.popover.is_popover_animating(p))
+    container_accumulate_bounds(mut c, sdx, sdy, sdw, sdh, vitro_spike.sheet.is_sheet_animating(s))
+    target_k
+}
