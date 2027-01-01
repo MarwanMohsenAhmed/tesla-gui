@@ -9,7 +9,7 @@ if (-not (Test-Path (Join-Path $VendorDir "lib\wgpu_native.dll"))) {
     Invoke-WebRequest -Uri "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-windows-x86_64-msvc-release.zip" -OutFile $Zip -UseBasicParsing
     Expand-Archive -Path $Zip -DestinationPath $VendorDir -Force
 }
-Push-Location (Join-Path $Root "packages\examples\counter")
+Push-Location (Join-Path $Root "examples\counter")
 blood build --release -o (Join-Path $Root "vitro-counter.exe")
 Pop-Location
 Copy-Item (Join-Path $VendorDir "lib\wgpu_native.dll") -Destination $Root -Force
