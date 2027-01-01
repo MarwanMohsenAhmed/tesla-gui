@@ -1,16 +1,8 @@
 namespace vitro_basic_glass.merge_buttons
 
-// Single Joinable Glass Button + Auto-Summoned ButtonGroup (id) System
-// - GlassJoinButton: ONE button per node/spawn, assigned to a logical group_id (e.g. 1, 2, 3, 4...).
-//   Buttons with group_id X ONLY interact, stack, resist, and merge with other buttons in group X.
-//   Strict isolation is enforced on both CPU and GPU (native/vitro_host.c maps logical G -> 10 + G).
-// - ButtonGroup (id): Invisible auto-summoned controller node created whenever any GlassJoinButton
-//   exists with that group_id, and auto-pruned when the last member leaves/is deleted.
-//   Owns group-wide behavior configs: stack_mode (Free | H | V | Grid), merge_type (Auto | Liquid |
-//   Solid Bar | Separate), resistance, smooth_min_k, merge_threshold_px, gap_px, grid_cols, dividers.
-// - In H / V stacks with Auto or Solid Bar merge_type, members fuse into ONE clean unified glass bar
-//   split into per-button hitboxes + optional hairline dividers (NOT water/metaball shape).
-// - Pure GPU SDF glass (zero fake 2D veil/rim/shadow overlays, zero pointer shimmer).
+// Single Joinable Glass Button + Auto-Summoned ButtonGroup (id) System (Glass-Only Exception).
+// Phase 2: Consumes vitro_basic.button_core for content/icon/spinner rendering and
+// vitro_basic.math / vitro_basic.geometry for scalar & edge-distance primitives.
 
 pub const STACK_FREE: i32 = 0
 pub const STACK_H: i32 = 1
@@ -30,16 +22,16 @@ pub fn gpu_group_id_for(logical_id: i32) -> i32 {
 
 @derive(std.Json, Copy)
 pub struct ButtonGroupProps {
-    pub group_id: i32,              // Logical ID (1, 2, 3, 4...)
-    pub stack_mode: i32,            // 0=Free, 1=H, 2=V, 3=Grid
-    pub merge_type: i32,            // 0=Auto, 1=Liquid (water SDF), 2=Solid Bar (clean unified), 3=Separate
-    pub resistance: f32,            // 0.0..1.0 pull-apart drag damping when near/merged in Free mode
-    pub smooth_min_k: f32,          // 0..48px liquid neck smoothness (Liquid mode)
-    pub merge_threshold_px: f32,    // 4..120px distance where liquid neck engages
-    pub gap_px: f32,                // 0..64px spacing in Grid / Separate mode
-    pub grid_cols: i32,             // 1..6 columns in Grid mode
-    pub show_dividers: bool,        // Hairline 1px separators in unified H/V bar mode
-    pub bar_corner_radius: f32,     // Outer corner radius in unified H/V Solid Bar mode
+    pub group_id: i32,
+    pub stack_mode: i32,
+    pub merge_type: i32,
+    pub resistance: f32,
+    pub smooth_min_k: f32,
+    pub merge_threshold_px: f32,
+    pub gap_px: f32,
+    pub grid_cols: i32,
+    pub show_dividers: bool,
+    pub bar_corner_radius: f32,
 }
 
 pub fn default_button_group_props(group_id: i32) -> ButtonGroupProps {
@@ -59,8 +51,8 @@ pub fn default_button_group_props(group_id: i32) -> ButtonGroupProps {
 
 @derive(std.Json)
 pub struct JoinButtonProps {
-    pub group_id: i32,              // Logical group ID: buttons ONLY merge/interact with same ID
-    pub variant: i32,               // 0=Regular, 1=Clear, 2=Prom, 3=Destr, 4=Identity
+    pub group_id: i32,
+    pub variant: i32,
     pub glass_enabled: bool,
     pub use_custom_tint: bool,
     pub tint_r: f32,
@@ -68,7 +60,7 @@ pub struct JoinButtonProps {
     pub tint_b: f32,
     pub label: str,
     pub icon_kind: i32,
-    pub content_mode: i32,          // 0=Icon+Text, 1=Text, 2=Icon
+    pub content_mode: i32,
     pub text_scale: f32,
     pub icon_size_px: f32,
     pub icon_gap_px: f32,
@@ -150,38 +142,13 @@ pub fn join_button_state_new(id: str) -> JoinButtonState {
     }
 }
 
-fn abs_f32(v: f32) -> f32 {
-    if v < 0.0 { 0.0 - v } else { v }
-}
-
-fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
-    if v < lo { lo } else if v > hi { hi } else { v }
-}
-
-fn min_f32(a: f32, b: f32) -> f32 {
-    if a < b { a } else { b }
-}
-
-fn max_f32(a: f32, b: f32) -> f32 {
-    if a > b { a } else { b }
-}
-
 pub fn rect_edge_dist(ax: f32, ay: f32, aw: f32, ah: f32, bx: f32, by: f32, bw: f32, bh: f32) -> f32 {
-    let dx = abs_f32((ax + aw * 0.5) - (bx + bw * 0.5)) - (aw * 0.5 + bw * 0.5)
-    let dy = abs_f32((ay + ah * 0.5) - (by + bh * 0.5)) - (ah * 0.5 + bh * 0.5)
-    let ex = if dx > 0.0 { dx } else { 0.0 }
-    let ey = if dy > 0.0 { dy } else { 0.0 }
-    let sq = ex * ex + ey * ey
-    if sq <= 0.0001 {
-        return 0.0
-    }
-    let g = ex + ey
-    let r1 = 0.5 * (g + sq / g)
-    let r2 = 0.5 * (r1 + sq / r1)
-    0.5 * (r2 + sq / r2)
+    vitro_basic.geometry.rect_edge_distance(
+        ax + aw * 0.5, ay + ah * 0.5, aw * 0.5, ah * 0.5,
+        bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
 }
 
-// Resolve the effective merge mode for a ButtonGroup (Auto picks Liquid for Free, Solid Bar for H/V, Separate for Grid).
 pub fn resolve_effective_merge_type(gp: ButtonGroupProps) -> i32 {
     if gp.merge_type != MERGE_AUTO {
         return gp.merge_type
@@ -199,16 +166,15 @@ pub fn compute_effective_smooth_k(dist_px: f32, gp: ButtonGroupProps) -> f32 {
     if resolve_effective_merge_type(gp) != MERGE_LIQUID {
         return 0.0
     }
-    let k = clamp_f32(gp.smooth_min_k, 0.0, 48.0)
+    let k = vitro_basic.math.clamp_f32(gp.smooth_min_k, 0.0, 48.0)
     if k <= 0.05 { return 0.0 }
-    let thr = max_f32(gp.merge_threshold_px, 1.0)
+    let thr = vitro_basic.math.max_f32(gp.merge_threshold_px, 1.0)
     if dist_px >= thr { return 0.0 }
-    let t = clamp_f32(1.0 - dist_px / thr, 0.0, 1.0)
+    let t = vitro_basic.math.clamp_f32(1.0 - dist_px / thr, 0.0, 1.0)
     let s = t * t * (3.0 - 2.0 * t)
     k * s
 }
 
-// Apply magnetic pull-apart resistance when dragging a Free button away from its same-group neighbor.
 pub fn apply_pull_resistance(
     raw_x: f32,
     raw_y: f32,
@@ -217,16 +183,15 @@ pub fn apply_pull_resistance(
     dist_to_neighbor: f32,
     gp: ButtonGroupProps,
 ) -> (f32, f32) {
-    let res = clamp_f32(gp.resistance, 0.0, 1.0)
+    let res = vitro_basic.math.clamp_f32(gp.resistance, 0.0, 1.0)
     if res <= 0.01 || resolve_effective_merge_type(gp) != MERGE_LIQUID {
         return (raw_x, raw_y)
     }
-    let thr = max_f32(gp.merge_threshold_px, 1.0)
+    let thr = vitro_basic.math.max_f32(gp.merge_threshold_px, 1.0)
     if dist_to_neighbor >= thr {
         return (raw_x, raw_y)
     }
-    // Pull factor grows stronger the closer the button is to its same-group neighbor
-    let prox = clamp_f32(1.0 - dist_to_neighbor / thr, 0.0, 1.0)
+    let prox = vitro_basic.math.clamp_f32(1.0 - dist_to_neighbor / thr, 0.0, 1.0)
     let damp = 1.0 - res * prox * 0.72
     (anchor_x + (raw_x - anchor_x) * damp, anchor_y + (raw_y - anchor_y) * damp)
 }
@@ -249,47 +214,17 @@ pub fn draw_join_button_content(
 ) needs { vitro_host.host.VitroHost } {
     let cx = x + w * 0.5
     let cy = y + h * 0.5
-    let icon_sz = clamp_f32(p.icon_size_px, 8.0, 28.0)
-    if p.loading {
-        if show_cpu_spinner {
-            vitro_basic_glass.button.draw_loading_spinner(cx, cy + lift_y, icon_sz, loading_phase, fg_r, fg_g, fg_b, alpha)
-        }
-        return
-    }
-    let text_scale = clamp_f32(p.text_scale, 0.70, 2.20)
-    let pad_x = if p.content_mode == 2 { 2.0 } else { min_f32(10.0, w * 0.18) }
-    let clip_w = max_f32(w - pad_x * 2.0, 0.0)
-    vitro_host.host.VitroHost.set_ui_clip(x + pad_x, y + lift_y, clip_w, h)
-
-    let cap_h = vitro_basic.text.text_cap_height_for(font_family, text_scale)
-    let opt_y = vitro_basic.text.text_optical_y_offset_for(font_family, text_scale)
-    let text_y = (cy + lift_y) - cap_h * 0.5 + opt_y
-
-    if p.content_mode == 2 {
-        vitro_basic_glass.button.draw_icon(p.icon_kind, cx, cy + lift_y, icon_sz, fg_r, fg_g, fg_b, alpha)
-    } else if p.content_mode == 1 {
-        let disp = vitro_basic.text.truncate_text_for(font_family, text_scale, p.label, clip_w)
-        let lw = vitro_basic.text.measure_text_width_for(font_family, text_scale, disp)
-        let tx = cx - lw * 0.5
-        if clear_shadow {
-            vitro_host.host.draw_text(tx, text_y + 1.0, text_scale, disp, 0.0, 0.0, 0.0, alpha * 0.28)
-        }
-        vitro_host.host.draw_text(tx, text_y, text_scale, disp, fg_r, fg_g, fg_b, alpha)
-    } else {
-        let gap = clamp_f32(p.icon_gap_px, 0.0, 20.0)
-        let budget = max_f32(clip_w - icon_sz - gap, 0.0)
-        let disp = vitro_basic.text.truncate_text_for(font_family, text_scale, p.label, budget)
-        let lw = vitro_basic.text.measure_text_width_for(font_family, text_scale, disp)
-        let total_w = icon_sz + gap + lw
-        let sx = cx - total_w * 0.5
-        vitro_basic_glass.button.draw_icon(p.icon_kind, sx + icon_sz * 0.5, cy + lift_y, icon_sz, fg_r, fg_g, fg_b, alpha)
-        if clear_shadow {
-            vitro_host.host.draw_text(sx + icon_sz + gap, text_y + 1.0, text_scale, disp, 0.0, 0.0, 0.0, alpha * 0.28)
-        }
-        vitro_host.host.draw_text(sx + icon_sz + gap, text_y, text_scale, disp, fg_r, fg_g, fg_b, alpha)
-    }
-
-    vitro_host.host.VitroHost.clear_ui_clip()
+    let icon_sz = vitro_basic.math.clamp_f32(p.icon_size_px, 8.0, 28.0)
+    let text_scale = vitro_basic.math.clamp_f32(p.text_scale, 0.70, 2.20)
+    let gap = vitro_basic.math.clamp_f32(p.icon_gap_px, 0.0, 20.0)
+    let pad_x = if p.content_mode == 2 { 2.0 } else { vitro_basic.math.min_f32(10.0, w * 0.18) }
+    vitro_basic.button_core.draw_button_content(
+        cx, cy + lift_y, x, y + lift_y, w, h,
+        p.content_mode, p.icon_kind, p.label, font_family,
+        text_scale, icon_sz, gap, pad_x,
+        p.loading, loading_phase, show_cpu_spinner,
+        fg_r, fg_g, fg_b, alpha, clear_shadow,
+    )
 }
 
 pub fn draw_single_join_button_pill(
@@ -302,7 +237,7 @@ pub fn draw_single_join_button_pill(
     p: JoinButtonProps,
     eff_cfg: vitro_basic.meta.GlassSurfaceConfig,
     eff_k: f32,
-    gpu_gid: i32, // 0=separate, 10+logical_id=isolated liquid merge group
+    gpu_gid: i32,
     mut reg: vitro_basic.registry.SceneRegistry,
     font_family: i32,
     spinner_style: i32,
@@ -311,11 +246,11 @@ pub fn draw_single_join_button_pill(
     let hh = h * 0.5
     let cx = x + hw
     let cy = y + hh
-    let eff_r = clamp_f32(p.corner_radius, 0.0, min_f32(w, h) * 0.5)
+    let eff_r = vitro_basic.button_core.effective_corner_radius(w, h, p.corner_radius)
     vitro_basic.registry.register_node(mut reg, id, "GlassJoinButton", x, y, w, h)
 
     let env = vitro_basic_glass.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_f32(p.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: vitro_basic.math.clamp_f32(p.backdrop_luma, 0.0, 1.0),
         reduce_transparency: p.reduce_transparency,
         increase_contrast: p.increase_contrast,
         reduce_motion: p.reduce_motion,
@@ -345,7 +280,7 @@ pub fn draw_single_join_button_pill(
             vitro_basic_glass.material.MATERIAL_REGULAR
         }
         let mat = vitro_basic_glass.material.resolve_adaptive_material(preset, eff_cfg, 1.20, pv, hv, fv, env)
-        mat.bevel_width_px = min_f32(mat.bevel_width_px, h * 0.36)
+        mat.bevel_width_px = vitro_basic.math.min_f32(mat.bevel_width_px, h * 0.36)
         if is_destructive {
             mat.shader_variant = 3
             mat = vitro_basic_glass.material.with_tint(mat, 0.96, 0.24, 0.28)
@@ -384,7 +319,6 @@ pub fn draw_single_join_button_pill(
     draw_join_button_content(x, y, w, h, lift_y, p, font_family, fg_r, fg_g, fg_b, alpha, clear_shadow, !use_shader_spinner, st.loading_phase)
 }
 
-// Draw ONE clean unified GPU glass bar spanning a Horizontal or Vertical ButtonGroup (NO water/metaball shape!).
 pub fn draw_unified_group_bar_shell(
     x: f32,
     y: f32,
@@ -401,7 +335,7 @@ pub fn draw_unified_group_bar_shell(
 ) needs { vitro_host.host.VitroHost } {
     if !glass_enabled || variant == 4 { return }
     let env = vitro_basic_glass.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_f32(backdrop_luma, 0.0, 1.0),
+        backdrop_luma: vitro_basic.math.clamp_f32(backdrop_luma, 0.0, 1.0),
         reduce_transparency: reduce_transparency,
         increase_contrast: increase_contrast,
         reduce_motion: false,
@@ -418,16 +352,16 @@ pub fn draw_unified_group_bar_shell(
         vitro_basic_glass.material.MATERIAL_REGULAR
     }
     let mat = vitro_basic_glass.material.resolve_adaptive_material(preset, eff_cfg, 1.20, 0.0, 0.0, 0.0, env)
-    mat.bevel_width_px = min_f32(mat.bevel_width_px, min_f32(w, h) * 0.36)
+    mat.bevel_width_px = vitro_basic.math.min_f32(mat.bevel_width_px, vitro_basic.math.min_f32(w, h) * 0.36)
     if is_destructive {
         mat.shader_variant = 3
         mat = vitro_basic_glass.material.with_tint(mat, 0.96, 0.24, 0.28)
     }
-    let eff_r = clamp_f32(corner_radius, 0.0, min_f32(w, h) * 0.5)
+    let eff_r = vitro_basic.button_core.effective_corner_radius(w, h, corner_radius)
     let pill = vitro_basic_glass.material.build_pill(
         mat, x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5, eff_r, 0.0, 0.0, 0.0, 0.0, 0, 0,
     )
-    pill.group_id = 0 // Clean standalone normal pill shape — NOT water/metaball!
+    pill.group_id = 0
     vitro_host.host.VitroHost.push_pill(pill)
 
     if increase_contrast {
