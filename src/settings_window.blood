@@ -1,17 +1,21 @@
 namespace vitro_spike.settings_window
 
-// Component #31b: SettingsWindow (Catalog Round 5 Stage 1 — macOS 26 Tahoe Liquid Glass & SwiftUI HIG)
+// Component #31b: SettingsWindow (Catalog Round 5 Stage 2 — macOS 26 Tahoe Liquid Glass Twin)
 // - SwiftUI Settings { TabView { ... } } floating macOS 26 Liquid Glass Preferences window,
-// - Authentic macOS Settings chrome: Close (red) + Minimize (yellow) + disabled Zoom traffic lights,
-//   centered active pane title, draggable header, and optional compact search filter pill,
-// - Unified toolbar tab strip (IconAndLabel / IconOnly / CompactPill) with SF-style vector icons
-//   and a true LENS_ROLE_CAPSULE refracting LiquidLens spring-sliding active tab pill,
-// - Authentic macOS Preferences animated height morph (height_spring) when switching between panes
-//   with varying row counts (snaps cleanly under Reduce Motion),
-// - Concentric grouped Tahoe settings cards with interactive Toggle, Slider (live drag scrub),
-//   Picker pill, and Action Button rows, plus optional footer "Reset to Defaults" action,
-// - Full keyboard shortcuts: Cmd/Ctrl+1..9 direct pane jump, Left/Right pane switch (mirrored in RTL),
-//   Escape dismiss,
+// - Authentic macOS Settings chrome: Close (red) + Minimize (yellow) + disabled Zoom traffic lights
+//   with synchronized stepped-diagonal x / - hover glyphs, specular crescent, centered active pane
+//   title, draggable header, inactive-window recession, and live interactive search filter pill,
+// - Unified toolbar tab strip (IconAndLabel / IconOnly / distinct CompactPill horizontal icon+label)
+//   with SF-style vector icons and a true LENS_ROLE_CAPSULE refracting LiquidLens active tab pill,
+// - Authentic macOS Preferences animated height morph (height_spring) when switching panes or
+//   filtering via search (snaps cleanly under Reduce Motion),
+// - Concentric grouped Tahoe settings cards driven by row.group_title (SwiftUI .formStyle(.grouped))
+//   with interactive Toggle (LENS_ROLE_THUMB press elongation), Slider (live drag scrub + LENS_ROLE_THUMB
+//   refraction), Picker pill (with macOS up/down chevron), and Action Button rows, plus clipped scroll
+//   body with top/bottom scrollEdgeEffectStyle fades and optional footer "Reset Defaults" action,
+// - Full keyboard shortcuts: Cmd/Ctrl+1..9 direct pane jump, Up/Down focused_row stepping with focus
+//   ring, Enter/Space activate, Left/Right pane switch or slider step (mirrored in RTL), Escape
+//   search-clear / dismiss,
 // - Full GlassEffectContainer / glassEffectUnion morphing, tight damage_rect, 0 idle GPU wakeups,
 //   and full GlassAppearanceEnv accessibility + RTL mirroring.
 
@@ -56,6 +60,9 @@ pub struct SettingsWindowState {
     pub presented: bool,
     pub active_pane: i32,
     pub search_query: str,
+    pub search_focused: bool,
+    pub hovered_search_clear: bool,
+    pub scroll_y: f32,
     pub is_dragging: bool,
     pub drag_anchor_x: f32,
     pub drag_anchor_y: f32,
@@ -84,6 +91,8 @@ pub struct SettingsWindowState {
     pub hover_spring: vitro_spike.spring.Spring1D,
     pub press_spring: vitro_spike.spring.Spring1D,
     pub content_spring: vitro_spike.spring.Spring1D,
+    pub scroll_spring: vitro_spike.spring.Spring1D,
+    pub traffic_hover_spring: vitro_spike.spring.Spring1D,
     pub focus_spring: vitro_spike.spring.Spring1D,
     pub merge_spring: vitro_spike.spring.Spring1D,
     pub env: vitro_spike.material.GlassAppearanceEnv,
@@ -116,6 +125,60 @@ fn abs_sw(v: f32) -> f32 {
 
 fn pt_in_sw(px: f32, py: f32, rx: f32, ry: f32, rw: f32, rh: f32) -> bool {
     px >= rx && px <= rx + rw && py >= ry && py <= ry + rh
+}
+
+fn lower_ascii_sw(b: i32) -> i32 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+fn ascii_char_sw(code: i32) -> str {
+    if code < 32 || code > 126 {
+        return ""
+    }
+    let tbl = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    let idx = (code - 32).to_u64()
+    if idx + 1 <= tbl.len() {
+        tbl[idx..idx + 1].clone()
+    } else {
+        ""
+    }
+}
+
+fn contains_ci_sw(haystack: str, needle: str) -> bool {
+    let nl = needle.len()
+    if nl == 0 {
+        return true
+    }
+    let hl = haystack.len()
+    if nl > hl {
+        return false
+    }
+    let limit = hl - nl + 1
+    for i in 0..limit {
+        let matched = true
+        for j in 0..nl {
+            let hb = lower_ascii_sw(haystack.byte(i + j).to_i32())
+            let nb = lower_ascii_sw(needle.byte(j).to_i32())
+            if hb != nb {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            return true
+        }
+    }
+    false
+}
+
+fn row_matches_view(row: SettingsRow, active_pane: i32, query: str) -> bool {
+    if query.len() == 0 {
+        row.pane_index == active_pane
+    } else {
+        contains_ci_sw(row.label, query)
+            || contains_ci_sw(row.subtitle, query)
+            || contains_ci_sw(row.group_title, query)
+    }
 }
 
 fn push_sw_rect(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
@@ -177,16 +240,40 @@ fn footer_height(cfg: vitro_spike.meta.SettingsWindowConfig) -> f32 {
     if cfg.show_reset_button { 44.0 } else { 14.0 }
 }
 
-pub fn settings_target_height(cfg: vitro_spike.meta.SettingsWindowConfig, rows: Vec<SettingsRow>, pane_idx: i32) -> f32 {
+fn settings_content_height_for_query(rows: Vec<SettingsRow>, pane_idx: i32, query: str) -> f32 {
+    let total: f32 = 0.0
     let count: i32 = 0
+    let prev_group: str = ""
     let rn = rows.len()
     for i in 0..rn {
-        if rows[i].pane_index == pane_idx {
+        if row_matches_view(rows[i], pane_idx, query) {
+            if rows[i].group_title.len() > 0 && rows[i].group_title != prev_group {
+                if count > 0 {
+                    total += 10.0
+                }
+                total += 22.0
+                prev_group = rows[i].group_title.clone()
+            }
+            total += 48.0
             count += 1
         }
     }
-    let body_h = max_sw(count.to_f32() * 48.0 + 24.0, 96.0)
-    let raw = header_total_height(cfg) + body_h + footer_height(cfg)
+    if count == 0 {
+        64.0
+    } else {
+        total + 12.0
+    }
+}
+
+pub fn settings_target_height(cfg: vitro_spike.meta.SettingsWindowConfig, rows: Vec<SettingsRow>, pane_idx: i32) -> f32 {
+    let body_h = max_sw(settings_content_height_for_query(rows, pane_idx, ""), 96.0)
+    let raw = header_total_height(cfg) + body_h + footer_height(cfg) + 12.0
+    clamp_sw(raw, cfg.min_height, cfg.max_height)
+}
+
+fn settings_target_height_filtered(cfg: vitro_spike.meta.SettingsWindowConfig, rows: Vec<SettingsRow>, pane_idx: i32, query: str) -> f32 {
+    let body_h = max_sw(settings_content_height_for_query(rows, pane_idx, query), 84.0)
+    let raw = header_total_height(cfg) + body_h + footer_height(cfg) + 12.0
     clamp_sw(raw, cfg.min_height, cfg.max_height)
 }
 
@@ -212,6 +299,9 @@ pub fn settings_window_new(
         presented: presented,
         active_pane: 0,
         search_query: "",
+        search_focused: false,
+        hovered_search_clear: false,
+        scroll_y: 0.0,
         is_dragging: false,
         drag_anchor_x: 0.0,
         drag_anchor_y: 0.0,
@@ -240,6 +330,8 @@ pub fn settings_window_new(
         hover_spring: vitro_spike.spring.preset_settings_hover(0.0),
         press_spring: vitro_spike.spring.preset_settings_press(0.0),
         content_spring: vitro_spike.spring.preset_settings_content(1.0),
+        scroll_spring: vitro_spike.spring.preset_settings_scroll(0.0),
+        traffic_hover_spring: vitro_spike.spring.preset_settings_traffic_hover(0.0),
         focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
         merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
         env: vitro_spike.material.default_glass_env(),
@@ -264,6 +356,7 @@ pub fn dismiss_settings_window(mut sw: SettingsWindowState) {
     sw.presented = false
     sw.is_dragging = false
     sw.dragging_slider_row = -1
+    sw.search_focused = false
     vitro_spike.spring.retarget(mut sw.present_spring, 0.0)
 }
 
@@ -274,8 +367,11 @@ pub fn select_settings_pane(mut sw: SettingsWindowState, pane_idx: i32) {
     }
     sw.active_pane = pane_idx
     sw.just_changed_pane = pane_idx
+    sw.scroll_y = 0.0
+    sw.focused_row = -1
+    vitro_spike.spring.retarget(mut sw.scroll_spring, 0.0)
     vitro_spike.spring.retarget(mut sw.tab_spring, pane_idx.to_f32())
-    let th = settings_target_height(sw.cfg, sw.rows, pane_idx)
+    let th = settings_target_height_filtered(sw.cfg, sw.rows, pane_idx, sw.search_query)
     if !sw.cfg.animate_height_morph || sw.env.reduce_motion {
         sw.height_spring.value = th
         sw.height_spring.velocity = 0.0
@@ -283,6 +379,24 @@ pub fn select_settings_pane(mut sw: SettingsWindowState, pane_idx: i32) {
     vitro_spike.spring.retarget(mut sw.height_spring, th)
     sw.content_spring.value = 0.35
     vitro_spike.spring.retarget(mut sw.content_spring, 1.0)
+}
+
+pub fn set_settings_search_query(mut sw: SettingsWindowState, query: str) {
+    sw.search_query = query.clone()
+    sw.scroll_y = 0.0
+    vitro_spike.spring.retarget(mut sw.scroll_spring, 0.0)
+    let th = settings_target_height_filtered(sw.cfg, sw.rows, sw.active_pane, sw.search_query)
+    if !sw.cfg.animate_height_morph || sw.env.reduce_motion {
+        sw.height_spring.value = th
+        sw.height_spring.velocity = 0.0
+    }
+    vitro_spike.spring.retarget(mut sw.height_spring, th)
+}
+
+pub fn scroll_settings_window(mut sw: SettingsWindowState, delta_y: f32) {
+    let max_s = settings_max_scroll(sw)
+    sw.scroll_y = clamp_sw(sw.scroll_y + delta_y, 0.0, max_s)
+    vitro_spike.spring.retarget(mut sw.scroll_spring, sw.scroll_y)
 }
 
 pub fn set_settings_env(mut sw: SettingsWindowState, env: vitro_spike.material.GlassAppearanceEnv) {
@@ -312,6 +426,22 @@ pub fn settings_window_rect(sw: SettingsWindowState) -> (f32, f32, f32, f32) {
     (sw.x, sw.y, w, h)
 }
 
+fn settings_body_viewport(sw: SettingsWindowState) -> (f32, f32, f32, f32) {
+    let (rx, ry, rw, rh) = settings_window_rect(sw)
+    let sep_y = ry + header_total_height(sw.cfg)
+    let vx = rx + sw.cfg.padding_px - 2.0
+    let vy = sep_y + 6.0
+    let vw = max_sw(rw - sw.cfg.padding_px * 2.0 + 4.0, 120.0)
+    let vh = max_sw(rh - header_total_height(sw.cfg) - footer_height(sw.cfg) - 10.0, 52.0)
+    (vx, vy, vw, vh)
+}
+
+fn settings_max_scroll(sw: SettingsWindowState) -> f32 {
+    let (_, _, _, vh) = settings_body_viewport(sw)
+    let content_h = settings_content_height_for_query(sw.rows, sw.active_pane, sw.search_query)
+    max_sw(0.0, content_h - vh)
+}
+
 pub fn settings_window_edge_distance(a: SettingsWindowState, b: SettingsWindowState) -> f32 {
     let (ax, ay, aw, ah) = settings_window_rect(a)
     let (bx, by, bw, bh) = settings_window_rect(b)
@@ -329,6 +459,8 @@ pub fn is_settings_window_animating(sw: SettingsWindowState) -> bool {
         || vitro_spike.spring.is_moving(sw.hover_spring)
         || vitro_spike.spring.is_moving(sw.press_spring)
         || vitro_spike.spring.is_moving(sw.content_spring)
+        || vitro_spike.spring.is_moving(sw.scroll_spring)
+        || vitro_spike.spring.is_moving(sw.traffic_hover_spring)
         || vitro_spike.spring.is_moving(sw.focus_spring)
         || vitro_spike.spring.is_moving(sw.merge_spring)
         || sw.is_dragging
@@ -346,11 +478,20 @@ fn pane_tab_rect(sw: SettingsWindowState, idx: u64) -> (f32, f32, f32, f32) {
     let n = sw.panes.len()
     let th = toolbar_strip_height(sw.cfg) - 6.0
     let ty = ry + 36.0 + 3.0
-    let slot_w = clamp_sw((rw - 36.0) / max_sw(n.to_f32(), 1.0), 56.0, 108.0)
+    let max_slot: f32 = if sw.cfg.toolbar_style == SETTINGS_TOOLBAR_COMPACT_PILL { 126.0 } else { 108.0 }
+    let slot_w = clamp_sw((rw - 36.0) / max_sw(n.to_f32(), 1.0), 56.0, max_slot)
     let total_w = slot_w * n.to_f32()
     let start_x = rx + (rw - total_w) * 0.5
     let vis_idx = if sw.rtl && n > 0 { (n - 1 - idx).to_f32() } else { idx.to_f32() }
     (start_x + vis_idx * slot_w, ty, slot_w, th)
+}
+
+fn search_bar_rect(sw: SettingsWindowState) -> (f32, f32, f32, f32) {
+    let (rx, ry, rw, _) = settings_window_rect(sw)
+    let sy = ry + 36.0 + toolbar_strip_height(sw.cfg) + 4.0
+    let sx = rx + sw.cfg.padding_px
+    let s_w = max_sw(rw - sw.cfg.padding_px * 2.0, 120.0)
+    (sx, sy, s_w, 26.0)
 }
 
 fn reset_button_rect(sw: SettingsWindowState) -> (f32, f32, f32, f32) {
@@ -370,6 +511,27 @@ fn settings_traffic_center(sw: SettingsWindowState, idx: i32) -> (f32, f32) {
     } else {
         (rx + 18.0 + idx.to_f32() * 20.0, cy)
     }
+}
+
+fn step_focused_settings_row(sw: SettingsWindowState, dir: i32) -> i32 {
+    let rn = sw.rows.len().to_i32()
+    if rn <= 0 {
+        return -1
+    }
+    let start = if sw.focused_row < 0 || sw.focused_row >= rn {
+        if dir > 0 { -1 } else { rn }
+    } else {
+        sw.focused_row
+    }
+    let cur = start
+    for _ in 0..rn {
+        cur = (cur + dir + rn) % rn
+        let u = cur.to_u64()
+        if !sw.rows[u].disabled && row_matches_view(sw.rows[u], sw.active_pane, sw.search_query) {
+            return cur
+        }
+    }
+    sw.focused_row
 }
 
 pub fn update_settings_window(
@@ -403,10 +565,12 @@ pub fn update_settings_window_with_env(
     vitro_spike.spring.retune_accessible(mut sw.hover_spring, 0.18, 0.10, env.reduce_motion)
     vitro_spike.spring.retune_accessible(mut sw.press_spring, 0.15, 0.24, env.reduce_motion)
     vitro_spike.spring.retune_accessible(mut sw.content_spring, 0.22, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sw.scroll_spring, 0.24, 0.08, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sw.traffic_hover_spring, 0.18, 0.10, env.reduce_motion)
     vitro_spike.spring.retune_accessible(mut sw.focus_spring, 0.24, 0.0, env.reduce_motion)
 
     vitro_spike.spring.retarget(mut sw.present_spring, if sw.presented { 1.0 } else { 0.0 })
-    let tgt_h = settings_target_height(sw.cfg, sw.rows, sw.active_pane)
+    let tgt_h = settings_target_height_filtered(sw.cfg, sw.rows, sw.active_pane, sw.search_query)
     vitro_spike.spring.retarget(mut sw.height_spring, tgt_h)
 
     let (rx, ry, rw, rh) = settings_window_rect(sw)
@@ -417,13 +581,23 @@ pub fn update_settings_window_with_env(
     }
 
     let hov_t: i32 = 0
+    let in_traffic_cluster = false
     let hov_p: i32 = -1
     let hov_r: i32 = -1
     let hov_rst = false
+    let hov_search = false
+    let hov_search_clr = false
 
     if sw.presented && !sw.cfg.disabled {
         // 1. Traffic lights (Close=1, Minimize=2; Zoom=3 disabled per macOS Settings HIG)
         if sw.cfg.show_traffic_lights {
+            let (c0x, c0y) = settings_traffic_center(sw, 0)
+            let (c2x, _) = settings_traffic_center(sw, 2)
+            let min_tx = min_sw(c0x, c2x) - 8.0
+            let max_tx = max_sw(c0x, c2x) + 8.0
+            if pt_in_sw(inp.mouse_x, inp.mouse_y, min_tx, c0y - 9.0, max_tx - min_tx, 18.0) {
+                in_traffic_cluster = true
+            }
             for i in 0..2 {
                 let (cx, cy) = settings_traffic_center(sw, i.to_i32())
                 let dx = inp.mouse_x - cx
@@ -443,18 +617,43 @@ pub fn update_settings_window_with_env(
             }
         }
 
-        // 3. Settings rows in active pane
-        let body_y = ry + header_total_height(sw.cfg) + 8.0
+        // 2b. Stage 2 (G13): Search filter pill & clear button hit-test
+        if sw.cfg.show_search_bar {
+            let (sbx, sby, sbw, sbh) = search_bar_rect(sw)
+            if pt_in_sw(inp.mouse_x, inp.mouse_y, sbx, sby, sbw, sbh) {
+                hov_search = true
+                if sw.search_query.len() > 0 {
+                    let clr_x = if sw.rtl { sbx + 4.0 } else { sbx + sbw - 22.0 }
+                    if pt_in_sw(inp.mouse_x, inp.mouse_y, clr_x, sby + 3.0, 20.0, 20.0) {
+                        hov_search_clr = true
+                    }
+                }
+            }
+        }
+
+        // 3. Settings rows in active pane or search filter (accounting for group_title section headers)
+        let (vx, vy, vw, vh) = settings_body_viewport(sw)
+        let in_body = pt_in_sw(inp.mouse_x, inp.mouse_y, vx, vy, vw, vh)
         let card_x = rx + sw.cfg.padding_px
         let card_w = max_sw(rw - sw.cfg.padding_px * 2.0, 120.0)
-        let cur_y = body_y
+        let cur_y = vy + 2.0 - sw.scroll_spring.value
+        let prev_group: str = ""
+        let shown_c: i32 = 0
         let rn = sw.rows.len()
         for i in 0..rn {
-            if sw.rows[i].pane_index == sw.active_pane {
-                if !sw.rows[i].disabled && pt_in_sw(inp.mouse_x, inp.mouse_y, card_x, cur_y, card_w, 46.0) {
+            if row_matches_view(sw.rows[i], sw.active_pane, sw.search_query) {
+                if sw.rows[i].group_title.len() > 0 && sw.rows[i].group_title != prev_group {
+                    if shown_c > 0 {
+                        cur_y += 10.0
+                    }
+                    cur_y += 22.0
+                    prev_group = sw.rows[i].group_title.clone()
+                }
+                if in_body && !sw.rows[i].disabled && pt_in_sw(inp.mouse_x, inp.mouse_y, card_x, cur_y, card_w, 46.0) {
                     hov_r = i.to_i32()
                 }
                 cur_y += 48.0
+                shown_c += 1
             }
         }
 
@@ -468,22 +667,32 @@ pub fn update_settings_window_with_env(
 
         // 5. Pointer press / drag / release
         if inp.mouse_just_pressed != 0 {
-            if hov_t != 0 {
-                sw.pressed_traffic = hov_t
-            } else if hov_p >= 0 {
-                sw.pressed_pane = hov_p
-            } else if hov_r >= 0 {
-                sw.pressed_row = hov_r
-                let ru = hov_r.to_u64()
-                if sw.rows[ru].kind == SETTING_SLIDER {
-                    sw.dragging_slider_row = hov_r
+            if hov_search_clr {
+                set_settings_search_query(mut sw, "")
+                sw.search_focused = true
+            } else if hov_search {
+                sw.search_focused = true
+                sw.focused = true
+            } else {
+                sw.search_focused = false
+                if hov_t != 0 {
+                    sw.pressed_traffic = hov_t
+                } else if hov_p >= 0 {
+                    sw.pressed_pane = hov_p
+                } else if hov_r >= 0 {
+                    sw.pressed_row = hov_r
+                    sw.focused_row = hov_r
+                    let ru = hov_r.to_u64()
+                    if sw.rows[ru].kind == SETTING_SLIDER {
+                        sw.dragging_slider_row = hov_r
+                    }
+                } else if hov_rst {
+                    sw.pressed_reset = true
+                } else if sw.cfg.draggable && pt_in_sw(inp.mouse_x, inp.mouse_y, rx, ry, rw, 36.0) {
+                    sw.is_dragging = true
+                    sw.drag_anchor_x = inp.mouse_x
+                    sw.drag_anchor_y = inp.mouse_y
                 }
-            } else if hov_rst {
-                sw.pressed_reset = true
-            } else if sw.cfg.draggable && pt_in_sw(inp.mouse_x, inp.mouse_y, rx, ry, rw, 36.0) {
-                sw.is_dragging = true
-                sw.drag_anchor_x = inp.mouse_x
-                sw.drag_anchor_y = inp.mouse_y
             }
         }
 
@@ -534,7 +743,55 @@ pub fn update_settings_window_with_env(
             sw.pressed_reset = false
         }
 
-        // 6. Keyboard shortcuts: Cmd/Ctrl+1..9 direct pane jump, Left/Right arrows, Escape dismiss
+        // 5b. Stage 2 (G13): Live text input when search bar is focused
+        if sw.search_focused && sw.cfg.show_search_bar && inp.key_ctrl == 0 {
+            let query_changed = false
+            if inp.key_backspace != 0 && sw.search_query.len() > 0 {
+                let ql = sw.search_query.len()
+                sw.search_query = sw.search_query[0..ql - 1].clone()
+                query_changed = true
+            }
+            if inp.char_count > 0 {
+                let c0 = ascii_char_sw(inp.char_0)
+                if c0.len() > 0 && sw.search_query.len() < 48 {
+                    let prev = sw.search_query.clone()
+                    sw.search_query = "${prev}${c0}"
+                    query_changed = true
+                }
+            }
+            if inp.char_count > 1 {
+                let c1 = ascii_char_sw(inp.char_1)
+                if c1.len() > 0 && sw.search_query.len() < 48 {
+                    let prev = sw.search_query.clone()
+                    sw.search_query = "${prev}${c1}"
+                    query_changed = true
+                }
+            }
+            if inp.char_count > 2 {
+                let c2 = ascii_char_sw(inp.char_2)
+                if c2.len() > 0 && sw.search_query.len() < 48 {
+                    let prev = sw.search_query.clone()
+                    sw.search_query = "${prev}${c2}"
+                    query_changed = true
+                }
+            }
+            if inp.char_count > 3 {
+                let c3 = ascii_char_sw(inp.char_3)
+                if c3.len() > 0 && sw.search_query.len() < 48 {
+                    let prev = sw.search_query.clone()
+                    sw.search_query = "${prev}${c3}"
+                    query_changed = true
+                }
+            }
+            if query_changed {
+                sw.scroll_y = 0.0
+                vitro_spike.spring.retarget(mut sw.scroll_spring, 0.0)
+                let new_h = settings_target_height_filtered(sw.cfg, sw.rows, sw.active_pane, sw.search_query)
+                vitro_spike.spring.retarget(mut sw.height_spring, new_h)
+            }
+        }
+
+        // 6. Keyboard shortcuts: Cmd/Ctrl+1..9 direct pane jump, Up/Down row focus, Left/Right slider or pane, Escape
         if inp.key_ctrl != 0 && inp.char_count > 0 {
             let c0 = inp.char_0
             if c0 >= 49 && c0 <= 57 {
@@ -545,9 +802,29 @@ pub fn update_settings_window_with_env(
             }
         }
 
-        if sw.focused {
+        if sw.focused || sw.search_focused {
+            let handled_lr = false
+            if !sw.search_focused && sw.focused_row >= 0 && sw.focused_row.to_u64() < sw.rows.len() {
+                let fru = sw.focused_row.to_u64()
+                if sw.rows[fru].kind == SETTING_SLIDER && !sw.rows[fru].disabled {
+                    let sdir: i32 = 0
+                    if inp.key_right != 0 { sdir = if sw.rtl { -1 } else { 1 } }
+                    else if inp.key_left != 0 { sdir = if sw.rtl { 1 } else { -1 } }
+                    if sdir != 0 {
+                        let span = max_sw(sw.rows[fru].max_val - sw.rows[fru].min_val, 0.001)
+                        sw.rows[fru].float_val = clamp_sw(
+                            sw.rows[fru].float_val + span * 0.05 * sdir.to_f32(),
+                            sw.rows[fru].min_val,
+                            sw.rows[fru].max_val,
+                        )
+                        sw.just_changed_row_id = sw.rows[fru].id.clone()
+                        handled_lr = true
+                    }
+                }
+            }
+
             let p_cnt = sw.panes.len().to_i32()
-            if p_cnt > 1 {
+            if !sw.search_focused && !handled_lr && p_cnt > 1 {
                 let pdir: i32 = 0
                 if inp.key_right != 0 { pdir = if sw.rtl { -1 } else { 1 } }
                 else if inp.key_left != 0 { pdir = if sw.rtl { 1 } else { -1 } }
@@ -555,14 +832,41 @@ pub fn update_settings_window_with_env(
                     select_settings_pane(mut sw, (sw.active_pane + pdir + p_cnt) % p_cnt)
                 }
             }
-            if inp.key_escape != 0 && sw.cfg.dismiss_on_escape {
-                dismiss_settings_window(mut sw)
-                sw.just_dismissed = true
+
+            if !sw.search_focused {
+                if inp.key_down != 0 {
+                    sw.focused_row = step_focused_settings_row(sw, 1)
+                    scroll_settings_window(mut sw, 48.0)
+                } else if inp.key_up != 0 {
+                    sw.focused_row = step_focused_settings_row(sw, -1)
+                    scroll_settings_window(mut sw, -48.0)
+                }
+                if (inp.key_enter != 0 || inp.key_activate != 0) && sw.focused_row >= 0 && sw.focused_row.to_u64() < sw.rows.len() {
+                    let fru = sw.focused_row.to_u64()
+                    if !sw.rows[fru].disabled {
+                        if sw.rows[fru].kind == SETTING_TOGGLE {
+                            sw.rows[fru].bool_val = !sw.rows[fru].bool_val
+                        }
+                        sw.just_changed_row_id = sw.rows[fru].id.clone()
+                    }
+                }
+            }
+
+            if inp.key_escape != 0 {
+                if sw.search_focused && sw.search_query.len() > 0 {
+                    set_settings_search_query(mut sw, "")
+                } else if sw.search_focused {
+                    sw.search_focused = false
+                } else if sw.cfg.dismiss_on_escape {
+                    dismiss_settings_window(mut sw)
+                    sw.just_dismissed = true
+                }
             }
         }
     } else {
         sw.is_dragging = false
         sw.dragging_slider_row = -1
+        sw.search_focused = false
         sw.pressed_traffic = 0
         sw.pressed_pane = -1
         sw.pressed_row = -1
@@ -573,11 +877,13 @@ pub fn update_settings_window_with_env(
     sw.hovered_pane = hov_p
     sw.hovered_row = hov_r
     sw.hovered_reset = hov_rst
+    sw.hovered_search_clear = hov_search_clr
 
     let tab_vel = abs_sw(sw.tab_spring.velocity)
     vitro_spike.spring.retarget(mut sw.tab_lens_spring, if sw.pressed_pane >= 0 || tab_vel > 0.25 { 1.0 } else { 0.0 })
     vitro_spike.spring.retarget(mut sw.hover_spring, if inside_win { 1.0 } else { 0.0 })
     vitro_spike.spring.retarget(mut sw.press_spring, if sw.pressed_pane >= 0 || sw.pressed_row >= 0 || sw.pressed_reset { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut sw.traffic_hover_spring, if in_traffic_cluster || hov_t > 0 { 1.0 } else { 0.0 })
     vitro_spike.spring.retarget(mut sw.focus_spring, if sw.focused && sw.presented && !sw.cfg.disabled { 1.0 } else { 0.0 })
 
     vitro_spike.spring.step(mut sw.present_spring, dt)
@@ -587,6 +893,8 @@ pub fn update_settings_window_with_env(
     vitro_spike.spring.step(mut sw.hover_spring, dt)
     vitro_spike.spring.step(mut sw.press_spring, dt)
     vitro_spike.spring.step(mut sw.content_spring, dt)
+    vitro_spike.spring.step(mut sw.scroll_spring, dt)
+    vitro_spike.spring.step(mut sw.traffic_hover_spring, dt)
     vitro_spike.spring.step(mut sw.focus_spring, dt)
     vitro_spike.spring.step(mut sw.merge_spring, dt)
 }
@@ -630,6 +938,28 @@ fn draw_settings_pane_icon(cx: f32, cy: f32, icon: str, r: f32, g: f32, b: f32, 
     }
 }
 
+fn draw_sw_traffic_glyph(cx: f32, cy: f32, idx: i32, alpha: f32) needs { vitro_spike.host.VitroHost } {
+    if alpha <= 0.04 {
+        return
+    }
+    if idx == 0 {
+        let gr: f32 = 0.28
+        let gg: f32 = 0.05
+        let gb: f32 = 0.04
+        push_sw_rect(cx - 2.6, cy - 2.6, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_sw_rect(cx - 1.6, cy - 1.6, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_sw_rect(cx - 0.7, cy - 0.7, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_sw_rect(cx + 0.2, cy + 0.2, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_sw_rect(cx + 1.2, cy + 1.2, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_sw_rect(cx + 1.2, cy - 2.6, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_sw_rect(cx + 0.2, cy - 1.6, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_sw_rect(cx - 1.6, cy + 0.2, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_sw_rect(cx - 2.6, cy + 1.2, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+    } else if idx == 1 {
+        push_sw_rect(cx - 3.2, cy - 0.65, 6.4, 1.3, 0.65, 0.36, 0.22, 0.02, alpha)
+    }
+}
+
 pub fn draw_settings_window(
     sw: SettingsWindowState,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
@@ -653,10 +983,12 @@ pub fn draw_settings_window_with_env(
     vitro_spike.meta.register_node(mut reg, sw.id, "SettingsWindow", rx, ry, rw, rh)
 
     let rad = clamp_sw(sw.cfg.corner_radius, 12.0, 30.0)
-    let hov = clamp_sw(sw.hover_spring.value, 0.0, 1.0)
+    let active_mul: f32 = if sw.cfg.window_active { 1.0 } else { 0.58 }
+    let hov = clamp_sw(sw.hover_spring.value, 0.0, 1.0) * active_mul
     let prs = clamp_sw(sw.press_spring.value, 0.0, 1.0)
     let foc = clamp_sw(sw.focus_spring.value, 0.0, 1.0)
     let lens_b = clamp_sw(sw.tab_lens_spring.value, 0.0, 1.0)
+    let th_v = clamp_sw(sw.traffic_hover_spring.value, 0.0, 1.0)
     let c_alpha = clamp_sw(sw.content_spring.value, 0.0, 1.0) * vis_t
     let merge_k = clamp_sw(sw.merge_spring.value, 0.0, 24.0)
     let eff_k: f32 = if env.reduce_motion { 0.0 } else { merge_k }
@@ -669,18 +1001,27 @@ pub fn draw_settings_window_with_env(
     }
     let is_clear = preset == vitro_spike.material.MATERIAL_CLEAR
 
-    // 1. Tahoe Liquid Glass Window Shell
-    vitro_spike.material.push_glass_shadow(rx, ry, rw, rh, rad, hov * 0.25, prs * 0.2, sw.cfg.disabled, is_clear, env)
-    let mat = vitro_spike.material.resolve_adaptive_material(preset, glass_cfg, vis_t, prs * 0.2, hov * 0.25, foc, env)
+    let eff_tr: f32 = if sw.use_custom_tint { sw.tint_r } else { 0.14 }
+    let eff_tg: f32 = if sw.use_custom_tint { sw.tint_g } else { 0.50 }
+    let eff_tb: f32 = if sw.use_custom_tint { sw.tint_b } else { 1.00 }
+
+    // 1. Tahoe Liquid Glass Window Shell (with inactive-window recession & custom tint)
+    vitro_spike.material.push_glass_shadow(rx, ry, rw, rh, rad, hov * 0.25, prs * 0.2, sw.cfg.disabled || !sw.cfg.window_active, is_clear, env)
+    let mat0 = vitro_spike.material.resolve_adaptive_material(preset, glass_cfg, vis_t, prs * 0.2, hov * 0.25, foc, env)
+    let mat = if sw.use_custom_tint {
+        vitro_spike.material.with_tint(mat0, eff_tr, eff_tg, eff_tb)
+    } else {
+        mat0
+    }
     let pill = vitro_spike.material.build_pill(
         mat, rx + rw * 0.5, ry + rh * 0.5, rw * 0.5, rh * 0.5, rad,
         prs * 0.2, hov * 0.25, foc, eff_k, sel_i, if sw.cfg.disabled { 1 } else { 0 },
     )
     pill.group_id = if sw.group_id > 0 { sw.group_id } else { 0 }
     vitro_spike.host.VitroHost.push_pill(pill)
-    vitro_spike.material.push_material_veil(mat, rx, ry, rw, rh, rad, vis_t, 1.0)
-    vitro_spike.material.push_specular_rim(rx, ry, rw, rh, rad, mat.rim_intensity, hov * 0.25, prs * 0.25, sw.cfg.disabled, env)
-    if !sw.cfg.disabled {
+    vitro_spike.material.push_material_veil(mat, rx, ry, rw, rh, rad, vis_t * (if sw.cfg.window_active { 1.0 } else { 0.78 }), 1.0)
+    vitro_spike.material.push_specular_rim(rx, ry, rw, rh, rad, mat.rim_intensity * active_mul, hov * 0.25, prs * 0.25, sw.cfg.disabled, env)
+    if !sw.cfg.disabled && sw.cfg.window_active {
         vitro_spike.material.push_pointer_shimmer(rx, ry, rw, rh, sw.ptr_norm_x, sw.ptr_norm_y, hov * 0.3, prs * 0.25, env)
     }
     vitro_spike.material.push_focus_ring(rx, ry, rw, rh, rad, foc, false, env)
@@ -689,25 +1030,41 @@ pub fn draw_settings_window_with_env(
     let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
     let (dr, dg, db, da) = vitro_spike.material.adaptive_divider_rgba(env)
     let (hw_r, hw_g, hw_b, hw_a) = vitro_spike.material.adaptive_hover_wash_rgba(env)
-    let (acc_r, acc_g, acc_b) = vitro_spike.material.adaptive_active_accent_rgb(sw.tint_r, sw.tint_g, sw.tint_b, env)
+    let (acc_r, acc_g, acc_b) = vitro_spike.material.adaptive_active_accent_rgb(eff_tr, eff_tg, eff_tb, env)
     let light_bg = vitro_spike.material.is_light_backdrop(env)
-    let ink_a = vis_t * (if sw.cfg.disabled { 0.40 } else { 0.96 })
+    let ink_a = vis_t * (if sw.cfg.disabled { 0.40 } else if sw.cfg.window_active { 0.96 } else { 0.68 })
 
-    // 2. Settings Titlebar Traffic Lights + Centered Active Pane Title
+    // 2. Stage 2 (G15): Settings Traffic Lights with synchronized hover glyphs (x / -) + disabled Zoom
     if sw.cfg.show_traffic_lights {
         for i in 0..3 {
             let (cx, cy) = settings_traffic_center(sw, i.to_i32())
             let enabled = i < 2 && !sw.cfg.disabled
-            let active_col = enabled && (sw.cfg.window_active || sw.hovered_traffic > 0)
+            let active_col = enabled && (sw.cfg.window_active || th_v > 0.15)
+            let is_prs = sw.pressed_traffic == i.to_i32() + 1
             let cr: f32 = if !active_col { if light_bg { 0.72 } else { 0.34 } } else if i == 0 { 1.0 } else { 0.996 }
             let cg: f32 = if !active_col { if light_bg { 0.72 } else { 0.35 } } else if i == 0 { 0.373 } else { 0.737 }
             let cb: f32 = if !active_col { if light_bg { 0.74 } else { 0.38 } } else if i == 0 { 0.341 } else { 0.180 }
-            let ca: f32 = (if enabled { 0.95 } else { 0.32 }) * vis_t
-            push_sw_rect(cx - 6.0, cy - 6.0, 12.0, 12.0, 6.0, cr, cg, cb, ca)
+            let ca: f32 = (if enabled { 0.96 } else { 0.32 }) * vis_t
+            let dim_mul: f32 = if is_prs { 0.80 } else { 1.0 }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cx - 6.0, y: cy - 6.0, w: 12.0, h: 12.0, radius: 6.0,
+                r: cr * dim_mul, g: cg * dim_mul, b: cb * dim_mul, a: ca,
+                border_px: if env.increase_contrast { 1.25 } else { 0.75 },
+                br: cr * 0.62, bg: cg * 0.62, bb: cb * 0.62, ba: ca * 0.58,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            if active_col && !is_prs {
+                push_sw_rect(cx - 3.0, cy - 4.8, 6.0, 1.4, 0.7, 1.0, 1.0, 1.0, 0.28 * vis_t)
+            }
+            if enabled && th_v > 0.05 {
+                draw_sw_traffic_glyph(cx, cy, i.to_i32(), th_v * 0.88 * vis_t)
+            }
         }
     }
 
-    let pane_title: str = if sw.active_pane >= 0 && sw.active_pane.to_u64() < sw.panes.len() {
+    let pane_title: str = if sw.search_query.len() > 0 {
+        "Search Results"
+    } else if sw.active_pane >= 0 && sw.active_pane.to_u64() < sw.panes.len() {
         sw.panes[sw.active_pane.to_u64()].title.clone()
     } else {
         "Settings"
@@ -718,9 +1075,17 @@ pub fn draw_settings_window_with_env(
     let tw = vitro_spike.font_metrics.measure_text_width_for(sw.font_family, t_scale, pane_title)
     vitro_spike.host.draw_text(rx + (rw - tw) * 0.5, ry + (36.0 - t_cap) * 0.5 + t_opt, t_scale, pane_title, fg_r, fg_g, fg_b, ink_a)
 
-    // 3. Unified Toolbar Tab Strip with LiquidLens Active Tab Pill
+    // 3. Unified Toolbar Tab Strip with LiquidLens Active Tab Pill (Stage 2 G15: distinct CompactPill)
     let pn = sw.panes.len()
     if pn > 0 {
+        if sw.cfg.toolbar_style == SETTINGS_TOOLBAR_COMPACT_PILL {
+            let (t0x, t0y, t0w, t0h) = pane_tab_rect(sw, 0)
+            let (tnx, _, _, _) = pane_tab_rect(sw, pn - 1)
+            let track_x = min_sw(t0x, tnx) - 2.0
+            let track_w = t0w * pn.to_f32() + 4.0
+            push_sw_rect(track_x, t0y - 1.0, track_w, t0h + 2.0, (t0h + 2.0) * 0.5, hw_r, hw_g, hw_b, clamp_sw(hw_a * 0.70, 0.04, 0.14) * vis_t)
+        }
+
         let tf = clamp_sw(sw.tab_spring.value, 0.0, (pn - 1).to_f32())
         let i0 = tf.to_i64().to_u64()
         let i1 = if i0 + 1 < pn { i0 + 1 } else { i0 }
@@ -731,7 +1096,11 @@ pub fn draw_settings_window_with_env(
         let lw = max_sw(w0 + (w1 - w0) * frac - 4.0, 24.0)
         let ly = y0
         let lh = h0
-        let l_rad = vitro_spike.material.concentric_inner_radius(rad, 8.0, 10.0)
+        let l_rad: f32 = if sw.cfg.toolbar_style == SETTINGS_TOOLBAR_COMPACT_PILL {
+            lh * 0.5
+        } else {
+            vitro_spike.material.concentric_inner_radius(rad, 8.0, 10.0)
+        }
         vitro_spike.material.push_lens_lift_shadow(lx + lw * 0.5, ly + lh * 0.5, lw, lh, l_rad, lens_b, sw.cfg.disabled, env)
         let lens_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
             vitro_spike.material.LENS_ROLE_CAPSULE, lens_b, glass_cfg, vis_t, prs * 0.3, 0.0, 0.0, env,
@@ -745,6 +1114,7 @@ pub fn draw_settings_window_with_env(
 
         let p_scale: f32 = 0.88
         let p_cap = vitro_spike.font_metrics.text_cap_height_for(sw.font_family, p_scale)
+        let p_opt = vitro_spike.font_metrics.text_optical_y_offset_for(sw.font_family, p_scale)
         for i in 0..pn {
             let (tx, ty, tw_s, th_s) = pane_tab_rect(sw, i)
             let is_act = sw.active_pane == i.to_i32()
@@ -756,53 +1126,144 @@ pub fn draw_settings_window_with_env(
                 let lbl = vitro_spike.font_metrics.truncate_text_for(sw.font_family, p_scale, sw.panes[i].title, max_sw(tw_s - 8.0, 20.0))
                 let lw_t = vitro_spike.font_metrics.measure_text_width_for(sw.font_family, p_scale, lbl)
                 vitro_spike.host.draw_text(tx + (tw_s - lw_t) * 0.5, ty + th_s - p_cap - 5.0, p_scale, lbl, cr, cg, cb, ink_a)
+            } else if sw.cfg.toolbar_style == SETTINGS_TOOLBAR_COMPACT_PILL {
+                let lbl = vitro_spike.font_metrics.truncate_text_for(sw.font_family, p_scale, sw.panes[i].title, max_sw(tw_s - 26.0, 20.0))
+                let lw_t = vitro_spike.font_metrics.measure_text_width_for(sw.font_family, p_scale, lbl)
+                let combo_w = 15.0 + lw_t
+                let start_x = tx + (tw_s - combo_w) * 0.5
+                let ic_x = if sw.rtl { start_x + lw_t + 8.5 } else { start_x + 5.5 }
+                let txt_x = if sw.rtl { start_x } else { start_x + 15.0 }
+                draw_settings_pane_icon(ic_x, ty + th_s * 0.5, sw.panes[i].icon, cr, cg, cb, ink_a)
+                vitro_spike.host.draw_text(txt_x, ty + (th_s - p_cap) * 0.5 + p_opt, p_scale, lbl, cr, cg, cb, ink_a)
             } else {
                 draw_settings_pane_icon(tx + tw_s * 0.5, ty + th_s * 0.5, sw.panes[i].icon, cr, cg, cb, ink_a)
             }
         }
     }
 
-    // Optional compact search filter pill
+    // 3b. Stage 2 (G13): Live interactive compact search filter pill with magnifying glyph & clear X
     if sw.cfg.show_search_bar {
-        let sy = ry + 36.0 + toolbar_strip_height(sw.cfg) + 4.0
-        let sx = rx + sw.cfg.padding_px
-        let s_w = max_sw(rw - sw.cfg.padding_px * 2.0, 120.0)
-        push_sw_rect(sx, sy, s_w, 26.0, 13.0, hw_r, hw_g, hw_b, clamp_sw(hw_a * 0.75, 0.05, 0.16) * vis_t)
-        let s_txt: str = if sw.search_query.len() > 0 { sw.search_query.clone() } else { "Search Settings..." }
+        let (sx, sy, s_w, s_h) = search_bar_rect(sw)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: sx, y: sy, w: s_w, h: s_h, radius: 13.0,
+            r: hw_r, g: hw_g, b: hw_b, a: clamp_sw(hw_a * (if sw.search_focused { 1.15 } else { 0.75 }), 0.05, 0.20) * vis_t,
+            border_px: if sw.search_focused || env.increase_contrast { 1.25 } else { 0.75 },
+            br: if sw.search_focused { acc_r } else { dr },
+            bg: if sw.search_focused { acc_g } else { dg },
+            bb: if sw.search_focused { acc_b } else { db },
+            ba: if sw.search_focused { 0.80 * vis_t } else { da * 0.65 * vis_t },
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        // Leading magnifying glass icon
+        let mg_cx = if sw.rtl { sx + s_w - 13.0 } else { sx + 13.0 }
+        let mg_cy = sy + s_h * 0.5
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: mg_cx - 3.6, y: mg_cy - 3.6, w: 5.6, h: 5.6, radius: 2.8,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.2, br: sec_r, bg: sec_g, bb: sec_b, ba: ink_a * 0.78, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_sw_rect(mg_cx + 1.0, mg_cy + 1.0, 2.6, 1.2, 0.6, sec_r, sec_g, sec_b, ink_a * 0.78)
+
+        let has_q = sw.search_query.len() > 0
+        let s_txt: str = if has_q { sw.search_query.clone() } else { "Search Settings..." }
         let s_scale: f32 = 0.90
         let s_cap = vitro_spike.font_metrics.text_cap_height_for(sw.font_family, s_scale)
         let s_opt = vitro_spike.font_metrics.text_optical_y_offset_for(sw.font_family, s_scale)
-        let s_x = if sw.rtl { sx + s_w - 14.0 - vitro_spike.font_metrics.measure_text_width_for(sw.font_family, s_scale, s_txt) } else { sx + 14.0 }
-        vitro_spike.host.draw_text(s_x, sy + (26.0 - s_cap) * 0.5 + s_opt, s_scale, s_txt, sec_r, sec_g, sec_b, ink_a * 0.78)
+        let shown_q = vitro_spike.font_metrics.truncate_text_for(sw.font_family, s_scale, s_txt, max_sw(s_w - 48.0, 40.0))
+        let q_w = vitro_spike.font_metrics.measure_text_width_for(sw.font_family, s_scale, shown_q)
+        let s_x = if sw.rtl { sx + s_w - 25.0 - q_w } else { sx + 25.0 }
+        let qr = if has_q { fg_r } else { sec_r }
+        let qg = if has_q { fg_g } else { sec_g }
+        let qb = if has_q { fg_b } else { sec_b }
+        vitro_spike.host.draw_text(s_x, sy + (s_h - s_cap) * 0.5 + s_opt, s_scale, shown_q, qr, qg, qb, ink_a * (if has_q { 0.95 } else { 0.72 }))
+
+        // Caret indicator when search is focused
+        if sw.search_focused {
+            let caret_x = if sw.rtl { s_x - 2.0 } else if has_q { s_x + q_w + 1.5 } else { s_x }
+            push_sw_rect(caret_x, sy + 5.0, 1.4, s_h - 10.0, 0.7, acc_r, acc_g, acc_b, 0.92 * vis_t)
+        }
+
+        // Clear X pill when query is non-empty
+        if has_q {
+            let cl_cx = if sw.rtl { sx + 13.0 } else { sx + s_w - 13.0 }
+            let cl_cy = sy + s_h * 0.5
+            push_sw_rect(cl_cx - 6.0, cl_cy - 6.0, 12.0, 12.0, 6.0, sec_r, sec_g, sec_b, (if sw.hovered_search_clear { 0.36 } else { 0.22 }) * vis_t)
+            push_sw_rect(cl_cx - 2.2, cl_cy - 2.2, 1.3, 1.3, 0.4, fg_r, fg_g, fg_b, ink_a)
+            push_sw_rect(cl_cx - 0.65, cl_cy - 0.65, 1.3, 1.3, 0.4, fg_r, fg_g, fg_b, ink_a)
+            push_sw_rect(cl_cx + 0.9, cl_cy + 0.9, 1.3, 1.3, 0.4, fg_r, fg_g, fg_b, ink_a)
+            push_sw_rect(cl_cx + 0.9, cl_cy - 2.2, 1.3, 1.3, 0.4, fg_r, fg_g, fg_b, ink_a)
+            push_sw_rect(cl_cx - 2.2, cl_cy + 0.9, 1.3, 1.3, 0.4, fg_r, fg_g, fg_b, ink_a)
+        }
     }
 
     let sep_y = ry + header_total_height(sw.cfg)
     push_sw_rect(rx + 12.0, sep_y, max_sw(rw - 24.0, 0.0), 1.0, 0.5, dr, dg, db, da * vis_t)
 
-    // 4. Concentric Grouped Settings Card + Interactive Rows
-    let card_x = rx + sw.cfg.padding_px
-    let card_y = sep_y + 8.0
-    let card_w = max_sw(rw - sw.cfg.padding_px * 2.0, 120.0)
-    let card_h = max_sw(rh - header_total_height(sw.cfg) - footer_height(sw.cfg) - 12.0, 52.0)
-    let card_rad = vitro_spike.material.concentric_inner_radius(rad, 8.0, 10.0)
-    push_sw_rect(card_x, card_y, card_w, card_h, card_rad, hw_r, hw_g, hw_b, clamp_sw(hw_a * 0.55, 0.04, 0.14) * c_alpha)
+    // 4. Stage 2 (G14 & G16): Clipped Scrollable Body with Concentric Grouped Section Cards
+    let (vx, vy, vw, vh) = settings_body_viewport(sw)
+    vitro_spike.host.VitroHost.set_ui_clip(vx, vy, vw, vh)
 
-    let cur_y = card_y
+    let card_x = rx + sw.cfg.padding_px
+    let card_w = max_sw(rw - sw.cfg.padding_px * 2.0, 120.0)
+    let card_rad = vitro_spike.material.concentric_inner_radius(rad, 8.0, 10.0)
+    let cur_y = vy + 2.0 - sw.scroll_spring.value
     let rn = sw.rows.len()
     let l_scale: f32 = 0.98
     let sub_scale: f32 = 0.84
+    let grp_scale: f32 = 0.84
     let l_cap = vitro_spike.font_metrics.text_cap_height_for(sw.font_family, l_scale)
     let l_opt = vitro_spike.font_metrics.text_optical_y_offset_for(sw.font_family, l_scale)
-    let shown_idx: i32 = 0
+    let g_cap = vitro_spike.font_metrics.text_cap_height_for(sw.font_family, grp_scale)
+
+    let prev_group: str = ""
+    let shown_total: i32 = 0
+    let idx_in_group: i32 = 0
 
     for i in 0..rn {
-        if sw.rows[i].pane_index == sw.active_pane {
+        if row_matches_view(sw.rows[i], sw.active_pane, sw.search_query) {
             let row = sw.rows[i]
-            if shown_idx > 0 {
+            let starts_new_group = (shown_total == 0) || (row.group_title.len() > 0 && row.group_title != prev_group)
+            if starts_new_group {
+                if shown_total > 0 && row.group_title.len() > 0 {
+                    cur_y += 10.0
+                }
+                if row.group_title.len() > 0 {
+                    let gtxt = vitro_spike.font_metrics.truncate_text_for(sw.font_family, grp_scale, row.group_title, max_sw(card_w - 16.0, 40.0))
+                    let gw = vitro_spike.font_metrics.measure_text_width_for(sw.font_family, grp_scale, gtxt)
+                    let gx = if sw.rtl { card_x + card_w - 8.0 - gw } else { card_x + 8.0 }
+                    vitro_spike.host.draw_text(gx, cur_y + (20.0 - g_cap) * 0.5, grp_scale, gtxt, sec_r, sec_g, sec_b, c_alpha * 0.82)
+                    cur_y += 22.0
+                    prev_group = row.group_title.clone()
+                }
+                // Count consecutive matching rows in this group to size the concentric group card
+                let grp_rows: i32 = 0
+                for j in i..rn {
+                    if row_matches_view(sw.rows[j], sw.active_pane, sw.search_query) {
+                        if j > i && sw.rows[j].group_title.len() > 0 && sw.rows[j].group_title != prev_group {
+                            break
+                        }
+                        grp_rows += 1
+                    }
+                }
+                let grp_h = max_sw(grp_rows.to_f32() * 48.0, 48.0)
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: card_x, y: cur_y, w: card_w, h: grp_h, radius: card_rad,
+                    r: hw_r, g: hw_g, b: hw_b, a: clamp_sw(hw_a * 0.58, 0.04, 0.14) * c_alpha,
+                    border_px: if env.increase_contrast { 1.2 } else { 0.75 },
+                    br: dr, bg: dg, bb: db, ba: da * 0.55 * c_alpha,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+                idx_in_group = 0
+            }
+
+            if idx_in_group > 0 {
                 push_sw_rect(card_x + 12.0, cur_y - 1.0, max_sw(card_w - 24.0, 0.0), 1.0, 0.5, dr, dg, db, da * 0.65 * c_alpha)
             }
             if sw.hovered_row == i.to_i32() {
                 push_sw_rect(card_x + 4.0, cur_y + 2.0, card_w - 8.0, 42.0, 8.0, hw_r, hw_g, hw_b, hw_a * c_alpha)
+            }
+            if sw.focused && !sw.search_focused && sw.focused_row == i.to_i32() {
+                vitro_spike.material.push_focus_ring(card_x + 4.0, cur_y + 2.0, card_w - 8.0, 42.0, 8.0, c_alpha, false, env)
             }
 
             let ra = c_alpha * (if sw.cfg.disabled || row.disabled { 0.40 } else { 0.96 })
@@ -831,8 +1292,22 @@ pub fn draw_settings_window_with_env(
                 } else {
                     push_sw_rect(tx, mid_y - th_g * 0.5, tw_g, th_g, th_g * 0.5, dr, dg, db, 0.65 * c_alpha)
                 }
-                let kx = if row.bool_val { tx + tw_g - 18.0 } else { tx + 2.0 }
-                push_sw_rect(kx, mid_y - 8.0, 16.0, 16.0, 8.0, 1.0, 1.0, 1.0, 0.96 * c_alpha)
+                // Stage 2 (G16): Interactive LiquidLens thumb elongation on press
+                let is_tprs = sw.pressed_row == i.to_i32()
+                let kw: f32 = if is_tprs { 20.0 } else { 16.0 }
+                let kx = if row.bool_val { tx + tw_g - kw - 2.0 } else { tx + 2.0 }
+                if is_tprs {
+                    vitro_spike.material.push_lens_lift_shadow(kx + kw * 0.5, mid_y, kw, 16.0, 8.0, 0.85, row.disabled, env)
+                    let tl_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
+                        vitro_spike.material.LENS_ROLE_THUMB, 0.90, glass_cfg, c_alpha, 0.5, 0.0, 0.0, env,
+                    )
+                    let tlp = vitro_spike.material.build_pill(
+                        tl_mat, kx + kw * 0.5, mid_y, kw * 0.5, 8.0, 8.0, 0.5, 0.0, 0.0, 0.0, 0, 0,
+                    )
+                    vitro_spike.host.VitroHost.push_pill(tlp)
+                } else {
+                    push_sw_rect(kx, mid_y - 8.0, kw, 16.0, 8.0, 1.0, 1.0, 1.0, 0.96 * c_alpha)
+                }
             } else if row.kind == SETTING_SLIDER {
                 let sl_w: f32 = 148.0
                 let sl_x = if sw.rtl { card_x + 14.0 } else { card_x + card_w - 14.0 - sl_w }
@@ -842,29 +1317,86 @@ pub fn draw_settings_window_with_env(
                 let fw = sl_w * frac
                 let fx = if sw.rtl { sl_x + sl_w - fw } else { sl_x }
                 push_sw_rect(fx, mid_y - 2.0, fw, 4.0, 2.0, acc_r, acc_g, acc_b, 0.92 * c_alpha)
-                let kx = if sw.rtl { sl_x + sl_w - fw - 7.0 } else { sl_x + fw - 7.0 }
-                push_sw_rect(kx, mid_y - 7.0, 14.0, 14.0, 7.0, 1.0, 1.0, 1.0, 0.96 * c_alpha)
+                let kcx = if sw.rtl { sl_x + sl_w - fw } else { sl_x + fw }
+                // Stage 2 (G16): Interactive LENS_ROLE_THUMB Liquid Glass lens while dragging slider
+                if sw.dragging_slider_row == i.to_i32() {
+                    vitro_spike.material.push_lens_lift_shadow(kcx, mid_y, 22.0, 16.0, 8.0, 1.0, row.disabled, env)
+                    let sl_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
+                        vitro_spike.material.LENS_ROLE_THUMB, 1.0, glass_cfg, c_alpha, 0.6, 0.2, 0.0, env,
+                    )
+                    let slp = vitro_spike.material.build_pill(
+                        sl_mat, kcx, mid_y, 11.0, 8.0, 8.0, 0.6, 0.2, 0.0, 0.0, 0, 0,
+                    )
+                    vitro_spike.host.VitroHost.push_pill(slp)
+                } else {
+                    push_sw_rect(kcx - 7.0, mid_y - 7.0, 14.0, 14.0, 7.0, 1.0, 1.0, 1.0, 0.96 * c_alpha)
+                }
             } else {
-                // SETTING_PICKER or SETTING_BUTTON
-                let pw: f32 = 116.0
+                // SETTING_PICKER (with macOS up/down chevrons) or SETTING_BUTTON
+                let pw: f32 = 122.0
                 let px = if sw.rtl { card_x + 14.0 } else { card_x + card_w - 14.0 - pw }
                 let bg_a: f32 = if row.kind == SETTING_BUTTON { 0.24 } else { 0.16 }
-                push_sw_rect(px, mid_y - 12.0, pw, 24.0, 8.0, hw_r, hw_g, hw_b, bg_a * c_alpha)
-                let vt = vitro_spike.font_metrics.truncate_text_for(sw.font_family, 0.90, row.str_val, pw - 14.0)
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: px, y: mid_y - 12.0, w: pw, h: 24.0, radius: 8.0,
+                    r: hw_r, g: hw_g, b: hw_b, a: bg_a * c_alpha,
+                    border_px: if env.increase_contrast { 1.1 } else { 0.65 },
+                    br: dr, bg: dg, bb: db, ba: da * 0.65 * c_alpha,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+                let is_picker = row.kind == SETTING_PICKER
+                let vt = vitro_spike.font_metrics.truncate_text_for(sw.font_family, 0.90, row.str_val, pw - (if is_picker { 26.0 } else { 14.0 }))
                 let vtw = vitro_spike.font_metrics.measure_text_width_for(sw.font_family, 0.90, vt)
                 let vcap = vitro_spike.font_metrics.text_cap_height_for(sw.font_family, 0.90)
-                vitro_spike.host.draw_text(px + (pw - vtw) * 0.5, mid_y - vcap * 0.5, 0.90, vt, fg_r, fg_g, fg_b, ra)
+                let vx = if is_picker {
+                    if sw.rtl { px + 18.0 + (pw - 24.0 - vtw) * 0.5 } else { px + 6.0 + (pw - 24.0 - vtw) * 0.5 }
+                } else {
+                    px + (pw - vtw) * 0.5
+                }
+                vitro_spike.host.draw_text(vx, mid_y - vcap * 0.5, 0.90, vt, fg_r, fg_g, fg_b, ra)
+                if is_picker {
+                    let ch_x = if sw.rtl { px + 10.0 } else { px + pw - 11.0 }
+                    // Up/down picker chevron badge
+                    push_sw_rect(ch_x - 2.2, mid_y - 3.6, 4.4, 1.2, 0.5, sec_r, sec_g, sec_b, ra * 0.85)
+                    push_sw_rect(ch_x - 1.1, mid_y - 4.8, 2.2, 1.2, 0.5, sec_r, sec_g, sec_b, ra * 0.85)
+                    push_sw_rect(ch_x - 2.2, mid_y + 2.4, 4.4, 1.2, 0.5, sec_r, sec_g, sec_b, ra * 0.85)
+                    push_sw_rect(ch_x - 1.1, mid_y + 3.6, 2.2, 1.2, 0.5, sec_r, sec_g, sec_b, ra * 0.85)
+                }
             }
             cur_y += 48.0
-            shown_idx += 1
+            shown_total += 1
+            idx_in_group += 1
         }
+    }
+
+    if shown_total == 0 {
+        let empty_msg = "No matching settings"
+        let ew = vitro_spike.font_metrics.measure_text_width_for(sw.font_family, 0.94, empty_msg)
+        let ecap = vitro_spike.font_metrics.text_cap_height_for(sw.font_family, 0.94)
+        vitro_spike.host.draw_text(vx + (vw - ew) * 0.5, vy + (vh - ecap) * 0.5, 0.94, empty_msg, sec_r, sec_g, sec_b, c_alpha * 0.78)
+    }
+
+    vitro_spike.host.VitroHost.clear_ui_clip()
+
+    // Stage 2 (G16): Top & bottom scrollEdgeEffectStyle fades when content overflows max_height
+    let max_s = settings_max_scroll(sw)
+    if max_s > 1.0 {
+        let top_amt = clamp_sw(sw.scroll_spring.value / 24.0, 0.0, 1.0)
+        let bot_amt = clamp_sw((max_s - sw.scroll_spring.value) / 24.0, 0.0, 1.0)
+        vitro_spike.material.push_scroll_edge_effect(0, vitro_spike.material.SCROLL_EDGE_SOFT, vx, vy, vw, vh, top_amt, env)
+        vitro_spike.material.push_scroll_edge_effect(1, vitro_spike.material.SCROLL_EDGE_SOFT, vx, vy, vw, vh, bot_amt, env)
     }
 
     // 5. Optional Footer Reset to Defaults Action
     if sw.cfg.show_reset_button {
         let (rbx, rby, rbw, rbh) = reset_button_rect(sw)
         let bg_a: f32 = if sw.pressed_reset { 0.30 } else if sw.hovered_reset { 0.22 } else { 0.14 }
-        push_sw_rect(rbx, rby, rbw, rbh, 8.0, hw_r, hw_g, hw_b, bg_a * vis_t)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: rbx, y: rby, w: rbw, h: rbh, radius: 8.0,
+            r: hw_r, g: hw_g, b: hw_b, a: bg_a * vis_t,
+            border_px: if env.increase_contrast { 1.1 } else { 0.65 },
+            br: dr, bg: dg, bb: db, ba: da * 0.65 * vis_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
         let rtxt = "Reset Defaults"
         let rw_t = vitro_spike.font_metrics.measure_text_width_for(sw.font_family, 0.90, rtxt)
         let rcap = vitro_spike.font_metrics.text_cap_height_for(sw.font_family, 0.90)

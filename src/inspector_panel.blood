@@ -1,16 +1,19 @@
 namespace vitro_spike.inspector_panel
 
-// Component #31a: InspectorPanel (Catalog Round 5 Stage 1 — macOS 26 Tahoe Liquid Glass & SwiftUI HIG)
+// Component #31a: InspectorPanel (Catalog Round 5 Stage 2 — macOS 26 Tahoe Liquid Glass Twin)
 // - SwiftUI .inspector(isPresented:) + .inspectorColumnWidth(min:ideal:max:) trailing/leading docked
-//   or floating overlay Liquid Glass inspector panel,
+//   or elevated floating overlay Liquid Glass inspector panel,
 // - Spring slide/fade presentation (fade-only under Reduce Motion), interactive inner-edge resize sash
 //   with [min_width, max_width] clamping and double-click reset to ideal width,
-// - Segmented LiquidLens (LENS_ROLE_CAPSULE) inspector tab strip with SF-style vector glyphs,
-// - Collapsible disclosure sections with per-section spring chevrons and smooth height reveal,
-// - Interactive typed property rows: Toggle, Slider (live click & drag scrub), Stepper (-/+),
-//   Enum pill, Color swatch chip, and Read-Only Info readout,
-// - Clipped scrollable body with SwiftUI scrollEdgeEffectStyle (Soft/Hard/None) fade,
-// - Full keyboard navigation (Left/Right tabs, Up/Down rows, Enter/Space activate, Escape dismiss),
+// - Segmented LiquidLens (LENS_ROLE_CAPSULE) inspector tab strip with SF-style vector glyphs
+//   (adaptive icon-only on narrow slots, icon+label on wider slots),
+// - Collapsible disclosure sections with spring-interpolated macOS chevrons (> -> v) and smooth height reveal,
+// - Interactive typed property rows: Toggle (LENS_ROLE_THUMB elongation on press), Slider (live click
+//   & drag scrub with step_val snapping + LENS_ROLE_THUMB Liquid Glass lens while dragging + value readout),
+//   Stepper (-/+ with live numeric readout), Enum pill with chevron, Color swatch chip, and Info readout,
+// - Clipped scrollable body with full top & bottom SwiftUI scrollEdgeEffectStyle (Soft/Hard/None) fades,
+// - Full keyboard navigation (Left/Right tabs or slider/stepper step, Up/Down focused_row stepping with
+//   focus ring, Enter/Space activate, Escape dismiss),
 // - Full GlassEffectContainer / glassEffectUnion morphing, tight damage_rect, 0 idle GPU wakeups,
 //   and full GlassAppearanceEnv accessibility + RTL mirroring.
 
@@ -123,6 +126,62 @@ fn max_ip(a: f32, b: f32) -> f32 {
 
 fn abs_ip(v: f32) -> f32 {
     if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn round_step_ip(v: f32, min_v: f32, step_v: f32) -> f32 {
+    if step_v <= 0.00001 {
+        return v
+    }
+    let q = (v - min_v) / step_v
+    let qi: i64 = if q >= 0.0 { (q + 0.5).to_i64() } else { (q - 0.5).to_i64() }
+    min_v + qi.to_f32() * step_v
+}
+
+fn digit_ip(d: i32) -> str {
+    match d {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        _ => "0",
+    }
+}
+
+fn format_uint_ip(n: i32) -> str {
+    if n <= 0 {
+        return "0"
+    }
+    let cur = n
+    let out: str = ""
+    while cur > 0 {
+        let d = cur % 10
+        let ds = digit_ip(d)
+        out = "${ds}${out}"
+        cur = cur / 10
+    }
+    out
+}
+
+fn format_num_ip(v: f32) -> str {
+    let neg = v < 0.0
+    let av = if neg { 0.0 - v } else { v }
+    let scaled = (av * 10.0 + 0.5).to_i64().to_i32()
+    let whole = scaled / 10
+    let frac = scaled % 10
+    let ws = format_uint_ip(whole)
+    let core: str = if frac == 0 {
+        ws
+    } else {
+        let fs = digit_ip(frac)
+        "${ws}.${fs}"
+    }
+    if neg && scaled > 0 { "-${core}" } else { core }
 }
 
 fn pt_in_ip(px: f32, py: f32, rx: f32, ry: f32, rw: f32, rh: f32) -> bool {
@@ -445,6 +504,38 @@ fn tab_slot_rect(ip: InspectorPanelState, idx: u64) -> (f32, f32, f32, f32) {
     (strip_x + vis_idx * sw, strip_y, sw, 28.0)
 }
 
+fn row_is_visible_in_tab(ip: InspectorPanelState, row_idx: u64) -> bool {
+    if row_idx >= ip.rows.len() {
+        return false
+    }
+    let si = ip.rows[row_idx].section_index
+    if si < 0 || si.to_u64() >= ip.sections.len() {
+        return false
+    }
+    let sec = ip.sections[si.to_u64()]
+    sec.tab_index == ip.active_tab && sec.expanded && !ip.rows[row_idx].disabled
+}
+
+fn step_focused_row(ip: InspectorPanelState, dir: i32) -> i32 {
+    let rn = ip.rows.len().to_i32()
+    if rn <= 0 {
+        return -1
+    }
+    let start = if ip.focused_row < 0 || ip.focused_row >= rn {
+        if dir > 0 { -1 } else { rn }
+    } else {
+        ip.focused_row
+    }
+    let cur = start
+    for _ in 0..rn {
+        cur = (cur + dir + rn) % rn
+        if row_is_visible_in_tab(ip, cur.to_u64()) {
+            return cur
+        }
+    }
+    ip.focused_row
+}
+
 pub fn update_inspector_panel(
     mut ip: InspectorPanelState,
     inp: vitro_spike.host.VitroInput,
@@ -589,6 +680,7 @@ pub fn update_inspector_panel_with_env(
                 vitro_spike.spring.retarget(mut ip.sections[su].expand_spring, tgt)
             } else if hov_r >= 0 {
                 ip.pressed_row = hov_r
+                ip.focused_row = hov_r
                 let ru = hov_r.to_u64()
                 if ip.rows[ru].kind == ROW_SLIDER {
                     ip.dragging_slider_row = hov_r
@@ -596,16 +688,19 @@ pub fn update_inspector_panel_with_env(
             }
         }
 
-        // Live slider drag scrub
+        // Live slider drag scrub (Stage 2 G11: snaps to step_val when > 0)
         if ip.dragging_slider_row >= 0 && inp.mouse_down != 0 {
             let ru = ip.dragging_slider_row.to_u64()
             if ru < ip.rows.len() {
-                let ctrl_x = if ip.rtl { bx + 10.0 } else { bx + bw * 0.46 }
-                let ctrl_w = max_ip(bw * 0.48 - 10.0, 48.0)
-                let norm = clamp_ip((inp.mouse_x - ctrl_x) / ctrl_w, 0.0, 1.0)
+                let ctrl_x = if ip.rtl { bx + 12.0 } else { bx + bw * 0.44 }
+                let ctrl_w = max_ip(bw * 0.50 - 44.0, 44.0)
+                let track_x = if ip.rtl { ctrl_x + 32.0 } else { ctrl_x }
+                let norm = clamp_ip((inp.mouse_x - track_x) / ctrl_w, 0.0, 1.0)
                 let eff_norm = if ip.rtl { 1.0 - norm } else { norm }
                 let span = ip.rows[ru].max_val - ip.rows[ru].min_val
-                ip.rows[ru].float_val = clamp_ip(ip.rows[ru].min_val + eff_norm * span, ip.rows[ru].min_val, ip.rows[ru].max_val)
+                let raw_v = ip.rows[ru].min_val + eff_norm * span
+                let snapped_v = round_step_ip(raw_v, ip.rows[ru].min_val, ip.rows[ru].step_val)
+                ip.rows[ru].float_val = clamp_ip(snapped_v, ip.rows[ru].min_val, ip.rows[ru].max_val)
                 ip.just_changed_row_id = ip.rows[ru].id.clone()
             }
         }
@@ -618,6 +713,7 @@ pub fn update_inspector_panel_with_env(
                 ip.active_tab = ip.pressed_tab
                 ip.just_changed_tab = ip.active_tab
                 ip.scroll_y = 0.0
+                ip.focused_row = -1
                 vitro_spike.spring.retarget(mut ip.tab_spring, ip.active_tab.to_f32())
                 vitro_spike.spring.retarget(mut ip.scroll_spring, 0.0)
             } else if ip.pressed_row >= 0 && ip.pressed_row == hov_r {
@@ -628,7 +724,9 @@ pub fn update_inspector_panel_with_env(
                         ip.rows[ru].bool_val = !ip.rows[ru].bool_val
                         ip.just_changed_row_id = ip.rows[ru].id.clone()
                     } else if k == ROW_STEPPER {
-                        let mid = if ip.rtl { bx + 42.0 } else { bx + bw - 44.0 }
+                        let sw_step: f32 = 54.0
+                        let sx_step = if ip.rtl { bx + 12.0 } else { bx + bw - 14.0 - sw_step }
+                        let mid = sx_step + sw_step * 0.5
                         let step = if ip.rows[ru].step_val > 0.0 { ip.rows[ru].step_val } else { 1.0 }
                         let delta = if inp.mouse_x < mid { 0.0 - step } else { step }
                         ip.rows[ru].float_val = clamp_ip(ip.rows[ru].float_val + delta, ip.rows[ru].min_val, ip.rows[ru].max_val)
@@ -645,10 +743,32 @@ pub fn update_inspector_panel_with_env(
             ip.pressed_row = -1
         }
 
-        // 6. Keyboard navigation
+        // 6. Stage 2 (G12): Full keyboard navigation (focused_row stepping, Enter/Space activate, Left/Right tabs or value step)
         if ip.focused {
+            let handled_lr = false
+            if ip.focused_row >= 0 && ip.focused_row.to_u64() < ip.rows.len() {
+                let fru = ip.focused_row.to_u64()
+                let fk = ip.rows[fru].kind
+                if (fk == ROW_SLIDER || fk == ROW_STEPPER) && !ip.rows[fru].disabled {
+                    let sdir: i32 = 0
+                    if inp.key_right != 0 { sdir = if ip.rtl { -1 } else { 1 } }
+                    else if inp.key_left != 0 { sdir = if ip.rtl { 1 } else { -1 } }
+                    if sdir != 0 {
+                        let span = max_ip(ip.rows[fru].max_val - ip.rows[fru].min_val, 0.001)
+                        let step = if ip.rows[fru].step_val > 0.0 { ip.rows[fru].step_val } else { span * 0.05 }
+                        ip.rows[fru].float_val = clamp_ip(
+                            ip.rows[fru].float_val + step * sdir.to_f32(),
+                            ip.rows[fru].min_val,
+                            ip.rows[fru].max_val,
+                        )
+                        ip.just_changed_row_id = ip.rows[fru].id.clone()
+                        handled_lr = true
+                    }
+                }
+            }
+
             let tn = ip.tabs.len().to_i32()
-            if tn > 1 {
+            if !handled_lr && tn > 1 {
                 let tdir: i32 = 0
                 if inp.key_right != 0 { tdir = if ip.rtl { -1 } else { 1 } }
                 else if inp.key_left != 0 { tdir = if ip.rtl { 1 } else { -1 } }
@@ -656,15 +776,32 @@ pub fn update_inspector_panel_with_env(
                     ip.active_tab = (ip.active_tab + tdir + tn) % tn
                     ip.just_changed_tab = ip.active_tab
                     ip.scroll_y = 0.0
+                    ip.focused_row = -1
                     vitro_spike.spring.retarget(mut ip.tab_spring, ip.active_tab.to_f32())
                     vitro_spike.spring.retarget(mut ip.scroll_spring, 0.0)
                 }
             }
+
             if inp.key_down != 0 {
-                scroll_inspector(mut ip, 32.0)
+                ip.focused_row = step_focused_row(ip, 1)
+                scroll_inspector(mut ip, 28.0)
             } else if inp.key_up != 0 {
-                scroll_inspector(mut ip, -32.0)
+                ip.focused_row = step_focused_row(ip, -1)
+                scroll_inspector(mut ip, -28.0)
             }
+
+            if (inp.key_enter != 0 || inp.key_activate != 0) && ip.focused_row >= 0 && ip.focused_row.to_u64() < ip.rows.len() {
+                let fru = ip.focused_row.to_u64()
+                if !ip.rows[fru].disabled {
+                    if ip.rows[fru].kind == ROW_TOGGLE {
+                        ip.rows[fru].bool_val = !ip.rows[fru].bool_val
+                        ip.just_changed_row_id = ip.rows[fru].id.clone()
+                    } else if ip.rows[fru].kind == ROW_ENUM || ip.rows[fru].kind == ROW_COLOR {
+                        ip.just_changed_row_id = ip.rows[fru].id.clone()
+                    }
+                }
+            }
+
             if inp.key_escape != 0 && ip.cfg.dismiss_on_escape {
                 dismiss_inspector(mut ip)
                 ip.just_dismissed = true
@@ -706,6 +843,78 @@ pub fn update_inspector_panel_with_env(
     }
 }
 
+// Stage 2 (G10): SF-style vector glyphs for Inspector tabs
+fn draw_inspector_tab_icon(cx: f32, cy: f32, icon: str, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    if icon == "sliders" || icon == "attributes" {
+        push_ip_rect(cx - 4.5, cy - 3.2, 9.0, 1.2, 0.6, r, g, b, a * 0.85)
+        push_ip_rect(cx - 2.0, cy - 4.2, 2.8, 3.2, 1.4, r, g, b, a)
+        push_ip_rect(cx - 4.5, cy + 2.0, 9.0, 1.2, 0.6, r, g, b, a * 0.85)
+        push_ip_rect(cx + 0.6, cy + 1.0, 2.8, 3.2, 1.4, r, g, b, a)
+    } else if icon == "layout" || icon == "ruler" {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 4.6, y: cy - 3.6, w: 9.2, h: 7.2, radius: 1.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.2, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_ip_rect(cx - 2.2, cy - 3.2, 1.1, 2.6, 0.4, r, g, b, a)
+        push_ip_rect(cx + 0.8, cy - 3.2, 1.1, 2.6, 0.4, r, g, b, a)
+    } else if icon == "effects" || icon == "sparkles" {
+        push_ip_rect(cx - 0.7, cy - 4.4, 1.4, 8.8, 0.7, r, g, b, a)
+        push_ip_rect(cx - 4.4, cy - 0.7, 8.8, 1.4, 0.7, r, g, b, a)
+        push_ip_rect(cx + 2.2, cy - 3.8, 1.8, 1.8, 0.9, r, g, b, a * 0.85)
+    } else if icon == "a11y" || icon == "accessibility" {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 4.5, y: cy - 4.5, w: 9.0, h: 9.0, radius: 4.5,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.2, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_ip_rect(cx - 1.0, cy - 2.8, 2.0, 2.0, 1.0, r, g, b, a)
+        push_ip_rect(cx - 2.8, cy - 0.3, 5.6, 1.2, 0.6, r, g, b, a)
+    } else if icon == "color" || icon == "palette" {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 4.4, y: cy - 4.4, w: 8.8, h: 8.8, radius: 4.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.2, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_ip_rect(cx, cy - 3.4, 3.4, 6.8, 1.7, r, g, b, a * 0.85)
+    } else {
+        // Default info glyph (i inside circle)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 4.4, y: cy - 4.4, w: 8.8, h: 8.8, radius: 4.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.2, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_ip_rect(cx - 0.7, cy - 2.6, 1.4, 1.4, 0.7, r, g, b, a)
+        push_ip_rect(cx - 0.7, cy - 0.4, 1.4, 3.2, 0.7, r, g, b, a)
+    }
+}
+
+// Stage 2 (G12): Authentic macOS disclosure chevron (> collapsed -> v expanded)
+fn draw_disclosure_chevron(cx: f32, cy: f32, open_t: f32, rtl: bool, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    if open_t > 0.5 {
+        // Downward chevron (v)
+        push_ip_rect(cx - 3.2, cy - 1.6, 1.4, 1.4, 0.5, r, g, b, a)
+        push_ip_rect(cx - 2.0, cy - 0.4, 1.4, 1.4, 0.5, r, g, b, a)
+        push_ip_rect(cx - 0.7, cy + 0.8, 1.4, 1.4, 0.5, r, g, b, a)
+        push_ip_rect(cx + 0.6, cy - 0.4, 1.4, 1.4, 0.5, r, g, b, a)
+        push_ip_rect(cx + 1.8, cy - 1.6, 1.4, 1.4, 0.5, r, g, b, a)
+    } else if rtl {
+        // Left-pointing chevron (<) in RTL
+        push_ip_rect(cx + 1.2, cy - 3.0, 1.4, 1.4, 0.5, r, g, b, a)
+        push_ip_rect(cx, cy - 1.8, 1.4, 1.4, 0.5, r, g, b, a)
+        push_ip_rect(cx - 1.2, cy - 0.7, 1.4, 1.4, 0.5, r, g, b, a)
+        push_ip_rect(cx, cy + 0.4, 1.4, 1.4, 0.5, r, g, b, a)
+        push_ip_rect(cx + 1.2, cy + 1.6, 1.4, 1.4, 0.5, r, g, b, a)
+    } else {
+        // Right-pointing chevron (>)
+        push_ip_rect(cx - 1.8, cy - 3.0, 1.4, 1.4, 0.5, r, g, b, a)
+        push_ip_rect(cx - 0.6, cy - 1.8, 1.4, 1.4, 0.5, r, g, b, a)
+        push_ip_rect(cx + 0.6, cy - 0.7, 1.4, 1.4, 0.5, r, g, b, a)
+        push_ip_rect(cx - 0.6, cy + 0.4, 1.4, 1.4, 0.5, r, g, b, a)
+        push_ip_rect(cx - 1.8, cy + 1.6, 1.4, 1.4, 0.5, r, g, b, a)
+    }
+}
+
 pub fn draw_inspector_panel(
     ip: InspectorPanelState,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
@@ -728,7 +937,8 @@ pub fn draw_inspector_panel_with_env(
     let (rx, ry, rw, rh) = inspector_panel_rect(ip)
     vitro_spike.meta.register_node(mut reg, ip.id, "InspectorPanel", rx, ry, rw, rh)
 
-    let rad = clamp_ip(ip.cfg.corner_radius, 8.0, 28.0)
+    let is_floating = ip.cfg.presentation_mode == INSPECTOR_MODE_FLOATING
+    let rad = clamp_ip(if is_floating { max_ip(ip.cfg.corner_radius, 18.0) } else { ip.cfg.corner_radius }, 8.0, 28.0)
     let hov = clamp_ip(ip.hover_spring.value, 0.0, 1.0)
     let prs = clamp_ip(ip.press_spring.value, 0.0, 1.0)
     let foc = clamp_ip(ip.focus_spring.value, 0.0, 1.0)
@@ -744,9 +954,19 @@ pub fn draw_inspector_panel_with_env(
     }
     let is_clear = preset == vitro_spike.material.MATERIAL_CLEAR
 
-    // 1. Tahoe Liquid Glass Panel Shell
-    vitro_spike.material.push_glass_shadow(rx, ry, rw, rh, rad, hov * 0.28, prs * 0.2, ip.cfg.disabled, is_clear, env)
-    let mat = vitro_spike.material.resolve_adaptive_material(preset, glass_cfg, vis_t, prs * 0.2, hov * 0.28, foc, env)
+    let eff_tr: f32 = if ip.use_custom_tint { ip.tint_r } else { 0.14 }
+    let eff_tg: f32 = if ip.use_custom_tint { ip.tint_g } else { 0.50 }
+    let eff_tb: f32 = if ip.use_custom_tint { ip.tint_b } else { 1.00 }
+
+    // 1. Tahoe Liquid Glass Panel Shell (elevated shadow in FloatingOverlay mode)
+    let float_boost: f32 = if is_floating { 0.25 } else { 0.0 }
+    vitro_spike.material.push_glass_shadow(rx, ry, rw, rh, rad, clamp_ip(hov * 0.28 + float_boost, 0.0, 1.0), prs * 0.2, ip.cfg.disabled, is_clear, env)
+    let mat0 = vitro_spike.material.resolve_adaptive_material(preset, glass_cfg, vis_t, prs * 0.2, hov * 0.28, foc, env)
+    let mat = if ip.use_custom_tint {
+        vitro_spike.material.with_tint(mat0, eff_tr, eff_tg, eff_tb)
+    } else {
+        mat0
+    }
     let pill = vitro_spike.material.build_pill(
         mat, rx + rw * 0.5, ry + rh * 0.5, rw * 0.5, rh * 0.5, rad,
         prs * 0.2, hov * 0.28, foc, eff_k, sel_i, if ip.cfg.disabled { 1 } else { 0 },
@@ -754,7 +974,7 @@ pub fn draw_inspector_panel_with_env(
     pill.group_id = if ip.group_id > 0 { ip.group_id } else { 0 }
     vitro_spike.host.VitroHost.push_pill(pill)
     vitro_spike.material.push_material_veil(mat, rx, ry, rw, rh, rad, vis_t, 1.0)
-    vitro_spike.material.push_specular_rim(rx, ry, rw, rh, rad, mat.rim_intensity, hov * 0.28, prs * 0.25, ip.cfg.disabled, env)
+    vitro_spike.material.push_specular_rim(rx, ry, rw, rh, rad, mat.rim_intensity * (if is_floating { 1.12 } else { 1.0 }), hov * 0.28, prs * 0.25, ip.cfg.disabled, env)
     if !ip.cfg.disabled {
         vitro_spike.material.push_pointer_shimmer(rx, ry, rw, rh, ip.ptr_norm_x, ip.ptr_norm_y, hov * 0.35, prs * 0.3, env)
     }
@@ -764,7 +984,7 @@ pub fn draw_inspector_panel_with_env(
     let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
     let (dr, dg, db, da) = vitro_spike.material.adaptive_divider_rgba(env)
     let (hw_r, hw_g, hw_b, hw_a) = vitro_spike.material.adaptive_hover_wash_rgba(env)
-    let (acc_r, acc_g, acc_b) = vitro_spike.material.adaptive_active_accent_rgb(ip.tint_r, ip.tint_g, ip.tint_b, env)
+    let (acc_r, acc_g, acc_b) = vitro_spike.material.adaptive_active_accent_rgb(eff_tr, eff_tg, eff_tb, env)
     let ink_a = vis_t * (if ip.cfg.disabled { 0.40 } else { 0.96 })
 
     // Resize sash subtle grab indicator
@@ -773,7 +993,7 @@ pub fn draw_inspector_panel_with_env(
         push_ip_rect(sx, ry + rh * 0.5 - 24.0, 2.5, 48.0, 1.25, acc_r, acc_g, acc_b, 0.78 * vis_t)
     }
 
-    // 2. Inspector Header + Close Button
+    // 2. Inspector Header + Authentic Stepped-Diagonal X Close Button
     if ip.cfg.show_header {
         let h_scale: f32 = 1.12
         let cap = vitro_spike.font_metrics.text_cap_height_for(ip.font_family, h_scale)
@@ -791,13 +1011,23 @@ pub fn draw_inspector_panel_with_env(
             if ip.hovered_close || ip.pressed_close {
                 push_ip_rect(cx, cy, 20.0, 20.0, 10.0, hw_r, hw_g, hw_b, if ip.pressed_close { 0.30 } else { hw_a })
             }
-            push_ip_rect(cx + 6.0, cy + 9.3, 8.0, 1.4, 0.7, sec_r, sec_g, sec_b, ink_a)
-            push_ip_rect(cx + 9.3, cy + 6.0, 1.4, 8.0, 0.7, sec_r, sec_g, sec_b, ink_a)
+            // Stage 2 (G12): Stepped-diagonal X close icon
+            let mcx = cx + 10.0
+            let mcy = cy + 10.0
+            push_ip_rect(mcx - 3.2, mcy - 3.2, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, ink_a)
+            push_ip_rect(mcx - 1.9, mcy - 1.9, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, ink_a)
+            push_ip_rect(mcx - 0.75, mcy - 0.75, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, ink_a)
+            push_ip_rect(mcx + 0.4, mcy + 0.4, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, ink_a)
+            push_ip_rect(mcx + 1.7, mcy + 1.7, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, ink_a)
+            push_ip_rect(mcx + 1.7, mcy - 3.2, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, ink_a)
+            push_ip_rect(mcx + 0.4, mcy - 1.9, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, ink_a)
+            push_ip_rect(mcx - 1.9, mcy + 0.4, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, ink_a)
+            push_ip_rect(mcx - 3.2, mcy + 1.7, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, ink_a)
         }
         push_ip_rect(rx + 10.0, ry + 37.0, max_ip(rw - 20.0, 0.0), 1.0, 0.5, dr, dg, db, da * vis_t)
     }
 
-    // 3. Segmented LiquidLens Inspector Tab Bar
+    // 3. Segmented LiquidLens Inspector Tab Bar (Stage 2 G10: SF-style vector tab glyphs)
     let tn = ip.tabs.len()
     if ip.cfg.show_tabs && tn > 0 {
         let (t0x, t0y, _, t0h) = tab_slot_rect(ip, 0)
@@ -828,18 +1058,33 @@ pub fn draw_inspector_panel_with_env(
         vitro_spike.host.VitroHost.push_pill(lp)
         push_ip_rect(lx, ly, lw, lh, lh * 0.5, acc_r, acc_g, acc_b, 0.22 * vis_t)
 
-        let l_scale: f32 = 0.88
+        let l_scale: f32 = 0.86
         let cap = vitro_spike.font_metrics.text_cap_height_for(ip.font_family, l_scale)
         let opt = vitro_spike.font_metrics.text_optical_y_offset_for(ip.font_family, l_scale)
         for i in 0..tn {
             let (tx, ty, tw, th) = tab_slot_rect(ip, i)
             let is_act = ip.active_tab == i.to_i32()
-            let lbl = vitro_spike.font_metrics.truncate_text_for(ip.font_family, l_scale, ip.tabs[i].label, max_ip(tw - 8.0, 16.0))
-            let mlw = vitro_spike.font_metrics.measure_text_width_for(ip.font_family, l_scale, lbl)
             let cr = if is_act { acc_r } else { sec_r }
             let cg = if is_act { acc_g } else { sec_g }
             let cb = if is_act { acc_b } else { sec_b }
-            vitro_spike.host.draw_text(tx + (tw - mlw) * 0.5, ty + (th - cap) * 0.5 + opt, l_scale, lbl, cr, cg, cb, ink_a)
+            let has_ic = ip.tabs[i].icon.len() > 0
+            if has_ic && tw < 68.0 {
+                // Compact icon-only inspector tab slot (macOS Xcode/Pages style)
+                draw_inspector_tab_icon(tx + tw * 0.5, ty + th * 0.5, ip.tabs[i].icon, cr, cg, cb, ink_a)
+            } else if has_ic {
+                let lbl = vitro_spike.font_metrics.truncate_text_for(ip.font_family, l_scale, ip.tabs[i].label, max_ip(tw - 24.0, 16.0))
+                let mlw = vitro_spike.font_metrics.measure_text_width_for(ip.font_family, l_scale, lbl)
+                let combo_w = 13.0 + mlw
+                let start_x = tx + (tw - combo_w) * 0.5
+                let ic_x = if ip.rtl { start_x + mlw + 7.5 } else { start_x + 5.0 }
+                let txt_x = if ip.rtl { start_x } else { start_x + 13.0 }
+                draw_inspector_tab_icon(ic_x, ty + th * 0.5, ip.tabs[i].icon, cr, cg, cb, ink_a)
+                vitro_spike.host.draw_text(txt_x, ty + (th - cap) * 0.5 + opt, l_scale, lbl, cr, cg, cb, ink_a)
+            } else {
+                let lbl = vitro_spike.font_metrics.truncate_text_for(ip.font_family, l_scale, ip.tabs[i].label, max_ip(tw - 8.0, 16.0))
+                let mlw = vitro_spike.font_metrics.measure_text_width_for(ip.font_family, l_scale, lbl)
+                vitro_spike.host.draw_text(tx + (tw - mlw) * 0.5, ty + (th - cap) * 0.5 + opt, l_scale, lbl, cr, cg, cb, ink_a)
+            }
         }
         let _ = t0x
     }
@@ -864,16 +1109,11 @@ pub fn draw_inspector_panel_with_env(
             if is_shov {
                 push_ip_rect(bx + 4.0, cur_y, bw - 8.0, 26.0, 7.0, hw_r, hw_g, hw_b, hw_a * vis_t)
             }
-            // Disclosure chevron glyph (rotates smoothly via chevron_spring)
+            // Stage 2 (G12): Authentic macOS disclosure chevron (> -> v)
             let ch_t = clamp_ip(ip.sections[s].chevron_spring.value, 0.0, 1.0)
             let ch_x = if ip.rtl { bx + bw - 16.0 } else { bx + 14.0 }
             let ch_y = cur_y + 13.0
-            if ch_t > 0.5 {
-                push_ip_rect(ch_x - 3.5, ch_y - 0.8, 7.0, 1.6, 0.8, sec_r, sec_g, sec_b, ink_a)
-            } else {
-                push_ip_rect(ch_x - 0.8, ch_y - 3.5, 1.6, 7.0, 0.8, sec_r, sec_g, sec_b, ink_a)
-                push_ip_rect(ch_x - 3.5, ch_y - 0.8, 7.0, 1.6, 0.8, sec_r, sec_g, sec_b, ink_a)
-            }
+            draw_disclosure_chevron(ch_x, ch_y, ch_t, ip.rtl, sec_r, sec_g, sec_b, ink_a)
 
             let stitle = vitro_spike.font_metrics.truncate_text_for(ip.font_family, sec_scale, ip.sections[s].title, max_ip(bw - 38.0, 32.0))
             let stw = vitro_spike.font_metrics.measure_text_width_for(ip.font_family, sec_scale, stitle)
@@ -888,17 +1128,21 @@ pub fn draw_inspector_panel_with_env(
                         let row = ip.rows[r]
                         let row_h = 30.0 * exp
                         let ra = ink_a * exp * (if row.disabled { 0.42 } else { 1.0 })
+                        let is_row_foc = ip.focused && ip.focused_row == r.to_i32()
                         if ip.hovered_row == r.to_i32() {
                             push_ip_rect(bx + 6.0, cur_y + 1.0, bw - 12.0, max_ip(row_h - 2.0, 4.0), 7.0, hw_r, hw_g, hw_b, hw_a * exp * vis_t)
                         }
-                        let lbl_max = max_ip(bw * 0.44 - 12.0, 36.0)
+                        if is_row_foc {
+                            vitro_spike.material.push_focus_ring(bx + 6.0, cur_y + 1.0, bw - 12.0, max_ip(row_h - 2.0, 4.0), 7.0, exp * vis_t, false, env)
+                        }
+                        let lbl_max = max_ip(bw * 0.42 - 12.0, 36.0)
                         let rlbl = vitro_spike.font_metrics.truncate_text_for(ip.font_family, row_scale, row.label, lbl_max)
                         let rlw = vitro_spike.font_metrics.measure_text_width_for(ip.font_family, row_scale, rlbl)
                         let rlx = if ip.rtl { bx + bw - 14.0 - rlw } else { bx + 14.0 }
                         vitro_spike.host.draw_text(rlx, cur_y + (row_h - row_cap) * 0.5 + row_opt, row_scale, rlbl, sec_r, sec_g, sec_b, ra)
 
-                        let ctrl_x = if ip.rtl { bx + 12.0 } else { bx + bw * 0.46 }
-                        let ctrl_w = max_ip(bw * 0.48 - 12.0, 48.0)
+                        let ctrl_x = if ip.rtl { bx + 12.0 } else { bx + bw * 0.44 }
+                        let ctrl_w = max_ip(bw * 0.50 - 12.0, 48.0)
                         let mid_y = cur_y + row_h * 0.5
 
                         if row.kind == ROW_TOGGLE {
@@ -911,28 +1155,71 @@ pub fn draw_inspector_panel_with_env(
                             } else {
                                 push_ip_rect(tx, ty, tw, th, th * 0.5, dr, dg, db, 0.65 * exp * vis_t)
                             }
-                            let kx = if row.bool_val { tx + tw - 16.0 } else { tx + 2.0 }
-                            push_ip_rect(kx, ty + 2.0, 14.0, 14.0, 7.0, 1.0, 1.0, 1.0, 0.96 * exp * vis_t)
+                            // Stage 2 (G11): LENS_ROLE_THUMB elongation on press per WWDC25 Meet Liquid Glass
+                            let is_tprs = ip.pressed_row == r.to_i32()
+                            let kw: f32 = if is_tprs { 18.0 } else { 14.0 }
+                            let kx = if row.bool_val { tx + tw - kw - 2.0 } else { tx + 2.0 }
+                            if is_tprs {
+                                vitro_spike.material.push_lens_lift_shadow(kx + kw * 0.5, mid_y, kw, 14.0, 7.0, 0.85, row.disabled, env)
+                                let tl_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
+                                    vitro_spike.material.LENS_ROLE_THUMB, 0.90, glass_cfg, exp * vis_t, 0.5, 0.0, 0.0, env,
+                                )
+                                let tlp = vitro_spike.material.build_pill(
+                                    tl_mat, kx + kw * 0.5, mid_y, kw * 0.5, 7.0, 7.0, 0.5, 0.0, 0.0, 0.0, 0, 0,
+                                )
+                                vitro_spike.host.VitroHost.push_pill(tlp)
+                            } else {
+                                push_ip_rect(kx, ty + 2.0, kw, 14.0, 7.0, 1.0, 1.0, 1.0, 0.96 * exp * vis_t)
+                            }
                         } else if row.kind == ROW_SLIDER {
                             let span = max_ip(row.max_val - row.min_val, 0.0001)
                             let frac = clamp_ip((row.float_val - row.min_val) / span, 0.0, 1.0)
-                            push_ip_rect(ctrl_x, mid_y - 2.0, ctrl_w, 4.0, 2.0, dr, dg, db, 0.65 * exp * vis_t)
-                            let fill_w = ctrl_w * frac
-                            let fx = if ip.rtl { ctrl_x + ctrl_w - fill_w } else { ctrl_x }
+                            let sl_w = max_ip(ctrl_w - 32.0, 44.0)
+                            let track_x = if ip.rtl { ctrl_x + 32.0 } else { ctrl_x }
+                            push_ip_rect(track_x, mid_y - 2.0, sl_w, 4.0, 2.0, dr, dg, db, 0.65 * exp * vis_t)
+                            let fill_w = sl_w * frac
+                            let fx = if ip.rtl { track_x + sl_w - fill_w } else { track_x }
                             push_ip_rect(fx, mid_y - 2.0, fill_w, 4.0, 2.0, acc_r, acc_g, acc_b, 0.92 * exp * vis_t)
-                            let knob_x = if ip.rtl { ctrl_x + ctrl_w - fill_w - 6.0 } else { ctrl_x + fill_w - 6.0 }
-                            push_ip_rect(knob_x, mid_y - 6.0, 12.0, 12.0, 6.0, 1.0, 1.0, 1.0, 0.96 * exp * vis_t)
+                            let knob_cx = if ip.rtl { track_x + sl_w - fill_w } else { track_x + fill_w }
+                            // Stage 2 (G11): Interactive Liquid Glass lens thumb while dragging slider
+                            let is_drag = ip.dragging_slider_row == r.to_i32()
+                            if is_drag {
+                                vitro_spike.material.push_lens_lift_shadow(knob_cx, mid_y, 20.0, 14.0, 7.0, 1.0, row.disabled, env)
+                                let sl_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
+                                    vitro_spike.material.LENS_ROLE_THUMB, 1.0, glass_cfg, exp * vis_t, 0.6, 0.2, 0.0, env,
+                                )
+                                let slp = vitro_spike.material.build_pill(
+                                    sl_mat, knob_cx, mid_y, 10.0, 7.0, 7.0, 0.6, 0.2, 0.0, 0.0, 0, 0,
+                                )
+                                vitro_spike.host.VitroHost.push_pill(slp)
+                            } else {
+                                push_ip_rect(knob_cx - 6.0, mid_y - 6.0, 12.0, 12.0, 6.0, 1.0, 1.0, 1.0, 0.96 * exp * vis_t)
+                            }
+                            let val_s = format_num_ip(row.float_val)
+                            let vw = vitro_spike.font_metrics.measure_text_width_for(ip.font_family, 0.82, val_s)
+                            let vx = if ip.rtl { ctrl_x } else { ctrl_x + ctrl_w - vw }
+                            vitro_spike.host.draw_text(vx, cur_y + (row_h - row_cap) * 0.5 + row_opt, 0.82, val_s, sec_r, sec_g, sec_b, ra)
                         } else if row.kind == ROW_STEPPER {
-                            let sw: f32 = 58.0
-                            let sx = if ip.rtl { ctrl_x } else { ctrl_x + ctrl_w - sw }
-                            push_ip_rect(sx, mid_y - 10.0, sw, 20.0, 6.0, hw_r, hw_g, hw_b, 0.22 * exp * vis_t)
-                            push_ip_rect(sx + 8.0, mid_y - 0.7, 7.0, 1.4, 0.7, fg_r, fg_g, fg_b, ra)
-                            push_ip_rect(sx + sw * 0.5 - 0.5, mid_y - 6.0, 1.0, 12.0, 0.5, dr, dg, db, da * exp)
-                            push_ip_rect(sx + sw - 15.0, mid_y - 0.7, 7.0, 1.4, 0.7, fg_r, fg_g, fg_b, ra)
-                            push_ip_rect(sx + sw - 12.2, mid_y - 3.5, 1.4, 7.0, 0.7, fg_r, fg_g, fg_b, ra)
+                            let sw_s: f32 = 54.0
+                            let sx = if ip.rtl { ctrl_x } else { ctrl_x + ctrl_w - sw_s }
+                            push_ip_rect(sx, mid_y - 10.0, sw_s, 20.0, 6.0, hw_r, hw_g, hw_b, 0.22 * exp * vis_t)
+                            push_ip_rect(sx + 7.0, mid_y - 0.7, 7.0, 1.4, 0.7, fg_r, fg_g, fg_b, ra)
+                            push_ip_rect(sx + sw_s * 0.5 - 0.5, mid_y - 6.0, 1.0, 12.0, 0.5, dr, dg, db, da * exp)
+                            push_ip_rect(sx + sw_s - 14.0, mid_y - 0.7, 7.0, 1.4, 0.7, fg_r, fg_g, fg_b, ra)
+                            push_ip_rect(sx + sw_s - 11.2, mid_y - 3.5, 1.4, 7.0, 0.7, fg_r, fg_g, fg_b, ra)
+                            // Stage 2 (G11): Live numeric value readout beside stepper
+                            let st_val = format_num_ip(row.float_val)
+                            let svw = vitro_spike.font_metrics.measure_text_width_for(ip.font_family, 0.86, st_val)
+                            let svx = if ip.rtl { sx + sw_s + 6.0 } else { max_ip(ctrl_x, sx - svw - 6.0) }
+                            vitro_spike.host.draw_text(svx, cur_y + (row_h - row_cap) * 0.5 + row_opt, 0.86, st_val, fg_r, fg_g, fg_b, ra)
                         } else if row.kind == ROW_COLOR {
                             let sw_x = if ip.rtl { ctrl_x } else { ctrl_x + ctrl_w - 22.0 }
-                            push_ip_rect(sw_x, mid_y - 8.0, 22.0, 16.0, 5.0, row.color_r, row.color_g, row.color_b, 0.96 * exp * vis_t)
+                            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                                x: sw_x, y: mid_y - 8.0, w: 22.0, h: 16.0, radius: 5.0,
+                                r: row.color_r, g: row.color_g, b: row.color_b, a: 0.96 * exp * vis_t,
+                                border_px: 0.75, br: fg_r, bg: fg_g, bb: fg_b, ba: 0.25 * exp * vis_t,
+                                _pad0: 0.0, _pad1: 0.0,
+                            })
                             if row.str_val.len() > 0 {
                                 let vx = if ip.rtl { sw_x + 28.0 } else { ctrl_x }
                                 vitro_spike.host.draw_text(vx, cur_y + (row_h - row_cap) * 0.5 + row_opt, 0.86, row.str_val, fg_r, fg_g, fg_b, ra)
@@ -942,11 +1229,15 @@ pub fn draw_inspector_panel_with_env(
                             let pill_bg = row.kind == ROW_ENUM
                             if pill_bg {
                                 push_ip_rect(ctrl_x, mid_y - 10.0, ctrl_w, 20.0, 6.0, hw_r, hw_g, hw_b, 0.18 * exp * vis_t)
+                                // Subtle macOS up/down picker chevron
+                                let pcx = if ip.rtl { ctrl_x + 8.0 } else { ctrl_x + ctrl_w - 9.0 }
+                                push_ip_rect(pcx - 2.0, mid_y - 3.2, 4.0, 1.1, 0.5, sec_r, sec_g, sec_b, ra * 0.85)
+                                push_ip_rect(pcx - 2.0, mid_y + 2.1, 4.0, 1.1, 0.5, sec_r, sec_g, sec_b, ra * 0.85)
                             }
-                            let val_txt = vitro_spike.font_metrics.truncate_text_for(ip.font_family, 0.88, row.str_val, max_ip(ctrl_w - 12.0, 24.0))
+                            let val_txt = vitro_spike.font_metrics.truncate_text_for(ip.font_family, 0.88, row.str_val, max_ip(ctrl_w - 18.0, 24.0))
                             let vw = vitro_spike.font_metrics.measure_text_width_for(ip.font_family, 0.88, val_txt)
                             let vx = if pill_bg {
-                                ctrl_x + (ctrl_w - vw) * 0.5
+                                ctrl_x + (ctrl_w - vw - 6.0) * 0.5
                             } else if ip.rtl {
                                 ctrl_x
                             } else {
@@ -965,11 +1256,12 @@ pub fn draw_inspector_panel_with_env(
 
     vitro_spike.host.VitroHost.clear_ui_clip()
 
-    // SwiftUI scrollEdgeEffectStyle soft/hard top & bottom fades
+    // Stage 2 (G9): SwiftUI scrollEdgeEffectStyle soft/hard BOTH top (edge=0) & bottom (edge=1) fades
     let max_s = inspector_max_scroll(ip)
     if max_s > 1.0 && ip.cfg.scroll_edge_style != vitro_spike.material.SCROLL_EDGE_NONE {
         let top_amt = clamp_ip(ip.scroll_spring.value / 24.0, 0.0, 1.0)
         let bot_amt = clamp_ip((max_s - ip.scroll_spring.value) / 24.0, 0.0, 1.0)
         vitro_spike.material.push_scroll_edge_effect(0, ip.cfg.scroll_edge_style, bx, by, bw, bh, top_amt, env)
+        vitro_spike.material.push_scroll_edge_effect(1, ip.cfg.scroll_edge_style, bx, by, bw, bh, bot_amt, env)
     }
 }

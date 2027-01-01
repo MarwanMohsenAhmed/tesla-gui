@@ -1,15 +1,18 @@
 namespace vitro_spike.title_bar
 
-// Component #30a: TitleBar (Catalog Round 5 Stage 1 — macOS 26 Tahoe Liquid Glass & SwiftUI HIG)
+// Component #30a: TitleBar (Catalog Round 5 Stage 2 — macOS 26 Tahoe Liquid Glass Twin)
 // - SwiftUI .windowStyle(.titleBar) / .windowToolbarStyle: Unified (52px), Compact (38px),
 //   Expanded (68px), and HiddenTitle (40px) styles with spring-animated height morphing,
-// - Authentic macOS traffic-light window controls (Close red, Minimize yellow, Zoom green) with
-//   12px diameter, 8px spacing, synchronized hover glyph reveal (x / - / +), unsaved document dirty
-//   dot, and inactive-window desaturation,
-// - Document proxy vector icon, centered or leading title + subtitle with optical vertical centering
-//   and tail ellipsis truncation,
-// - Trailing concentric Liquid Glass accessory action pills with SF-style vector glyphs, active tint,
-//   and live Cmd/Ctrl keyboard shortcut routing,
+// - Authentic macOS 26 Tahoe traffic-light window controls (Close red, Minimize yellow, Zoom green)
+//   with 12px diameter, 8px spacing, top-edge specular crescent, synchronized stepped-diagonal x / - /
+//   opposing fullscreen corner arrows reveal, unsaved document dirty dot (preserved when inactive),
+//   and inactive-window desaturation,
+// - Inactive-window chromatic recession (dimmed specular rim, veil, and zero pointer shimmer),
+// - Document proxy vector icon, centered or leading title + clamped subtitle with optical vertical
+//   centering and tail ellipsis truncation,
+// - Trailing concentric Liquid Glass toolbar accessory pill group bezel with adaptive selection
+//   backing, press lift shadow, SF-style vector glyphs, custom .tint(_:), and Cmd/Ctrl shortcuts,
+// - Scroll-edge legibility scrim (scrollEdgeEffectStyle) when content scrolls beneath the TitleBar,
 // - Window drag region (drag_delta_x/y) and double-click-to-zoom detection on empty chrome,
 // - Full GlassEffectContainer / glassEffectUnion morphing, tight damage_rect, and 0 idle GPU wakeups,
 // - Full Accessibility: light/dark backdrop polarity, Reduce Transparency, Increase Contrast,
@@ -77,6 +80,8 @@ pub struct TitleBarState {
     pub tint_g: f32,
     pub tint_b: f32,
     pub rtl: bool,
+    pub scroll_edge_amount: f32,    // Stage 2: 0.0..1.0 intensity when content scrolls beneath TitleBar
+    pub scroll_edge_style: i32,     // Stage 2: SCROLL_EDGE_SOFT / HARD / NONE
 }
 
 fn clamp_tb(v: f32, lo: f32, hi: f32) -> f32 {
@@ -191,6 +196,8 @@ pub fn title_bar_new(
         tint_g: 0.50,
         tint_b: 1.00,
         rtl: false,
+        scroll_edge_amount: 0.0,
+        scroll_edge_style: vitro_spike.material.SCROLL_EDGE_SOFT,
     }
 }
 
@@ -217,6 +224,11 @@ pub fn set_title_bar_tint(mut tb: TitleBarState, use_custom: bool, r: f32, g: f3
 
 pub fn set_title_bar_rtl(mut tb: TitleBarState, rtl: bool) {
     tb.rtl = rtl
+}
+
+pub fn set_title_bar_scroll_edge(mut tb: TitleBarState, amount: f32, style: i32) {
+    tb.scroll_edge_amount = clamp_tb(amount, 0.0, 1.0)
+    tb.scroll_edge_style = style
 }
 
 pub fn set_title_bar_style(mut tb: TitleBarState, style: i32) {
@@ -289,6 +301,30 @@ fn action_pill_width(act: TitleBarAction, font_family: i32) -> f32 {
         let icon_w: f32 = if act.icon.len() > 0 { 16.0 } else { 0.0 }
         clamp_tb(tw + icon_w + 18.0, 34.0, 120.0)
     }
+}
+
+fn action_group_rect(tb: TitleBarState) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, bh) = title_bar_bounds(tb)
+    let ph = min_tb(28.0, bh - 10.0)
+    let py = by + (bh - ph) * 0.5
+    let n = tb.actions.len()
+    let gap: f32 = 6.0
+    let edge_pad: f32 = 12.0
+
+    let total_w: f32 = 0.0
+    for i in 0..n {
+        total_w += action_pill_width(tb.actions[i], tb.font_family)
+        if i + 1 < n {
+            total_w += gap
+        }
+    }
+
+    let start_x: f32 = if tb.rtl {
+        bx + edge_pad
+    } else {
+        bx + bw - edge_pad - total_w
+    }
+    (start_x - 3.0, py - 2.0, total_w + 6.0, ph + 4.0)
 }
 
 fn action_pill_rect(tb: TitleBarState, idx: u64) -> (f32, f32, f32, f32) {
@@ -542,24 +578,39 @@ pub fn update_title_bar_with_env(
     vitro_spike.spring.step(mut tb.merge_spring, dt)
 }
 
+// Stage 2 (G1): Authentic macOS 26 Tahoe stepped-diagonal X (Close), crisp minus (Minimize),
+// and opposing diagonal fullscreen corner triangles (Zoom).
 fn draw_traffic_light_glyph(cx: f32, cy: f32, ctrl: i32, alpha: f32) needs { vitro_spike.host.VitroHost } {
     if alpha <= 0.04 {
         return
     }
-    let gr: f32 = 0.24
-    let gg: f32 = 0.08
-    let gb: f32 = 0.06
     if ctrl == TRAFFIC_CLOSE {
-        // Crisp X vector glyph
-        push_tb_rect(cx - 2.6, cy - 0.65, 5.2, 1.3, 0.65, gr, gg, gb, alpha)
-        push_tb_rect(cx - 0.65, cy - 2.6, 1.3, 5.2, 0.65, gr, gg, gb, alpha)
+        let gr: f32 = 0.28
+        let gg: f32 = 0.05
+        let gb: f32 = 0.04
+        // Stepped diagonal X (5 micro-steps along both diagonals)
+        push_tb_rect(cx - 2.6, cy - 2.6, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_tb_rect(cx - 1.6, cy - 1.6, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_tb_rect(cx - 0.7, cy - 0.7, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_tb_rect(cx + 0.2, cy + 0.2, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_tb_rect(cx + 1.2, cy + 1.2, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_tb_rect(cx + 1.2, cy - 2.6, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_tb_rect(cx + 0.2, cy - 1.6, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_tb_rect(cx - 1.6, cy + 0.2, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
+        push_tb_rect(cx - 2.6, cy + 1.2, 1.4, 1.4, 0.5, gr, gg, gb, alpha)
     } else if ctrl == TRAFFIC_MINIMIZE {
-        // Crisp minus bar
-        push_tb_rect(cx - 3.0, cy - 0.65, 6.0, 1.3, 0.65, 0.36, 0.22, 0.02, alpha)
+        push_tb_rect(cx - 3.2, cy - 0.65, 6.4, 1.3, 0.65, 0.36, 0.22, 0.02, alpha)
     } else if ctrl == TRAFFIC_ZOOM {
-        // Crisp expand arrows / plus glyph
-        push_tb_rect(cx - 2.8, cy - 0.65, 5.6, 1.3, 0.65, 0.04, 0.30, 0.08, alpha)
-        push_tb_rect(cx - 0.65, cy - 2.8, 1.3, 5.6, 0.65, 0.04, 0.30, 0.08, alpha)
+        let zr: f32 = 0.03
+        let zg: f32 = 0.28
+        let zb: f32 = 0.06
+        // Opposing diagonal fullscreen arrows (top-left & bottom-right L-wedges)
+        push_tb_rect(cx - 2.8, cy - 2.8, 3.0, 1.2, 0.4, zr, zg, zb, alpha)
+        push_tb_rect(cx - 2.8, cy - 2.8, 1.2, 3.0, 0.4, zr, zg, zb, alpha)
+        push_tb_rect(cx - 1.9, cy - 1.9, 1.2, 1.2, 0.4, zr, zg, zb, alpha * 0.9)
+        push_tb_rect(cx - 0.2, cy + 1.6, 3.0, 1.2, 0.4, zr, zg, zb, alpha)
+        push_tb_rect(cx + 1.6, cy - 0.2, 1.2, 3.0, 0.4, zr, zg, zb, alpha)
+        push_tb_rect(cx + 0.7, cy + 0.7, 1.2, 1.2, 0.4, zr, zg, zb, alpha * 0.9)
     }
 }
 
@@ -625,7 +676,8 @@ pub fn draw_title_bar_with_env(
     vitro_spike.meta.register_node(mut reg, tb.id, "TitleBar", bx, by, bw, bh)
 
     let rad = clamp_tb(tb.cfg.corner_radius, 0.0, bh * 0.5)
-    let hov = clamp_tb(tb.hover_spring.value, 0.0, 1.0)
+    let active_mul: f32 = if tb.cfg.window_active { 1.0 } else { 0.55 }
+    let hov = clamp_tb(tb.hover_spring.value, 0.0, 1.0) * active_mul
     let prs = clamp_tb(tb.press_spring.value, 0.0, 1.0)
     let foc = clamp_tb(tb.focus_spring.value, 0.0, 1.0)
     let th_v = clamp_tb(tb.traffic_hover_spring.value, 0.0, 1.0)
@@ -640,9 +692,13 @@ pub fn draw_title_bar_with_env(
     }
     let is_clear = preset == vitro_spike.material.MATERIAL_CLEAR
 
-    // 1. Adaptive Liquid Glass TitleBar Chrome Shell
-    vitro_spike.material.push_glass_shadow(bx, by, bw, bh, rad, hov * 0.35, prs * 0.25, tb.cfg.disabled, is_clear, env)
-    let mat = vitro_spike.material.resolve_adaptive_material(
+    let eff_tr: f32 = if tb.use_custom_tint { tb.tint_r } else { 0.14 }
+    let eff_tg: f32 = if tb.use_custom_tint { tb.tint_g } else { 0.50 }
+    let eff_tb: f32 = if tb.use_custom_tint { tb.tint_b } else { 1.00 }
+
+    // 1. Adaptive Liquid Glass TitleBar Chrome Shell (recedes cleanly when window_active == false)
+    vitro_spike.material.push_glass_shadow(bx, by, bw, bh, rad, hov * 0.35, prs * 0.25, tb.cfg.disabled || !tb.cfg.window_active, is_clear, env)
+    let mat0 = vitro_spike.material.resolve_adaptive_material(
         preset,
         glass_cfg,
         1.0,
@@ -651,6 +707,11 @@ pub fn draw_title_bar_with_env(
         foc,
         env,
     )
+    let mat = if tb.use_custom_tint {
+        vitro_spike.material.with_tint(mat0, eff_tr, eff_tg, eff_tb)
+    } else {
+        mat0
+    }
     let pill = vitro_spike.material.build_pill(
         mat,
         bx + bw * 0.5,
@@ -667,18 +728,28 @@ pub fn draw_title_bar_with_env(
     )
     pill.group_id = if tb.group_id > 0 { tb.group_id } else { 0 }
     vitro_spike.host.VitroHost.push_pill(pill)
-    vitro_spike.material.push_material_veil(mat, bx, by, bw, bh, rad, 1.0, 1.0)
-    vitro_spike.material.push_specular_rim(bx, by, bw, bh, rad, mat.rim_intensity, hov * 0.35, prs * 0.3, tb.cfg.disabled, env)
-    if !tb.cfg.disabled {
+    vitro_spike.material.push_material_veil(mat, bx, by, bw, bh, rad, if tb.cfg.window_active { 1.0 } else { 0.72 }, 1.0)
+    vitro_spike.material.push_specular_rim(bx, by, bw, bh, rad, mat.rim_intensity * active_mul, hov * 0.35, prs * 0.3, tb.cfg.disabled, env)
+    if !tb.cfg.disabled && tb.cfg.window_active {
         vitro_spike.material.push_pointer_shimmer(bx, by, bw, bh, tb.ptr_norm_x, tb.ptr_norm_y, hov * 0.4, prs * 0.35, env)
     }
     vitro_spike.material.push_focus_ring(bx, by, bw, bh, rad, foc, false, env)
 
-    // Subtle bottom hairline divider separating TitleBar from window content
-    let (dr, dg, db, da) = vitro_spike.material.adaptive_divider_rgba(env)
-    push_tb_rect(bx + 8.0, by + bh - 1.0, max_tb(bw - 16.0, 0.0), 1.0, 0.5, dr, dg, db, da)
+    // Stage 2 (G4): Scroll-edge legibility scrim when content scrolls beneath the TitleBar
+    if tb.scroll_edge_amount > 0.01 && tb.scroll_edge_style != vitro_spike.material.SCROLL_EDGE_NONE {
+        vitro_spike.material.push_scroll_edge_effect(1, tb.scroll_edge_style, bx, by, bw, bh, tb.scroll_edge_amount, env)
+    }
 
-    // 2. macOS Traffic-Light Window Controls (Close / Minimize / Zoom)
+    // Subtle bottom hairline divider (suppressed in Clear / HiddenTitle when unscrolled unless Increase Contrast)
+    let show_hairline = env.increase_contrast
+        || tb.scroll_edge_amount > 0.05
+        || (!is_clear && tb.cfg.style != TITLEBAR_STYLE_HIDDEN_TITLE)
+    if show_hairline {
+        let (dr, dg, db, da) = vitro_spike.material.adaptive_divider_rgba(env)
+        push_tb_rect(bx + 8.0, by + bh - 1.0, max_tb(bw - 16.0, 0.0), 1.0, 0.5, dr, dg, db, da * active_mul)
+    }
+
+    // 2. macOS 26 Tahoe Traffic-Light Window Controls (Close / Minimize / Zoom)
     let light_bg = vitro_spike.material.is_light_backdrop(env)
     if tb.cfg.show_traffic_lights {
         for i in 0..3 {
@@ -720,19 +791,25 @@ pub fn draw_title_bar_with_env(
             vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
                 x: cx - d * 0.5, y: cy - d * 0.5, w: d, h: d, radius: d * 0.5,
                 r: cr * dim_mul, g: cg * dim_mul, b: cb * dim_mul, a: ca,
-                border_px: if env.increase_contrast { 1.2 } else { 0.75 },
-                br: cr * 0.65, bg: cg * 0.65, bb: cb * 0.65, ba: ca * 0.55,
+                border_px: if env.increase_contrast { 1.25 } else { 0.75 },
+                br: cr * 0.62, bg: cg * 0.62, bb: cb * 0.62, ba: ca * 0.58,
                 _pad0: 0.0, _pad1: 0.0,
             })
 
-            // Unsaved document dirty dot inside Close button when not hovering
+            // Subtle macOS 26 top-edge specular crescent on active traffic lights
+            if show_color && !is_prs {
+                push_tb_rect(cx - 3.0, cy - 4.8, 6.0, 1.4, 0.7, 1.0, 1.0, 1.0, 0.28)
+            }
+
+            // Unsaved document dirty dot inside Close button (preserved even on inactive windows)
             if ctrl == TRAFFIC_CLOSE && tb.cfg.document_dirty && th_v < 0.35 {
-                push_tb_rect(cx - 2.0, cy - 2.0, 4.0, 4.0, 2.0, 0.25, 0.06, 0.04, 0.75 * (1.0 - th_v * 2.0))
+                let dot_a = (if tb.cfg.window_active { 0.78 } else { 0.52 }) * (1.0 - th_v * 2.0)
+                push_tb_rect(cx - 2.0, cy - 2.0, 4.0, 4.0, 2.0, 0.22, 0.06, 0.04, dot_a)
             }
 
             // Synchronized hover glyph reveal
             if enabled && th_v > 0.05 {
-                draw_traffic_light_glyph(cx, cy, ctrl, th_v * 0.85)
+                draw_traffic_light_glyph(cx, cy, ctrl, th_v * 0.88)
             }
 
             // Keyboard focus ring on individual traffic light
@@ -745,12 +822,12 @@ pub fn draw_title_bar_with_env(
     // 3. Window Title, Subtitle & Document Proxy Icon
     let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
     let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
-    let ink_a: f32 = if tb.cfg.disabled { 0.42 } else if tb.cfg.window_active { 0.96 } else { 0.62 }
+    let ink_a: f32 = if tb.cfg.disabled { 0.42 } else if tb.cfg.window_active { 0.96 } else { 0.60 }
 
     if tb.cfg.style != TITLEBAR_STYLE_HIDDEN_TITLE {
         let traffic_reserve: f32 = if tb.cfg.show_traffic_lights { 80.0 } else { 18.0 }
         let an = tb.actions.len()
-        let act_reserve: f32 = 16.0
+        let act_reserve: f32 = 20.0
         for i in 0..an {
             act_reserve += action_pill_width(tb.actions[i], tb.font_family) + 6.0
         }
@@ -767,10 +844,11 @@ pub fn draw_title_bar_with_env(
         let opt_t = vitro_spike.font_metrics.text_optical_y_offset_for(tb.font_family, title_scale)
 
         let block_w = tw + proxy_w
+        let lo = bx + (if tb.rtl { act_reserve } else { traffic_reserve })
+        let hi_lim = bx + bw - (if tb.rtl { traffic_reserve } else { act_reserve })
         let tx: f32 = if tb.cfg.title_alignment == 0 {
             let centered = bx + (bw - block_w) * 0.5
-            let lo = bx + (if tb.rtl { act_reserve } else { traffic_reserve })
-            let hi = bx + bw - (if tb.rtl { traffic_reserve } else { act_reserve }) - block_w
+            let hi = hi_lim - block_w
             clamp_tb(centered, lo, max_tb(lo, hi))
         } else if tb.rtl {
             bx + bw - traffic_reserve - block_w
@@ -804,8 +882,10 @@ pub fn draw_title_bar_with_env(
         if has_sub {
             let shown_sub = vitro_spike.font_metrics.truncate_text_for(tb.font_family, sub_scale, tb.subtitle, avail_w)
             let sw = vitro_spike.font_metrics.measure_text_width_for(tb.font_family, sub_scale, shown_sub)
+            // Stage 2 (G5): Clamp centered subtitle within [lo, hi_lim - sw] so narrow windows never collide
             let sx: f32 = if tb.cfg.title_alignment == 0 {
-                bx + (bw - sw) * 0.5
+                let centered_s = bx + (bw - sw) * 0.5
+                clamp_tb(centered_s, lo, max_tb(lo, hi_lim - sw))
             } else if tb.rtl {
                 bx + bw - traffic_reserve - sw
             } else {
@@ -816,32 +896,50 @@ pub fn draw_title_bar_with_env(
         }
     }
 
-    // 4. Trailing Liquid Glass Accessory Action Pills
+    // 4. Stage 2 (G3): Trailing Concentric Liquid Glass Toolbar Accessory Group Bezel
     let (hw_r, hw_g, hw_b, hw_a) = vitro_spike.material.adaptive_hover_wash_rgba(env)
-    let (acc_r, acc_g, acc_b) = vitro_spike.material.adaptive_active_accent_rgb(tb.tint_r, tb.tint_g, tb.tint_b, env)
+    let (acc_r, acc_g, acc_b) = vitro_spike.material.adaptive_active_accent_rgb(eff_tr, eff_tg, eff_tb, env)
     let an = tb.actions.len()
+    if an > 0 {
+        let (gx, gy, gw, gh) = action_group_rect(tb)
+        let g_rad = gh * 0.5
+        let bezel_a: f32 = if env.reduce_transparency { 0.22 } else if env.tinted_mode { 0.16 } else { clamp_tb(hw_a * 0.90, 0.06, 0.15) }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: gx, y: gy, w: gw, h: gh, radius: g_rad,
+            r: hw_r, g: hw_g, b: hw_b, a: bezel_a * active_mul,
+            border_px: if env.increase_contrast { 1.25 } else { 0.75 },
+            br: fg_r, bg: fg_g, bb: fg_b,
+            ba: if env.increase_contrast { 0.34 } else { 0.12 * active_mul },
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
     for i in 0..an {
         let act = tb.actions[i]
         let (ax, ay, aw, ah) = action_pill_rect(tb, i)
-        let a_rad = vitro_spike.material.concentric_inner_radius(rad, 5.0, 8.0)
+        let a_rad = ah * 0.5
         let is_hov = tb.hovered_action == i.to_i32()
         let is_prs = tb.pressed_action == i.to_i32()
-        let a_alpha: f32 = if tb.cfg.disabled || act.disabled { 0.38 } else { 0.94 }
+        let a_alpha: f32 = if tb.cfg.disabled || act.disabled { 0.38 } else { 0.94 * (if tb.cfg.window_active { 1.0 } else { 0.75 }) }
 
-        if act.active {
-            push_tb_rect(ax, ay, aw, ah, a_rad, acc_r, acc_g, acc_b, if is_prs { 0.32 } else { 0.22 })
-        } else if is_hov || is_prs {
-            let mul: f32 = if is_prs { 1.45 } else { 1.0 }
-            push_tb_rect(ax, ay, aw, ah, a_rad, hw_r, hw_g, hw_b, clamp_tb(hw_a * mul, 0.0, 0.35))
+        if is_prs && !tb.cfg.disabled && !act.disabled {
+            vitro_spike.material.push_lens_lift_shadow(ax + aw * 0.5, ay + ah * 0.5, aw, ah, a_rad, 0.65, false, env)
         }
 
-        if env.increase_contrast {
+        if act.active {
+            let (sr, sg, sb, sa, sbr, sbg, sbb, sba) = vitro_spike.material.adaptive_selection_backing_rgba(
+                eff_tr, eff_tg, eff_tb, if is_prs { 0.9 } else { 0.4 }, tb.cfg.disabled || act.disabled, env,
+            )
             vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
                 x: ax, y: ay, w: aw, h: ah, radius: a_rad,
-                r: 0.0, g: 0.0, b: 0.0, a: 0.0,
-                border_px: 1.2, br: fg_r, bg: fg_g, bb: fg_b, ba: 0.32,
+                r: sr, g: sg, b: sb, a: sa * (if is_prs { 1.0 } else { 0.85 }),
+                border_px: if env.increase_contrast { 1.25 } else { 0.75 },
+                br: sbr, bg: sbg, bb: sbb, ba: sba * 0.65,
                 _pad0: 0.0, _pad1: 0.0,
             })
+        } else if is_hov || is_prs {
+            let mul: f32 = if is_prs { 1.55 } else { 1.05 }
+            push_tb_rect(ax, ay, aw, ah, a_rad, hw_r, hw_g, hw_b, clamp_tb(hw_a * mul, 0.0, 0.35))
         }
 
         let ir = if act.active { acc_r } else { fg_r }
