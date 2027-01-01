@@ -1,0 +1,277 @@
+namespace vitro_spike.group
+
+// Freedom Modes for Joinable Glass Groups (v0.4.0)
+// Supports 4 modes per group:
+//   0 = Dock   (ordered horizontal toolbar; drag to reorder or detach past split_distance; snap back into slot)
+//   1 = StackH (tight horizontal stack; drag-reorder along X with cross-axis resistance; always snaps back)
+//   2 = StackV (tight vertical stack; drag-reorder along Y with cross-axis resistance; always snaps back)
+//   3 = Grid   (structured rows x grid_cols cells; drag between cells to reorder; snaps into cell)
+//   4 = Free   (full water-droplet freedom; drag anywhere, live liquid neck, horizontal/vertical split & merge)
+
+fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn mode_name(mode: i32) -> str {
+    match mode {
+        0 => "Dock",
+        1 => "Stack H",
+        2 => "Stack V",
+        3 => "Grid",
+        _ => "Free",
+    }
+}
+
+// Compute live group physics, smooth-min stickiness, drag resistance, and slot/cell snap-back
+// for the 4 joinable buttons (indices 0..4).
+pub fn update_group_freedom(
+    mut btns: Vec<vitro_spike.button.GlassButtonState>,
+    gcfg: vitro_spike.meta.GroupFreedomConfig,
+    released_idx: i64,
+    win_w: f32,
+) -> str {
+    let drop_count: u64 = 4
+    let work_cx = (win_w - 310.0) * 0.5
+    let dock_y: f32 = 128.0
+    let status: str = ""
+
+    let sticky = clamp_f32(gcfg.stickiness_px, 0.0, 120.0)
+    let split_d = clamp_f32(gcfg.split_distance_px, 24.0, 160.0)
+    let snap_r = clamp_f32(gcfg.snap_response_sec, 0.10, 0.55)
+    let resist = clamp_f32(gcfg.drag_resistance, 0.0, 0.75)
+
+    // 1. Live retune snap-back spring response & apply viscous drag resistance on active dragged item
+    for i in 0..drop_count {
+        vitro_spike.spring.retune_response(mut btns[i].pos_spring.x, snap_r, 0.78)
+        vitro_spike.spring.retune_response(mut btns[i].pos_spring.y, snap_r, 0.78)
+        if btns[i].dragging && resist > 0.01 {
+            // Apply subtle viscous tether resistance toward anchor when in structured modes (Dock/Stack/Grid)
+            if gcfg.mode == 1 {
+                // StackH: resist vertical drift off dock_y
+                let dy = btns[i].pos_spring.y.target - dock_y
+                btns[i].pos_spring.y.target = dock_y + dy * (1.0 - resist * 0.75)
+            } else if gcfg.mode == 2 {
+                // StackV: resist horizontal drift off side_col_x
+                let side_col_x = win_w - 310.0 - 88.0
+                let dx = btns[i].pos_spring.x.target - side_col_x
+                btns[i].pos_spring.x.target = side_col_x + dx * (1.0 - resist * 0.75)
+            } else if gcfg.mode == 0 || gcfg.mode == 3 {
+                // Dock / Grid: damp drag follow speed slightly by resistance
+                let slow_r = snap_r * (1.0 + resist * 0.85)
+                vitro_spike.spring.retune_response(mut btns[i].pos_spring.x, slow_r, 0.84)
+                vitro_spike.spring.retune_response(mut btns[i].pos_spring.y, slow_r, 0.84)
+            }
+        }
+    }
+
+    // 2. Continuous distance-driven smooth_min_k ramp (v0.4.2):
+    //    - Smoothstep rise over min_d in 4..28px from sleek rest_k (<= 26px) to peak neck max_k (<= 96px),
+    //      then smooth taper to 0 as min_d approaches sticky. Zero step jump or balloon pop on drag start.
+    for i in 0..drop_count {
+        if sticky < 2.0 {
+            vitro_spike.spring.retarget(mut btns[i].merge_spring, 0.0)
+            continue
+        }
+        let min_d: f32 = 1e6
+        for j in 0..drop_count {
+            if i == j { continue }
+            let d = vitro_spike.button.edge_distance(btns[i], btns[j])
+            if d < min_d { min_d = d }
+        }
+        if min_d < sticky {
+            let rest_k = clamp_f32(sticky * 0.32, 16.0, 26.0)
+            let max_k = clamp_f32(sticky * 1.18, 32.0, 96.0)
+            let u = clamp_f32((min_d - 4.0) / 24.0, 0.0, 1.0)
+            let ramp = u * u * (3.0 - 2.0 * u)
+            let taper_span = if sticky - 28.0 > 12.0 { sticky - 28.0 } else { 12.0 }
+            let taper = clamp_f32((sticky - min_d) / taper_span, 0.0, 1.0)
+            let target_k = (rest_k + ramp * (max_k - rest_k)) * taper
+            vitro_spike.spring.retarget(mut btns[i].merge_spring, target_k)
+        } else {
+            vitro_spike.spring.retarget(mut btns[i].merge_spring, 0.0)
+        }
+    }
+
+    // 3. Mode-specific release handling & slot/cell reflow
+    if gcfg.mode == 0 {
+        // --- MODE 0: DOCK (ordered horizontal toolbar; drag to reorder or detach past split_d) ---
+        if released_idx >= 0 && released_idx < 4 {
+            let idx = released_idx.to_u64()
+            let dy = abs_f32(btns[idx].cy - dock_y)
+            let min_sib: f32 = 1e6
+            let grp_cnt: i64 = 0
+            for j in 0..drop_count {
+                if j != idx && btns[j].in_group {
+                    grp_cnt += 1
+                    let d = vitro_spike.button.edge_distance(btns[idx], btns[j])
+                    if d < min_sib { min_sib = d }
+                }
+            }
+            if dy <= split_d && (min_sib <= split_d + 24.0 || grp_cnt == 0) {
+                btns[idx].in_group = true
+                status = "Dock: snapped ${btns[idx].id} into ordered slot"
+            } else {
+                btns[idx].in_group = false
+                status = "Dock: detached ${btns[idx].id} (drag back to re-dock)"
+            }
+        }
+        reflow_horizontal_row(mut btns, drop_count, work_cx, dock_y, 4.0, false)
+    } else if gcfg.mode == 1 {
+        // --- MODE 1: STACK H (always ordered horizontal stack; drag reorders & snaps back) ---
+        for i in 0..drop_count { btns[i].in_group = true }
+        if released_idx >= 0 && released_idx < 4 {
+            status = "Stack H: snapped ${btns[released_idx.to_u64()].id} into horizontal stack"
+        }
+        reflow_horizontal_row(mut btns, drop_count, work_cx, dock_y, 3.0, true)
+    } else if gcfg.mode == 2 {
+        // --- MODE 2: STACK V (placed in clear right workspace lane; zero overlap at 1280x720) ---
+        for i in 0..drop_count { btns[i].in_group = true }
+        if released_idx >= 0 && released_idx < 4 {
+            status = "Stack V: snapped ${btns[released_idx.to_u64()].id} into vertical stack"
+        }
+        let side_col_x = win_w - 310.0 - 88.0
+        reflow_vertical_stack(mut btns, drop_count, side_col_x, 86.0, 6.0)
+    } else if gcfg.mode == 3 {
+        // --- MODE 3: GRID (1-col uses clear right workspace lane; 2..4 cols sit cleanly above showcase row) ---
+        for i in 0..drop_count { btns[i].in_group = true }
+        let cols = if gcfg.grid_cols < 1 { 1 } else if gcfg.grid_cols > 4 { 4 } else { gcfg.grid_cols }
+        if released_idx >= 0 && released_idx < 4 {
+            status = "Grid (${cols} cols): snapped ${btns[released_idx.to_u64()].id} into cell"
+        }
+        let grid_cx = if cols == 1 { win_w - 310.0 - 88.0 } else { work_cx }
+        let grid_top = if cols == 1 { 108.0 } else { 98.0 }
+        reflow_grid(mut btns, drop_count, grid_cx, grid_top, cols)
+    } else {
+        // --- MODE 4: FREE / WATER (full droplet freedom; detached pairs cluster freely where dropped) ---
+        if released_idx >= 0 && released_idx < 4 {
+            let idx = released_idx.to_u64()
+            let min_any_d: f32 = 1e6
+            for j in 0..drop_count {
+                if j == idx { continue }
+                let d = vitro_spike.button.edge_distance(btns[idx], btns[j])
+                if d < min_any_d { min_any_d = d }
+            }
+            if min_any_d <= split_d {
+                btns[idx].in_group = true
+                status = "Free: clustered ${btns[idx].id} with nearby droplet"
+            } else {
+                btns[idx].in_group = false
+                status = "Free: split ${btns[idx].id} as standalone droplet"
+            }
+        }
+    }
+
+    status
+}
+
+fn reflow_horizontal_row(
+    mut btns: Vec<vitro_spike.button.GlassButtonState>,
+    drop_count: u64,
+    center_x: f32,
+    row_y: f32,
+    gap: f32,
+    include_all: bool,
+) {
+    let ids: Vec<u64> = []
+    for i in 0..drop_count {
+        if (include_all || btns[i].in_group) && !btns[i].dragging {
+            ids.push(i)
+        }
+    }
+    for a in 1..ids.len() {
+        let key_idx = ids[a]
+        let key_x = btns[key_idx].cx
+        let b = a
+        while b > 0 && btns[ids[b - 1]].cx > key_x {
+            ids[b] = ids[b - 1]
+            b -= 1
+        }
+        ids[b] = key_idx
+    }
+    let n = ids.len()
+    if n == 0 { return }
+    let total_w: f32 = 0.0
+    for k in 0..n { total_w = total_w + btns[ids[k]].width }
+    total_w = total_w + gap * (n - 1).to_f32()
+    let cur_x = center_x - total_w * 0.5
+    for k in 0..n {
+        let idx = ids[k]
+        vitro_spike.spring.retarget(mut btns[idx].pos_spring.x, cur_x + btns[idx].width * 0.5)
+        vitro_spike.spring.retarget(mut btns[idx].pos_spring.y, row_y)
+        cur_x = cur_x + btns[idx].width + gap
+    }
+}
+
+fn reflow_vertical_stack(
+    mut btns: Vec<vitro_spike.button.GlassButtonState>,
+    drop_count: u64,
+    col_x: f32,
+    top_y: f32,
+    gap: f32,
+) {
+    let ids: Vec<u64> = []
+    for i in 0..drop_count {
+        if !btns[i].dragging { ids.push(i) }
+    }
+    for a in 1..ids.len() {
+        let key_idx = ids[a]
+        let key_y = btns[key_idx].cy
+        let b = a
+        while b > 0 && btns[ids[b - 1]].cy > key_y {
+            ids[b] = ids[b - 1]
+            b -= 1
+        }
+        ids[b] = key_idx
+    }
+    let cur_y = top_y
+    for k in 0..ids.len() {
+        let idx = ids[k]
+        let h = vitro_spike.button.size_height(btns[idx].cfg.size)
+        vitro_spike.spring.retarget(mut btns[idx].pos_spring.x, col_x)
+        vitro_spike.spring.retarget(mut btns[idx].pos_spring.y, cur_y + h * 0.5)
+        cur_y = cur_y + h + gap
+    }
+}
+
+fn reflow_grid(
+    mut btns: Vec<vitro_spike.button.GlassButtonState>,
+    drop_count: u64,
+    center_x: f32,
+    top_y: f32,
+    cols: i32,
+) {
+    let ids: Vec<u64> = []
+    for i in 0..drop_count {
+        if !btns[i].dragging { ids.push(i) }
+    }
+    // Sort in reading order (row bands of 40px, then X) so dragging between cells reorders naturally
+    for a in 1..ids.len() {
+        let key_idx = ids[a]
+        let key_score = ((btns[key_idx].cy - top_y) / 40.0).to_i64().to_f32() * 2000.0 + btns[key_idx].cx
+        let b = a
+        while b > 0 {
+            let prev_idx = ids[b - 1]
+            let prev_score = ((btns[prev_idx].cy - top_y) / 40.0).to_i64().to_f32() * 2000.0 + btns[prev_idx].cx
+            if prev_score <= key_score { break }
+            ids[b] = ids[b - 1]
+            b -= 1
+        }
+        ids[b] = key_idx
+    }
+    let cell_w: f32 = 118.0
+    let cell_h: f32 = 48.0
+    let c_u64 = cols.to_u64()
+    let grid_w = cols.to_f32() * cell_w
+    let start_x = center_x - grid_w * 0.5 + cell_w * 0.5
+    for k in 0..ids.len() {
+        let idx = ids[k]
+        let col = (k % c_u64).to_f32()
+        let row = (k / c_u64).to_f32()
+        vitro_spike.spring.retarget(mut btns[idx].pos_spring.x, start_x + col * cell_w)
+        vitro_spike.spring.retarget(mut btns[idx].pos_spring.y, top_y + row * cell_h)
+    }
+}

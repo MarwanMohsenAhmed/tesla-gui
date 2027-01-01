@@ -1,0 +1,936 @@
+namespace vitro_spike.solid_avatar
+
+// Component #32 (Catalog #16b Solid Twin): SolidAvatar (Catalog Round 1, Stage 4)
+// Separate macOS Sequoia (macOS 15) / iOS 18 opaque Contact & Profile Avatar twin:
+// - 100% opaque Sequoia / iOS 18 style across 4 semantic variants:
+//   Default (Apple Contacts slate/tinted disc), Elevated (floating light/dark card disc + shadow),
+//   Prominent (System Accent opaque disc + shadow), Plain (borderless flat disc).
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO LENS_ROLE refraction,
+//   ZERO backdrop blur/dispersion/GlassEffectContainer liquid necking, ZERO pointer shimmer.
+// - 5 HIG size tiers: XS (24px), SM (32px), MD (44px), LG (64px), XL (96px), with 44x44pt min hit target.
+// - 2 silhouette shapes: Circle (Contact/Messages) & Squircle (Workspace/App with concentric radius).
+// - 3 content modes: Initials (auto-extracted from full_name or explicit), Symbol (6 SF-style glyphs),
+//   and GradientMonogram (layered Sequoia opaque top-tone lift + monogram).
+// - 5 Presence statuses (None, Online, Away, Busy w/ DND dash, Offline hollow ring) with opaque cutout ring.
+// - Optional outer accent/selection ring, integrated top-trailing SolidBadge attachment, & avatar stack helper.
+// - Springs (hover, press, focus, presence), tactile hover/press opaque wash, keyboard Space/Enter activation,
+//   full SolidAppearanceEnv accessibility, window_active desaturation, RTL mirroring, & 58-prop (10-group) EditorProps bridge.
+
+pub const SOLID_AVATAR_SIZE_XS: i32 = 0
+pub const SOLID_AVATAR_SIZE_SM: i32 = 1
+pub const SOLID_AVATAR_SIZE_MD: i32 = 2
+pub const SOLID_AVATAR_SIZE_LG: i32 = 3
+pub const SOLID_AVATAR_SIZE_XL: i32 = 4
+
+pub const SOLID_AVATAR_SHAPE_CIRCLE: i32 = 0
+pub const SOLID_AVATAR_SHAPE_SQUIRCLE: i32 = 1
+
+pub const SOLID_AVATAR_INITIALS: i32 = 0
+pub const SOLID_AVATAR_SYMBOL: i32 = 1
+pub const SOLID_AVATAR_GRADIENT_MONOGRAM: i32 = 2
+
+pub const SOLID_SYMBOL_PERSON: i32 = 0
+pub const SOLID_SYMBOL_GROUP: i32 = 1
+pub const SOLID_SYMBOL_SPARK: i32 = 2
+pub const SOLID_SYMBOL_STAR: i32 = 3
+pub const SOLID_SYMBOL_BUILDING: i32 = 4
+pub const SOLID_SYMBOL_SHIELD: i32 = 5
+
+pub const SOLID_PRESENCE_NONE: i32 = 0
+pub const SOLID_PRESENCE_ONLINE: i32 = 1
+pub const SOLID_PRESENCE_AWAY: i32 = 2
+pub const SOLID_PRESENCE_BUSY: i32 = 3
+pub const SOLID_PRESENCE_OFFLINE: i32 = 4
+
+pub const MIN_SOLID_AVATAR_HIT_PX: f32 = 44.0
+
+pub struct SolidAvatarState {
+    pub id: str,
+    pub full_name: str,
+    pub initials: str,
+    pub x: f32,
+    pub y: f32,
+    pub size_tier: i32,
+    pub shape_kind: i32,
+    pub diameter_px: f32,
+    pub squircle_radius_ratio: f32,
+    pub ring_width_px: f32,
+    pub content_mode: i32,
+    pub symbol_kind: i32,
+    pub presence: i32,
+    pub show_ring: bool,
+    pub show_badge: bool,
+    pub badge_count: i32,
+    pub rtl: bool,
+    pub window_active: bool,
+    pub solid_variant: i32,
+    pub solid_enabled: bool,
+    pub border_width_px: f32,
+    pub border_opacity: f32,
+    pub top_highlight_alpha: f32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub ring_r: f32,
+    pub ring_g: f32,
+    pub ring_b: f32,
+    pub font_family: i32,
+    pub initials_scale: f32,
+    pub interactive: bool,
+    pub selected: bool,
+    pub disabled: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub focused: bool,
+    pub pointer_down: bool,
+    pub click_count: i64,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub presence_spring: vitro_spike.spring.Spring1D,
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+}
+
+fn clamp_sa_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_sa_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn sa_upper_ascii_char(b: i32) -> str {
+    let uppers: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let digits: str = "0123456789"
+    if b >= 65 && b <= 90 {
+        let idx = (b - 65).to_u64()
+        uppers[idx..idx + 1].clone()
+    } else if b >= 97 && b <= 122 {
+        let idx = (b - 97).to_u64()
+        uppers[idx..idx + 1].clone()
+    } else if b >= 48 && b <= 57 {
+        let idx = (b - 48).to_u64()
+        digits[idx..idx + 1].clone()
+    } else {
+        ""
+    }
+}
+
+pub fn solid_avatar_extract_initials(full_name: str) -> str {
+    let n = full_name.len()
+    if n == 0 {
+        return "?"
+    }
+    let first: str = ""
+    let second: str = ""
+    let in_word = false
+    for i in 0..n {
+        let b = full_name.byte(i).to_i32()
+        let is_sep = b == 32 || b == 45 || b == 95
+        if is_sep {
+            in_word = false
+        } else if !in_word {
+            in_word = true
+            let ch = sa_upper_ascii_char(b)
+            if ch.len() > 0 {
+                if first.len() == 0 {
+                    first = ch
+                } else {
+                    second = ch
+                }
+            }
+        }
+    }
+    if first.len() == 0 {
+        return "?"
+    }
+    if second.len() > 0 {
+        "${first}${second}"
+    } else {
+        first
+    }
+}
+
+pub fn solid_avatar_tier_diameter(size_tier: i32) -> f32 {
+    match size_tier {
+        0 => 24.0,
+        1 => 32.0,
+        3 => 64.0,
+        4 => 96.0,
+        _ => 44.0,
+    }
+}
+
+pub fn solid_avatar_resolve_radius(a: SolidAvatarState) -> f32 {
+    let d = clamp_sa_f32(a.diameter_px, 20.0, 160.0)
+    if a.shape_kind == SOLID_AVATAR_SHAPE_SQUIRCLE {
+        d * clamp_sa_f32(a.squircle_radius_ratio, 0.12, 0.48)
+    } else {
+        d * 0.5
+    }
+}
+
+pub fn solid_avatar_hit_bounds(a: SolidAvatarState) -> (f32, f32, f32, f32) {
+    let d = clamp_sa_f32(a.diameter_px, 20.0, 160.0)
+    let cx = a.x + d * 0.5
+    let cy = a.y + d * 0.5
+    let half = max_sa_f32(d, MIN_SOLID_AVATAR_HIT_PX) * 0.5
+    (cx - half, cy - half, half * 2.0, half * 2.0)
+}
+
+pub fn solid_avatar_hit_test(a: SolidAvatarState, px: f32, py: f32) -> bool {
+    let (hx, hy, hw, hh) = solid_avatar_hit_bounds(a)
+    px >= hx && px <= hx + hw && py >= hy && py <= hy + hh
+}
+
+pub fn solid_avatar_badge_anchor(a: SolidAvatarState, badge_w: f32, badge_h: f32) -> (f32, f32) {
+    let d = clamp_sa_f32(a.diameter_px, 20.0, 160.0)
+    vitro_spike.solid_badge.solid_badge_compute_anchored_pos(
+        a.x, a.y, d, d, badge_w, badge_h, vitro_spike.solid_badge.SOLID_ANCHOR_TOP_TRAILING, 0.0, 0.0, a.rtl,
+    )
+}
+
+pub fn solid_avatar_stack_offset_x(diameter_px: f32, overlap_ratio: f32, index: i32, rtl: bool) -> f32 {
+    let d = clamp_sa_f32(diameter_px, 20.0, 160.0)
+    let ov = clamp_sa_f32(overlap_ratio, 0.0, 0.55)
+    let step = d * (1.0 - ov) * (index.to_f32())
+    if rtl { 0.0 - step } else { step }
+}
+
+pub fn is_solid_avatar_animating(a: SolidAvatarState) -> bool {
+    if vitro_spike.spring.is_moving(a.hover_spring) { return true }
+    if vitro_spike.spring.is_moving(a.press_spring) { return true }
+    if vitro_spike.spring.is_moving(a.focus_spring) { return true }
+    if vitro_spike.spring.is_moving(a.presence_spring) { return true }
+    false
+}
+
+pub fn solid_avatar_damage_rect(a: SolidAvatarState) -> (f32, f32, f32, f32) {
+    solid_avatar_damage_rect_with_pad(a, 12.0)
+}
+
+pub fn solid_avatar_damage_rect_with_pad(a: SolidAvatarState, damage_pad_px: f32) -> (f32, f32, f32, f32) {
+    let d = clamp_sa_f32(a.diameter_px, 20.0, 160.0)
+    let ring_pad: f32 = if a.show_ring || a.selected { clamp_sa_f32(a.ring_width_px, 1.0, 6.0) + 3.0 } else { 0.0 }
+    let pres_pad: f32 = if a.presence != SOLID_PRESENCE_NONE { 8.0 } else { 0.0 }
+    let badge_pad: f32 = if a.show_badge && a.badge_count > 0 { 14.0 } else { 0.0 }
+    let focus_pad: f32 = if a.focus_spring.value > 0.01 { 4.0 } else { 0.0 }
+    let pad = clamp_sa_f32(damage_pad_px, 4.0, 32.0) + max_sa_f32(ring_pad, max_sa_f32(pres_pad, badge_pad)) + focus_pad
+    (a.x - pad, a.y - pad, d + pad * 2.0, d + pad * 2.0)
+}
+
+pub fn solid_avatar_new(
+    id: str,
+    full_name: str,
+    x: f32,
+    y: f32,
+    size_tier: i32,
+    shape_kind: i32,
+    presence: i32,
+    interactive: bool,
+) -> SolidAvatarState {
+    let d = solid_avatar_tier_diameter(size_tier)
+    SolidAvatarState {
+        id: id.clone(),
+        full_name: full_name.clone(),
+        initials: "",
+        x: x,
+        y: y,
+        size_tier: size_tier,
+        shape_kind: shape_kind,
+        diameter_px: d,
+        squircle_radius_ratio: 0.26,
+        ring_width_px: 2.2,
+        content_mode: SOLID_AVATAR_INITIALS,
+        symbol_kind: SOLID_SYMBOL_PERSON,
+        presence: presence,
+        show_ring: false,
+        show_badge: false,
+        badge_count: 0,
+        rtl: false,
+        window_active: true,
+        solid_variant: vitro_spike.solid_material.SOLID_AVATAR_DEFAULT,
+        solid_enabled: true,
+        border_width_px: 1.0,
+        border_opacity: 0.16,
+        top_highlight_alpha: 0.08,
+        use_custom_tint: true,
+        tint_r: vitro_spike.solid_material.ACCENT_DARK_R,
+        tint_g: vitro_spike.solid_material.ACCENT_DARK_G,
+        tint_b: vitro_spike.solid_material.ACCENT_DARK_B,
+        ring_r: vitro_spike.solid_material.ACCENT_DARK_R,
+        ring_g: vitro_spike.solid_material.ACCENT_DARK_G,
+        ring_b: vitro_spike.solid_material.ACCENT_DARK_B,
+        font_family: 0,
+        initials_scale: 1.38,
+        interactive: interactive,
+        selected: false,
+        disabled: false,
+        hovered: false,
+        pressed: false,
+        focused: false,
+        pointer_down: false,
+        click_count: 0,
+        hover_spring: vitro_spike.spring.preset_avatar_hover(0.0),
+        press_spring: vitro_spike.spring.preset_avatar_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        presence_spring: vitro_spike.spring.preset_avatar_presence(if presence != SOLID_PRESENCE_NONE { 1.0 } else { 0.0 }),
+        env: vitro_spike.solid_material.default_solid_env(),
+    }
+}
+
+pub fn set_solid_avatar_env(mut a: SolidAvatarState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    a.env = env
+}
+
+pub fn set_solid_avatar_variant(mut a: SolidAvatarState, variant: i32) {
+    a.solid_variant = variant
+}
+
+pub fn set_solid_avatar_window_active(mut a: SolidAvatarState, active: bool) {
+    a.window_active = active
+}
+
+pub fn update_solid_avatar_env(
+    mut a: SolidAvatarState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) -> bool {
+    a.env = env
+    vitro_spike.spring.retune_accessible(mut a.hover_spring, 0.22, 0.18, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut a.press_spring, 0.18, 0.26, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut a.focus_spring, 0.26, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut a.presence_spring, 0.26, 0.20, env.reduce_motion)
+
+    let activated = false
+    let can_interact = a.interactive && !a.disabled
+
+    if !can_interact {
+        a.hovered = false
+        a.pressed = false
+        a.pointer_down = false
+        if a.disabled || !a.interactive {
+            a.focused = false
+        }
+    } else {
+        let inside = !ui_consumed && solid_avatar_hit_test(a, inp.mouse_x, inp.mouse_y)
+        a.hovered = inside
+        if inp.key_escape != 0 && a.pointer_down {
+            a.pointer_down = false
+            a.pressed = false
+        } else {
+            if inside && inp.mouse_just_pressed != 0 {
+                a.pointer_down = true
+                a.pressed = true
+                a.focused = true
+            }
+            if a.pointer_down && inp.mouse_down != 0 {
+                a.pressed = inside
+            }
+            if a.pointer_down && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+                a.pointer_down = false
+                a.pressed = false
+                if inside {
+                    a.click_count += 1
+                    activated = true
+                }
+            }
+        }
+        if a.focused && (inp.key_activate != 0 || inp.key_enter != 0) {
+            a.click_count += 1
+            activated = true
+            let impulse: f32 = if env.reduce_motion { 3.5 } else { 14.0 }
+            vitro_spike.spring.retarget_with_velocity(mut a.press_spring, 0.0, impulse)
+        }
+    }
+
+    let kb_held = can_interact && a.focused && inp.key_activate_held != 0
+    vitro_spike.spring.retarget(mut a.hover_spring, if a.hovered && can_interact { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut a.press_spring, if (a.pressed || kb_held) && can_interact { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut a.focus_spring, if a.focused && can_interact { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut a.presence_spring, if a.presence != SOLID_PRESENCE_NONE { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut a.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut a.press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut a.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut a.presence_spring, inp.dt_sec)
+    activated
+}
+
+pub fn update_solid_avatar(
+    mut a: SolidAvatarState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+) -> bool {
+    let env = a.env
+    update_solid_avatar_env(mut a, inp, ui_consumed, env)
+}
+
+fn draw_solid_avatar_symbol(cx: f32, cy: f32, d: f32, symbol_kind: i32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    if symbol_kind == SOLID_SYMBOL_GROUP {
+        let hr = d * 0.13
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - d * 0.16 - hr, y: cy - d * 0.18 - hr, w: hr * 2.0, h: hr * 2.0, radius: hr,
+            r: r, g: g, b: b, a: a * 0.85,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx + d * 0.12 - hr, y: cy - d * 0.14 - hr, w: hr * 2.0, h: hr * 2.0, radius: hr,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        let bw = d * 0.50
+        let bh = d * 0.22
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - bw * 0.5, y: cy + d * 0.04, w: bw, h: bh, radius: bh * 0.5,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if symbol_kind == SOLID_SYMBOL_SPARK {
+        let arm_l = d * 0.46
+        let arm_t = d * 0.11
+        let core = d * 0.20
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - arm_t * 0.5, y: cy - arm_l * 0.5, w: arm_t, h: arm_l, radius: arm_t * 0.5,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - arm_l * 0.5, y: cy - arm_t * 0.5, w: arm_l, h: arm_t, radius: arm_t * 0.5,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - core * 0.5, y: cy - core * 0.5, w: core, h: core, radius: core * 0.5,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        let sat = d * 0.10
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx + d * 0.16, y: cy - d * 0.24, w: sat, h: sat, radius: sat * 0.5,
+            r: r, g: g, b: b, a: a * 0.78,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if symbol_kind == SOLID_SYMBOL_STAR {
+        let arm_l = d * 0.44
+        let arm_t = d * 0.15
+        let hub = d * 0.26
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - arm_t * 0.5, y: cy - arm_l * 0.5, w: arm_t, h: arm_l, radius: arm_t * 0.35,
+            r: r, g: g, b: b, a: a * 0.94,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - arm_l * 0.5, y: cy - arm_t * 0.5, w: arm_l, h: arm_t, radius: arm_t * 0.35,
+            r: r, g: g, b: b, a: a * 0.94,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - hub * 0.5, y: cy - hub * 0.5, w: hub, h: hub, radius: hub * 0.24,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if symbol_kind == SOLID_SYMBOL_BUILDING {
+        let bw = d * 0.38
+        let bh = d * 0.44
+        let bx = cx - bw * 0.5
+        let by = cy - bh * 0.5 + d * 0.02
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bx, y: by, w: bw, h: bh, radius: 3.0,
+            r: r, g: g, b: b, a: a * 0.92,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        let cw = bw * 0.55
+        let ch = d * 0.07
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - cw * 0.5, y: by - ch * 0.8, w: cw, h: ch, radius: 1.5,
+            r: r, g: g, b: b, a: a * 0.84,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if symbol_kind == SOLID_SYMBOL_SHIELD {
+        let sw = d * 0.38
+        let sh = d * 0.44
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - sw * 0.5, y: cy - sh * 0.5, w: sw, h: sh, radius: sw * 0.35,
+            r: r, g: g, b: b, a: a * 0.94,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        let iw = sw * 0.42
+        let ih = sh * 0.42
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - iw * 0.5, y: cy - ih * 0.5, w: iw, h: ih, radius: iw * 0.35,
+            r: 1.0 - r * 0.5, g: 1.0 - g * 0.5, b: 1.0 - b * 0.5, a: a * 0.28,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else {
+        let hr = d * 0.16
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - hr, y: cy - d * 0.22 - hr * 0.4, w: hr * 2.0, h: hr * 2.0, radius: hr,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        let bw = d * 0.46
+        let bh = d * 0.24
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - bw * 0.5, y: cy + d * 0.06, w: bw, h: bh, radius: bh * 0.5,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+fn draw_solid_avatar_internal(
+    a: SolidAvatarState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+    shadow_enabled: bool,
+    shadow_ambient_opacity: f32,
+    shadow_ambient_spread_px: f32,
+    shadow_ambient_offset_y_px: f32,
+    shadow_contact_opacity: f32,
+    shadow_contact_offset_y_px: f32,
+) needs { vitro_spike.host.VitroHost } {
+    let base_d = clamp_sa_f32(a.diameter_px, 20.0, 160.0)
+    vitro_spike.meta.register_node(mut reg, a.id, "SolidAvatar", a.x, a.y, base_d, base_d)
+
+    let hover_v = if a.interactive { a.hover_spring.value } else { 0.0 }
+    let press_v = if a.interactive { a.press_spring.value } else { 0.0 }
+    let focus_v = if a.interactive { a.focus_spring.value } else { 0.0 }
+    let motion_mult: f32 = if env.reduce_motion { 0.0 } else { 1.0 }
+    let lift_y = (0.0 - hover_v * 1.0 + press_v * 0.8) * motion_mult
+    let scale = 1.0 + (hover_v * 0.02 - press_v * 0.04) * motion_mult
+    let anim_d = base_d * scale
+    let anim_r = if a.shape_kind == SOLID_AVATAR_SHAPE_SQUIRCLE {
+        anim_d * clamp_sa_f32(a.squircle_radius_ratio, 0.12, 0.48)
+    } else {
+        anim_d * 0.5
+    }
+    let draw_cx = a.x + base_d * 0.5
+    let draw_cy = a.y + base_d * 0.5 + lift_y
+    let draw_x = draw_cx - anim_d * 0.5
+    let draw_y = draw_cy - anim_d * 0.5
+    let dis_scale: f32 = if a.disabled { 0.55 } else { 1.0 }
+    let is_prominent = a.solid_variant == vitro_spike.solid_material.SOLID_AVATAR_PROMINENT || a.use_custom_tint
+
+    let tok = vitro_spike.solid_material.resolve_solid_avatar_tokens(
+        a.solid_variant,
+        a.use_custom_tint,
+        a.tint_r,
+        a.tint_g,
+        a.tint_b,
+        a.border_width_px,
+        a.border_opacity,
+        a.top_highlight_alpha,
+        a.window_active,
+        a.disabled,
+        env,
+    )
+
+    // Optional outer selection / accent ring (boosted under Increase Contrast)
+    if a.show_ring || a.selected {
+        let base_rw = clamp_sa_f32(a.ring_width_px, 1.0, 6.0)
+        let rw = if env.increase_contrast { max_sa_f32(base_rw, 2.5) } else { base_rw }
+        let ring_out = rw + 2.2
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: draw_x - ring_out,
+            y: draw_y - ring_out,
+            w: anim_d + ring_out * 2.0,
+            h: anim_d + ring_out * 2.0,
+            radius: anim_r + ring_out,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: rw,
+            br: a.ring_r, bg: a.ring_g, bb: a.ring_b, ba: (if env.increase_contrast { 1.0 } else { 0.94 }) * dis_scale,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // Two-layer Sequoia elevation + contact shadow
+    if a.solid_enabled && shadow_enabled && tok.has_shadow {
+        vitro_spike.solid_material.push_solid_shadow_tuned(
+            draw_x, draw_y, anim_d, anim_d, anim_r, hover_v * motion_mult, press_v * motion_mult, a.disabled, env,
+            true, shadow_ambient_opacity, shadow_ambient_spread_px, shadow_ambient_offset_y_px,
+            shadow_contact_opacity, shadow_contact_offset_y_px,
+        )
+    }
+
+    // 100% opaque Sequoia avatar disc/squircle + hairline border
+    let eff_bpx: f32 = if a.solid_enabled { tok.border_px } else { 0.0 }
+    let eff_ba: f32 = if a.solid_enabled { tok.border_a } else { 0.0 }
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: draw_x, y: draw_y, w: anim_d, h: anim_d, radius: anim_r,
+        r: tok.fill_r, g: tok.fill_g, b: tok.fill_b, a: tok.fill_a * dis_scale,
+        border_px: eff_bpx,
+        br: tok.border_r, bg: tok.border_g, bb: tok.border_b, ba: eff_ba * dis_scale,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    // GradientMonogram layered opaque Sequoia top-tone band (vibrancy-free)
+    if a.content_mode == SOLID_AVATAR_GRADIENT_MONOGRAM && !a.disabled {
+        let band_d = anim_d * 0.78
+        vitro_spike.host.VitroHost.set_ui_clip(draw_x + 1.0, draw_y + 1.0, max_sa_f32(anim_d - 2.0, 0.0), max_sa_f32(anim_d - 2.0, 0.0))
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: draw_cx - band_d * 0.5,
+            y: draw_y - band_d * 0.36,
+            w: band_d,
+            h: band_d,
+            radius: band_d * 0.5,
+            r: tok.top_tone_r, g: tok.top_tone_g, b: tok.top_tone_b, a: tok.top_tone_a * dis_scale,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.clear_ui_clip()
+    }
+
+    // Subtle macOS Sequoia 1px flat top inner highlight (squircle or large disc)
+    if a.solid_enabled && !a.disabled && tok.top_highlight_a > 0.006 && anim_d >= 28.0 {
+        let hl_w = anim_d * 0.44
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: draw_cx - hl_w * 0.5, y: draw_y + 1.0, w: hl_w, h: 1.0, radius: 0.5,
+            r: 1.0, g: 1.0, b: 1.0, a: tok.top_highlight_a * dis_scale,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // Opaque hover / press washes (0 rects at rest)
+    if !a.disabled && hover_v > 0.01 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: draw_x, y: draw_y, w: anim_d, h: anim_d, radius: anim_r,
+            r: tok.hover_r, g: tok.hover_g, b: tok.hover_b, a: tok.hover_a * hover_v,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    if !a.disabled && press_v > 0.01 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: draw_x, y: draw_y, w: anim_d, h: anim_d, radius: anim_r,
+            r: tok.press_r, g: tok.press_g, b: tok.press_b, a: tok.press_a * press_v,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    vitro_spike.solid_material.push_solid_focus_ring(draw_x, draw_y, anim_d, anim_d, anim_r, focus_v, is_prominent, env)
+
+    // Foreground content (SF-style Symbol or Monogram Initials) with WCAG luminance-safe ink
+    if a.content_mode == SOLID_AVATAR_SYMBOL {
+        draw_solid_avatar_symbol(draw_cx, draw_cy, anim_d, a.symbol_kind, tok.fg_r, tok.fg_g, tok.fg_b, 0.96 * dis_scale)
+    } else {
+        let mono = if a.initials.len() > 0 { a.initials.clone() } else { solid_avatar_extract_initials(a.full_name) }
+        let sc = clamp_sa_f32(a.initials_scale * (anim_d / 44.0), 0.72, 3.2)
+        let tw = vitro_spike.font_metrics.measure_text_width_for(a.font_family, sc, mono)
+        let ch = vitro_spike.font_metrics.text_cap_height_for(a.font_family, sc)
+        let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(a.font_family, sc)
+        let tx = draw_cx - tw * 0.5
+        let ty = draw_cy - ch * 0.5 + opt_y
+        vitro_spike.host.draw_text(tx, ty, sc, mono, tok.fg_r, tok.fg_g, tok.fg_b, 0.98 * dis_scale)
+    }
+
+    // Bottom-trailing (or bottom-leading in RTL) Presence indicator dot with opaque Sequoia cutout ring
+    let pres_sc = clamp_sa_f32(a.presence_spring.value, 0.0, 1.2)
+    if a.presence != SOLID_PRESENCE_NONE && pres_sc > 0.02 {
+        let dot_d = clamp_sa_f32(anim_d * 0.26, 7.0, 20.0) * pres_sc
+        let cutout = clamp_sa_f32(dot_d * 0.20, 1.5, 3.0)
+        let px = if a.rtl { draw_x + dot_d * 0.45 } else { draw_x + anim_d - dot_d * 0.45 }
+        let py = draw_y + anim_d - dot_d * 0.45
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: px - dot_d * 0.5 - cutout,
+            y: py - dot_d * 0.5 - cutout,
+            w: dot_d + cutout * 2.0,
+            h: dot_d + cutout * 2.0,
+            radius: (dot_d + cutout * 2.0) * 0.5,
+            r: tok.cutout_r, g: tok.cutout_g, b: tok.cutout_b, a: tok.cutout_a * dis_scale,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        let (gr, gg, gb) = vitro_spike.solid_material.system_green_rgb(env)
+        let (ar, ag, ab) = vitro_spike.solid_material.system_amber_rgb(env)
+        let (dr, dg, db) = vitro_spike.solid_material.system_destructive_rgb(env)
+        let pr: f32 = match a.presence {
+            1 => gr,
+            2 => ar,
+            3 => dr,
+            _ => 0.56,
+        }
+        let pg: f32 = match a.presence {
+            1 => gg,
+            2 => ag,
+            3 => dg,
+            _ => 0.58,
+        }
+        let pb: f32 = match a.presence {
+            1 => gb,
+            2 => ab,
+            3 => db,
+            _ => 0.62,
+        }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: px - dot_d * 0.5,
+            y: py - dot_d * 0.5,
+            w: dot_d,
+            h: dot_d,
+            radius: dot_d * 0.5,
+            r: if a.presence == SOLID_PRESENCE_OFFLINE { tok.cutout_r } else { pr },
+            g: if a.presence == SOLID_PRESENCE_OFFLINE { tok.cutout_g } else { pg },
+            b: if a.presence == SOLID_PRESENCE_OFFLINE { tok.cutout_b } else { pb },
+            a: 1.0 * dis_scale,
+            border_px: if a.presence == SOLID_PRESENCE_OFFLINE { 2.0 } else if env.increase_contrast { 1.0 } else { 0.0 },
+            br: if a.presence == SOLID_PRESENCE_OFFLINE { pr } else { 1.0 },
+            bg: if a.presence == SOLID_PRESENCE_OFFLINE { pg } else { 1.0 },
+            bb: if a.presence == SOLID_PRESENCE_OFFLINE { pb } else { 1.0 },
+            ba: if a.presence == SOLID_PRESENCE_OFFLINE || env.increase_contrast { 0.96 * dis_scale } else { 0.0 },
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if a.presence == SOLID_PRESENCE_BUSY && dot_d >= 8.0 {
+            let dw = dot_d * 0.52
+            let dh = max_sa_f32(dot_d * 0.18, 1.5)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: px - dw * 0.5, y: py - dh * 0.5, w: dw, h: dh, radius: dh * 0.5,
+                r: 1.0, g: 1.0, b: 1.0, a: 0.98 * dis_scale,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // Integrated top-trailing SolidBadge attachment (100% vibrancy-free!)
+    if a.show_badge && a.badge_count > 0 {
+        let b_tier: i32 = if base_d <= 32.0 { vitro_spike.solid_badge.SOLID_BADGE_SIZE_SMALL } else { vitro_spike.solid_badge.SOLID_BADGE_SIZE_REGULAR }
+        let b_id = "${a.id}.solid_badge"
+        let b = vitro_spike.solid_badge.solid_badge_new(
+            b_id,
+            vitro_spike.solid_badge.SOLID_BADGE_COUNT,
+            vitro_spike.solid_badge.SOLID_BADGE_ROLE_STANDARD,
+            b_tier,
+            a.badge_count,
+            "",
+            0.0,
+            0.0,
+        )
+        b.rtl = a.rtl
+        b.window_active = a.window_active
+        b.disabled = a.disabled
+        b.font_family = a.font_family
+        let (bw, bh) = vitro_spike.solid_badge.effective_solid_badge_bounds(b)
+        let (bx, by) = vitro_spike.solid_badge.solid_badge_compute_anchored_pos(
+            draw_x, draw_y, anim_d, anim_d, bw, bh, vitro_spike.solid_badge.SOLID_ANCHOR_TOP_TRAILING, 0.0, 0.0, a.rtl,
+        )
+        b.x = bx
+        b.y = by
+        vitro_spike.solid_badge.draw_solid_badge_env(b, mut reg, env)
+    }
+}
+
+pub fn draw_solid_avatar_env(
+    a: SolidAvatarState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_avatar_internal(a, mut reg, env, true, 0.08, 2.0, 2.4, 0.12, 1.0)
+}
+
+pub fn draw_solid_avatar(
+    a: SolidAvatarState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_avatar_env(a, mut reg, a.env)
+}
+
+// --- Unity-Style Editor Property Bridge (58 props, 10 groups) ---
+
+pub fn solid_avatar_from_editor_props(id: str, ep: vitro_spike.meta.SolidAvatarEditorProps) -> SolidAvatarState {
+    let st = solid_avatar_new(id, ep.full_name, ep.x, ep.y, ep.size_tier, ep.shape_kind, ep.presence, ep.interactive)
+    solid_avatar_apply_editor_props(mut st, ep)
+    st
+}
+
+pub fn solid_avatar_to_editor_props(a: SolidAvatarState) -> vitro_spike.meta.SolidAvatarEditorProps {
+    let out = vitro_spike.meta.default_solid_avatar_editor_props()
+    out.size_tier = a.size_tier
+    out.shape_kind = a.shape_kind
+    out.diameter_px = a.diameter_px
+    out.squircle_radius_ratio = a.squircle_radius_ratio
+    out.ring_width_px = a.ring_width_px
+    out.content_mode = a.content_mode
+    out.symbol_kind = a.symbol_kind
+    out.presence = a.presence
+    out.show_ring = a.show_ring
+    out.show_badge = a.show_badge
+    out.badge_count = a.badge_count
+    out.rtl = a.rtl
+    out.window_active = a.window_active
+    out.solid_variant = a.solid_variant
+    out.solid_enabled = a.solid_enabled
+    out.border_width_px = a.border_width_px
+    out.border_opacity = a.border_opacity
+    out.top_highlight_alpha = a.top_highlight_alpha
+    out.use_custom_tint = a.use_custom_tint
+    out.tint_r = a.tint_r
+    out.tint_g = a.tint_g
+    out.tint_b = a.tint_b
+    out.ring_r = a.ring_r
+    out.ring_g = a.ring_g
+    out.ring_b = a.ring_b
+    out.full_name = a.full_name.clone()
+    out.initials = a.initials.clone()
+    out.font_family = a.font_family
+    out.initials_scale = a.initials_scale
+    out.interactive = a.interactive
+    out.selected = a.selected
+    out.disabled = a.disabled
+    out.hovered = a.hovered
+    out.pressed = a.pressed
+    out.focused = a.focused
+    out.backdrop_luma = a.env.backdrop_luma
+    out.reduce_transparency = a.env.reduce_transparency
+    out.increase_contrast = a.env.increase_contrast
+    out.reduce_motion = a.env.reduce_motion
+    out.x = a.x
+    out.y = a.y
+    out
+}
+
+pub fn solid_avatar_apply_editor_props(mut a: SolidAvatarState, ep: vitro_spike.meta.SolidAvatarEditorProps) {
+    a.size_tier = ep.size_tier
+    a.shape_kind = ep.shape_kind
+    a.diameter_px = clamp_sa_f32(ep.diameter_px, 20.0, 160.0)
+    a.squircle_radius_ratio = clamp_sa_f32(ep.squircle_radius_ratio, 0.12, 0.48)
+    a.ring_width_px = clamp_sa_f32(ep.ring_width_px, 1.0, 6.0)
+    a.content_mode = ep.content_mode
+    a.symbol_kind = ep.symbol_kind
+    a.presence = ep.presence
+    a.show_ring = ep.show_ring
+    a.show_badge = ep.show_badge
+    a.badge_count = if ep.badge_count < 0 { 0 } else { ep.badge_count }
+    a.rtl = ep.rtl
+    a.window_active = ep.window_active
+    a.solid_variant = ep.solid_variant
+    a.solid_enabled = ep.solid_enabled
+    a.border_width_px = clamp_sa_f32(ep.border_width_px, 0.0, 4.0)
+    a.border_opacity = clamp_sa_f32(ep.border_opacity, 0.0, 1.0)
+    a.top_highlight_alpha = clamp_sa_f32(ep.top_highlight_alpha, 0.0, 0.35)
+    a.use_custom_tint = ep.use_custom_tint
+    a.tint_r = clamp_sa_f32(ep.tint_r, 0.0, 1.0)
+    a.tint_g = clamp_sa_f32(ep.tint_g, 0.0, 1.0)
+    a.tint_b = clamp_sa_f32(ep.tint_b, 0.0, 1.0)
+    a.ring_r = clamp_sa_f32(ep.ring_r, 0.0, 1.0)
+    a.ring_g = clamp_sa_f32(ep.ring_g, 0.0, 1.0)
+    a.ring_b = clamp_sa_f32(ep.ring_b, 0.0, 1.0)
+    a.full_name = ep.full_name.clone()
+    a.initials = ep.initials.clone()
+    a.font_family = ep.font_family
+    a.initials_scale = clamp_sa_f32(ep.initials_scale, 0.72, 3.2)
+    a.interactive = ep.interactive
+    a.selected = ep.selected
+    a.disabled = ep.disabled
+    a.hovered = ep.hovered
+    a.pressed = ep.pressed
+    a.focused = ep.focused
+    a.x = ep.x
+    a.y = ep.y
+    a.env = vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_sa_f32(ep.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: ep.reduce_transparency,
+        increase_contrast: ep.increase_contrast,
+        reduce_motion: ep.reduce_motion,
+    }
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut a.hover_spring, ep.hover_spring_duration, ep.hover_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.press_spring, ep.press_spring_duration, ep.press_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.presence_spring, ep.presence_spring_duration, ep.presence_spring_bounce, ep.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut a.hover_spring, 0.22, 0.18, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.press_spring, 0.18, 0.26, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.focus_spring, 0.26, 0.0, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.presence_spring, 0.26, 0.20, ep.reduce_motion)
+    }
+    vitro_spike.spring.retarget(mut a.presence_spring, if a.presence != SOLID_PRESENCE_NONE { 1.0 } else { 0.0 })
+}
+
+pub fn solid_avatar_update_with_editor_props(
+    mut a: SolidAvatarState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    ep: vitro_spike.meta.SolidAvatarEditorProps,
+) -> bool {
+    let env = vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_sa_f32(ep.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: ep.reduce_transparency,
+        increase_contrast: ep.increase_contrast,
+        reduce_motion: ep.reduce_motion,
+    }
+    a.env = env
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut a.hover_spring, ep.hover_spring_duration, ep.hover_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.press_spring, ep.press_spring_duration, ep.press_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.presence_spring, ep.presence_spring_duration, ep.presence_spring_bounce, env.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut a.hover_spring, 0.22, 0.18, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.press_spring, 0.18, 0.26, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.focus_spring, 0.26, 0.0, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.presence_spring, 0.26, 0.20, env.reduce_motion)
+    }
+    let activated = update_solid_avatar_env(mut a, inp, ui_consumed, env)
+    if a.interactive && !a.disabled {
+        if ep.hovered { a.hovered = true }
+        if ep.pressed { a.pressed = true }
+        if ep.focused { a.focused = true }
+    }
+    activated
+}
+
+pub fn solid_avatar_draw_with_editor_props(
+    a: SolidAvatarState,
+    ep: vitro_spike.meta.SolidAvatarEditorProps,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let env = vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_sa_f32(ep.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: ep.reduce_transparency,
+        increase_contrast: ep.increase_contrast,
+        reduce_motion: ep.reduce_motion,
+    }
+    draw_solid_avatar_internal(
+        a, mut reg, env,
+        ep.shadow_enabled,
+        ep.shadow_ambient_opacity,
+        ep.shadow_ambient_spread_px,
+        ep.shadow_ambient_offset_y_px,
+        ep.shadow_contact_opacity,
+        ep.shadow_contact_offset_y_px,
+    )
+}
+
+pub fn solid_avatar_get_editor_prop(a: SolidAvatarState, key: str) -> f32 {
+    let ep = solid_avatar_to_editor_props(a)
+    vitro_spike.meta.get_solid_avatar_editor_prop(ep, key)
+}
+
+pub fn solid_avatar_set_editor_prop(mut a: SolidAvatarState, key: str, val: f32) -> bool {
+    let ep = solid_avatar_to_editor_props(a)
+    let ok = vitro_spike.meta.set_solid_avatar_editor_prop(mut ep, key, val)
+    if ok {
+        solid_avatar_apply_editor_props(mut a, ep)
+    }
+    ok
+}
+
+pub fn solid_avatar_get_editor_str(a: SolidAvatarState, key: str) -> str {
+    let ep = solid_avatar_to_editor_props(a)
+    vitro_spike.meta.get_solid_avatar_editor_str(ep, key)
+}
+
+pub fn solid_avatar_set_editor_str(mut a: SolidAvatarState, key: str, val: str) -> bool {
+    let ep = solid_avatar_to_editor_props(a)
+    let ok = vitro_spike.meta.set_solid_avatar_editor_str(mut ep, key, val)
+    if ok {
+        solid_avatar_apply_editor_props(mut a, ep)
+    }
+    ok
+}
+
+pub fn solid_avatar_editor_props_json(a: SolidAvatarState) -> str {
+    vitro_spike.meta.dump_solid_avatar_editor_props_json(solid_avatar_to_editor_props(a))
+}
+
+pub fn solid_avatar_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_avatar_meta_json()
+}

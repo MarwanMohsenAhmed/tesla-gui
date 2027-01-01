@@ -1,0 +1,1047 @@
+namespace vitro_spike.solid_searchfield
+
+// Component #21: SolidSearchField (Ship Round 5, Stage 4 -- Separate macOS Sequoia Solid Twin)
+// Separate macOS Sequoia (macOS 15) / iOS 18 opaque pill search field + recent-searches popover:
+// - 100% opaque Sequoia / iOS 18 style across 4 semantic variants:
+//   Default (#EFEFF4/#252528 filled search capsule + #FFFFFF/#2C2C2E floating popover),
+//   Elevated (#FFFFFF/#2C2C2E floating search capsule + shadow + elevated popover),
+//   Prominent (accent-bordered Sequoia search capsule + accent-highlighted popover),
+//   Plain (borderless inline search bar + crisp solid popover).
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO backdrop blur/refraction/smooth-min droplet merge.
+// - HIG proportion floors (min collapsed_w 120, expanded_w >= collapsed_w, min height 32).
+// - Unified popover geometry (solid_popover_rect + solid_popover_row_rect shared between hit-testing & drawing — 0px drift).
+// - Keyboard navigation (Up/Down arrow recent selection, Enter submits highlighted item or query, Esc clears & collapses).
+// - Tail ellipsis truncation + UI clip on recent items (zero popover overflow).
+// - RTL mirroring (magnifying glass moves to leading right edge, clear button to trailing left edge, RTL popover rows).
+// - SwiftUI duration/bounce springs (preset_search_expand, preset_search_popover) with Reduce Motion critical damping.
+// - Full SolidAppearanceEnv A11y: Dark/Light backdrop_luma (>0.56 flips Light), Reduce Transparency,
+//   Increase Contrast (1.5px borders, high-contrast row highlight & dual focus ring), Reduce Motion.
+// - Complete Unity-style SolidSearchFieldEditorProps & JSON bridges (61 properties across 10 groups).
+
+pub const SOLID_SEARCHFIELD_MIN_COLLAPSED_W: f32 = 120.0
+pub const SOLID_SEARCHFIELD_MIN_HEIGHT: f32 = 32.0
+pub const SOLID_SEARCHFIELD_POPOVER_HEADER_H: f32 = 26.0
+pub const SOLID_SEARCHFIELD_POPOVER_ROW_H: f32 = 30.0
+pub const SOLID_SEARCHFIELD_POPOVER_BOTTOM_PAD: f32 = 8.0
+pub const SOLID_SEARCHFIELD_POPOVER_GAP_PX: f32 = 6.0
+pub const SOLID_SEARCHFIELD_SIZE_SMALL: i32 = 0
+pub const SOLID_SEARCHFIELD_SIZE_REGULAR: i32 = 1
+pub const SOLID_SEARCHFIELD_SIZE_LARGE: i32 = 2
+
+pub struct SolidSearchFieldState {
+    pub id: str,
+    pub field: vitro_spike.solid_textfield.SolidTextFieldState,
+    pub cfg: vitro_spike.meta.SolidSearchFieldConfig,
+    pub recent: Vec<str>,
+    pub hovered_recent: i32,
+    pub keyboard_recent: i32,
+    pub just_submitted: bool,
+    pub just_cancelled: bool,
+    pub submitted_query: str,
+    // SwiftUI duration/bounce springs (no GlassEffectContainer merge_spring)
+    pub width_spring: vitro_spike.spring.Spring1D,
+    pub popover_spring: vitro_spike.spring.Spring1D,
+    // Sequoia solid & Unity-style EditorProps fields
+    pub size_preset: i32,
+    pub popover_header_h: f32,
+    pub popover_row_h: f32,
+    pub popover_bottom_pad: f32,
+    pub popover_radius: f32,
+    pub min_hit_target_px: f32,
+    pub show_recent_popover: bool,
+    pub max_recent_items: i32,
+    pub popover_header_text: str,
+    pub solid_enabled: bool,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub popover_header_scale: f32,
+    pub popover_row_scale: f32,
+    pub use_custom_springs: bool,
+    pub width_expand_duration: f32,
+    pub width_expand_bounce: f32,
+    pub popover_duration: f32,
+    pub popover_bounce: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub backdrop_luma: f32,
+    pub reduce_transparency: bool,
+    pub increase_contrast: bool,
+    pub reduce_motion: bool,
+    pub damage_pad_px: f32,
+}
+
+fn clamp_ssf_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn clamp_ssf_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_ssf_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_ssf_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+pub fn effective_solid_searchfield_widths(collapsed_w: f32, expanded_w: f32) -> (f32, f32) {
+    let cw = if collapsed_w < SOLID_SEARCHFIELD_MIN_COLLAPSED_W { SOLID_SEARCHFIELD_MIN_COLLAPSED_W } else { collapsed_w }
+    let ew = if expanded_w < cw { cw } else { expanded_w }
+    (cw, ew)
+}
+
+pub fn effective_solid_searchfield_height(height: f32) -> f32 {
+    if height < SOLID_SEARCHFIELD_MIN_HEIGHT { SOLID_SEARCHFIELD_MIN_HEIGHT } else { height }
+}
+
+pub fn solid_searchfield_preset_height(size_preset: i32) -> f32 {
+    if size_preset == SOLID_SEARCHFIELD_SIZE_SMALL {
+        SOLID_SEARCHFIELD_MIN_HEIGHT
+    } else if size_preset == SOLID_SEARCHFIELD_SIZE_LARGE {
+        42.0
+    } else {
+        36.0
+    }
+}
+
+pub fn solid_searchfield_new(
+    id: str,
+    x: f32,
+    y: f32,
+    collapsed_w: f32,
+    expanded_w: f32,
+    height: f32,
+    placeholder: str,
+    solid_variant: i32,
+) -> SolidSearchFieldState {
+    let (cw, ew) = effective_solid_searchfield_widths(collapsed_w, expanded_w)
+    let eh = effective_solid_searchfield_height(height)
+    let v = clamp_ssf_i32(solid_variant, 0, 3)
+    let cfg = vitro_spike.meta.default_solid_searchfield_config()
+    cfg.collapsed_width = cw
+    cfg.expanded_width = ew
+    cfg.placeholder = placeholder.clone()
+    cfg.solid_variant = v
+
+    let tf = vitro_spike.solid_textfield.solid_textfield_new(
+        id, x, y, cw, eh, "", placeholder, false, false,
+        vitro_spike.solid_material.SOLID_TEXTFIELD_PLAIN,
+    )
+    tf.left_pad_extra = 22.0
+    tf.cfg.max_length = cfg.max_length
+    tf.cfg.secure_mode = false
+    tf.skip_register_node = true
+    tf.is_pill = true
+    tf.solid_enabled = false // SolidSearchField renders its own Sequoia capsule shell
+
+    let sp = if eh <= 33.0 {
+        SOLID_SEARCHFIELD_SIZE_SMALL
+    } else if eh >= 40.0 {
+        SOLID_SEARCHFIELD_SIZE_LARGE
+    } else {
+        SOLID_SEARCHFIELD_SIZE_REGULAR
+    }
+
+    let rec: Vec<str> = ["Sequoia", "SolidTabBar", "Inter font", "Spring physics"]
+    SolidSearchFieldState {
+        id: id.clone(),
+        field: tf,
+        cfg: cfg,
+        recent: move rec,
+        hovered_recent: -1,
+        keyboard_recent: -1,
+        just_submitted: false,
+        just_cancelled: false,
+        submitted_query: "",
+        width_spring: vitro_spike.spring.preset_search_expand(cw),
+        popover_spring: vitro_spike.spring.preset_search_popover(0.0),
+        size_preset: sp,
+        popover_header_h: SOLID_SEARCHFIELD_POPOVER_HEADER_H,
+        popover_row_h: SOLID_SEARCHFIELD_POPOVER_ROW_H,
+        popover_bottom_pad: SOLID_SEARCHFIELD_POPOVER_BOTTOM_PAD,
+        popover_radius: 12.0,
+        min_hit_target_px: 44.0,
+        show_recent_popover: true,
+        max_recent_items: 4,
+        popover_header_text: "Recent Searches",
+        solid_enabled: true,
+        use_custom_tint: false,
+        custom_tint_r: vitro_spike.solid_material.ACCENT_DARK_R,
+        custom_tint_g: vitro_spike.solid_material.ACCENT_DARK_G,
+        custom_tint_b: vitro_spike.solid_material.ACCENT_DARK_B,
+        popover_header_scale: 0.94,
+        popover_row_scale: 1.14,
+        use_custom_springs: false,
+        width_expand_duration: 0.26,
+        width_expand_bounce: 0.18,
+        popover_duration: 0.24,
+        popover_bounce: 0.16,
+        shadow_enabled: true,
+        shadow_ambient_opacity: vitro_spike.solid_material.SOLID_SHADOW_AMB_OPACITY,
+        shadow_ambient_spread_px: vitro_spike.solid_material.SOLID_SHADOW_AMB_SPREAD_PX,
+        shadow_ambient_offset_y_px: vitro_spike.solid_material.SOLID_SHADOW_AMB_OFFSET_Y_PX,
+        shadow_contact_opacity: vitro_spike.solid_material.SOLID_SHADOW_CON_OPACITY,
+        shadow_contact_offset_y_px: vitro_spike.solid_material.SOLID_SHADOW_CON_OFFSET_Y_PX,
+        backdrop_luma: 0.18,
+        reduce_transparency: false,
+        increase_contrast: false,
+        reduce_motion: false,
+        damage_pad_px: 12.0,
+    }
+}
+
+pub fn reposition_solid_searchfield(
+    mut sf: SolidSearchFieldState,
+    x: f32,
+    y: f32,
+    collapsed_w: f32,
+    expanded_w: f32,
+    height: f32,
+) {
+    let (cw, ew) = effective_solid_searchfield_widths(collapsed_w, expanded_w)
+    let eh = effective_solid_searchfield_height(height)
+    sf.cfg.collapsed_width = cw
+    sf.cfg.expanded_width = ew
+    let target_w = if sf.field.focused { ew } else { cw }
+    sf.width_spring.value = target_w
+    sf.width_spring.target = target_w
+    sf.width_spring.velocity = 0.0
+    vitro_spike.solid_textfield.reposition_solid_textfield(mut sf.field, x, y, target_w, eh)
+}
+
+pub fn set_solid_searchfield_variant(mut sf: SolidSearchFieldState, variant: i32) {
+    sf.cfg.solid_variant = clamp_ssf_i32(variant, 0, 3)
+}
+
+pub fn set_solid_searchfield_tint(mut sf: SolidSearchFieldState, enabled: bool, r: f32, g: f32, b: f32) {
+    sf.use_custom_tint = enabled
+    sf.custom_tint_r = clamp_ssf_f32(r, 0.0, 1.0)
+    sf.custom_tint_g = clamp_ssf_f32(g, 0.0, 1.0)
+    sf.custom_tint_b = clamp_ssf_f32(b, 0.0, 1.0)
+    vitro_spike.solid_textfield.set_solid_textfield_tint(
+        mut sf.field, enabled, sf.custom_tint_r, sf.custom_tint_g, sf.custom_tint_b,
+    )
+}
+
+pub fn set_solid_searchfield_size_preset(mut sf: SolidSearchFieldState, size_preset: i32) {
+    let sp = clamp_ssf_i32(size_preset, 0, 2)
+    sf.size_preset = sp
+    sf.field.height = solid_searchfield_preset_height(sp)
+    sf.field.text_scale_override = vitro_spike.solid_textfield.solid_textfield_text_scale(sf.field.height)
+}
+
+pub fn is_solid_searchfield_animating(sf: SolidSearchFieldState) -> bool {
+    vitro_spike.solid_textfield.is_solid_textfield_animating(sf.field) ||
+    vitro_spike.spring.is_moving(sf.width_spring) ||
+    vitro_spike.spring.is_moving(sf.popover_spring)
+}
+
+fn push_solid_recent_unique(mut sf: SolidSearchFieldState, q: str) {
+    if q.len() == 0 { return }
+    let lim = clamp_ssf_i32(sf.max_recent_items, 0, 8).to_u64()
+    if lim == 0 { return }
+    let next: Vec<str> = [q.clone()]
+    for i in 0..sf.recent.len() {
+        if sf.recent[i] != q && next.len() < lim {
+            next.push(sf.recent[i].clone())
+        }
+    }
+    sf.recent = move next
+}
+
+// Unified popover geometry shared between mouse hit-testing and drawing -> 0.0px drift.
+pub fn solid_popover_rect(sf: SolidSearchFieldState) -> (f32, f32, f32, f32) {
+    let pop_t = clamp_ssf_f32(sf.popover_spring.value, 0.0, 1.0)
+    let count = sf.recent.len().to_f32()
+    let full_h = sf.popover_header_h + count * sf.popover_row_h + sf.popover_bottom_pad
+    let h = 16.0 + (full_h - 16.0) * pop_t
+    let (ew, eh) = vitro_spike.solid_textfield.effective_solid_textfield_size(sf.field.width, sf.field.height)
+    let x = sf.field.x
+    // Crisp macOS Sequoia 6px floating gap beneath search pill (zero liquid droplet merge)
+    let y = sf.field.y + eh + SOLID_SEARCHFIELD_POPOVER_GAP_PX
+    (x, y, ew, h)
+}
+
+pub fn solid_popover_row_rect(sf: SolidSearchFieldState, row_idx: i32) -> (f32, f32, f32, f32) {
+    let (px, py, pw, _) = solid_popover_rect(sf)
+    let ry = py + sf.popover_header_h + row_idx.to_f32() * sf.popover_row_h
+    (px + 6.0, ry + 2.0, max_ssf_f32(16.0, pw - 12.0), max_ssf_f32(14.0, sf.popover_row_h - 4.0))
+}
+
+pub fn solid_searchfield_damage_rect(sf: SolidSearchFieldState) -> (f32, f32, f32, f32) {
+    let (fx, fy, fw, fh) = vitro_spike.solid_textfield.solid_textfield_damage_rect(sf.field)
+    let pad = clamp_ssf_f32(sf.damage_pad_px, 4.0, 32.0)
+    if sf.popover_spring.value > 0.02 && sf.recent.len() > 0 && sf.show_recent_popover {
+        let (px, py, pw, ph) = solid_popover_rect(sf)
+        let min_x = min_ssf_f32(fx, px - pad)
+        let min_y = min_ssf_f32(fy, py - pad)
+        let max_x = max_ssf_f32(fx + fw, px + pw + pad)
+        let max_y = max_ssf_f32(fy + fh, py + ph + pad)
+        (min_x, min_y, max_x - min_x, max_y - min_y)
+    } else {
+        (fx, fy, fw, fh)
+    }
+}
+
+pub fn solid_searchfield_a11y_role(sf: SolidSearchFieldState) -> str {
+    let _ = sf.cfg.disabled
+    "SolidSearchField"
+}
+
+pub fn solid_searchfield_a11y_label(sf: SolidSearchFieldState) -> str {
+    if sf.cfg.text.len() > 0 { sf.cfg.text.clone() } else { sf.cfg.placeholder.clone() }
+}
+
+pub fn update_solid_searchfield_env(
+    mut sf: SolidSearchFieldState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    clip_in: str,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) -> (bool, bool, str) {
+    sf.just_submitted = false
+    sf.just_cancelled = false
+    let consumed = false
+    let changed = false
+    let clip_out: str = ""
+    let dt = if inp.dt_sec > 0.0 { inp.dt_sec } else { 0.016 }
+
+    let (cw, ew) = effective_solid_searchfield_widths(sf.cfg.collapsed_width, sf.cfg.expanded_width)
+    sf.cfg.collapsed_width = cw
+    sf.cfg.expanded_width = ew
+    sf.field.height = effective_solid_searchfield_height(sf.field.height)
+
+    sf.field.cfg.disabled = sf.cfg.disabled
+    sf.field.cfg.error = sf.cfg.error
+    sf.field.cfg.placeholder = sf.cfg.placeholder.clone()
+    sf.field.cfg.max_length = sf.cfg.max_length
+    sf.field.cfg.text_dir = sf.cfg.text_dir
+    sf.field.cfg.secure_mode = false
+    sf.field.solid_enabled = false
+    sf.field.use_custom_tint = sf.use_custom_tint
+    sf.field.custom_tint_r = sf.custom_tint_r
+    sf.field.custom_tint_g = sf.custom_tint_g
+    sf.field.custom_tint_b = sf.custom_tint_b
+    sf.field.min_hit_target_px = sf.min_hit_target_px
+    sf.field.damage_pad_px = sf.damage_pad_px
+
+    let rec_n = sf.recent.len().to_i32()
+    let pop_open = sf.show_recent_popover && sf.popover_spring.value > 0.25 && rec_n > 0 && !sf.cfg.disabled
+    sf.hovered_recent = -1
+
+    // 1. Handle clicks on recent-searches popover BEFORE inner field blurs on outside click
+    if pop_open && !ui_consumed {
+        let (px, py, pw, ph) = solid_popover_rect(sf)
+        let in_pop = inp.mouse_x >= px && inp.mouse_x <= px + pw && inp.mouse_y >= py && inp.mouse_y <= py + ph
+        if in_pop {
+            for r in 0..rec_n {
+                let (rx, ry, rw, rh) = solid_popover_row_rect(sf, r)
+                if inp.mouse_x >= rx && inp.mouse_x <= rx + rw && inp.mouse_y >= ry && inp.mouse_y <= ry + rh {
+                    sf.hovered_recent = r
+                    if inp.mouse_just_pressed != 0 {
+                        let chosen = sf.recent[r.to_u64()].clone()
+                        vitro_spike.solid_textfield.solid_set_text(mut sf.field, chosen.clone())
+                        sf.cfg.text = chosen.clone()
+                        sf.submitted_query = chosen
+                        sf.just_submitted = true
+                        sf.field.focused = false
+                        sf.keyboard_recent = -1
+                        changed = true
+                        consumed = true
+                    }
+                    break
+                }
+            }
+            if !consumed && inp.mouse_just_pressed != 0 {
+                consumed = true
+            }
+        }
+    }
+
+    // 2. Keyboard Up/Down navigation across recent searches when focused & popover has items
+    if !consumed && !ui_consumed && sf.field.focused && !sf.cfg.disabled && sf.show_recent_popover && rec_n > 0 {
+        if inp.key_down != 0 {
+            if sf.keyboard_recent < 0 {
+                sf.keyboard_recent = 0
+            } else {
+                sf.keyboard_recent = if sf.keyboard_recent + 1 >= rec_n { 0 } else { sf.keyboard_recent + 1 }
+            }
+            consumed = true
+        } else if inp.key_up != 0 {
+            if sf.keyboard_recent <= 0 {
+                sf.keyboard_recent = rec_n - 1
+            } else {
+                sf.keyboard_recent = sf.keyboard_recent - 1
+            }
+            consumed = true
+        }
+    }
+
+    // 3. Esc cancels search, clears & collapses (single-action guard)
+    if !consumed && !ui_consumed && sf.field.focused && inp.key_escape != 0 {
+        let _ = vitro_spike.solid_textfield.solid_clear_text(mut sf.field)
+        sf.cfg.text = ""
+        sf.field.focused = false
+        sf.field.selecting = false
+        sf.keyboard_recent = -1
+        sf.just_cancelled = true
+        changed = true
+        consumed = true
+    }
+
+    // 4. Enter submits keyboard-highlighted recent item or typed query
+    if !consumed && !ui_consumed && sf.field.focused && inp.key_enter != 0 {
+        if sf.keyboard_recent >= 0 && sf.keyboard_recent < rec_n {
+            let chosen = sf.recent[sf.keyboard_recent.to_u64()].clone()
+            vitro_spike.solid_textfield.solid_set_text(mut sf.field, chosen.clone())
+            sf.cfg.text = chosen.clone()
+            push_solid_recent_unique(mut sf, chosen.clone())
+            sf.submitted_query = chosen
+            sf.just_submitted = true
+            changed = true
+        } else if sf.field.cfg.text.len() > 0 {
+            let q = sf.field.cfg.text.clone()
+            push_solid_recent_unique(mut sf, q.clone())
+            sf.submitted_query = q
+            sf.just_submitted = true
+        }
+        sf.field.focused = false
+        sf.keyboard_recent = -1
+        consumed = true
+    }
+
+    // 5. Update inner SolidTextField if popover/keyboard-nav/Esc/Enter didn't already consume
+    if !consumed {
+        let (tf_ch, tf_cons, co) = vitro_spike.solid_textfield.update_solid_textfield_env(mut sf.field, inp, ui_consumed, clip_in, env)
+        if tf_ch {
+            changed = true
+            sf.keyboard_recent = -1
+        }
+        if tf_cons { consumed = true }
+        clip_out = co
+    } else {
+        let dummy = inp
+        dummy.mouse_just_pressed = 0
+        dummy.mouse_down = 0
+        dummy.char_count = 0
+        dummy.key_backspace = 0
+        dummy.key_delete = 0
+        dummy.key_left = 0
+        dummy.key_right = 0
+        dummy.key_home = 0
+        dummy.key_end = 0
+        dummy.key_select_all = 0
+        dummy.key_copy = 0
+        dummy.key_paste = 0
+        dummy.key_cut = 0
+        dummy.key_undo = 0
+        dummy.key_redo = 0
+        dummy.key_enter = 0
+        dummy.key_escape = 0
+        let (_, _, _) = vitro_spike.solid_textfield.update_solid_textfield_env(mut sf.field, dummy, true, "", env)
+    }
+
+    if !sf.field.focused {
+        sf.keyboard_recent = -1
+    }
+
+    sf.cfg.text = sf.field.cfg.text.clone()
+
+    // 6. Accessibility-aware spring-driven width expansion + opaque popover open/close
+    let rm = env.reduce_motion || sf.reduce_motion
+    let wd = if sf.use_custom_springs { sf.width_expand_duration } else { 0.26 }
+    let wb = if sf.use_custom_springs { sf.width_expand_bounce } else { 0.18 }
+    let pd = if sf.use_custom_springs { sf.popover_duration } else { 0.24 }
+    let pb = if sf.use_custom_springs { sf.popover_bounce } else { 0.16 }
+    vitro_spike.spring.retune_accessible(mut sf.width_spring, wd, wb, rm)
+    vitro_spike.spring.retune_accessible(mut sf.popover_spring, pd, pb, rm)
+
+    let target_w = if sf.field.focused { sf.cfg.expanded_width } else { sf.cfg.collapsed_width }
+    let target_pop: f32 = if sf.show_recent_popover && sf.field.focused && sf.recent.len() > 0 && !sf.cfg.disabled { 1.0 } else { 0.0 }
+    vitro_spike.spring.retarget(mut sf.width_spring, target_w)
+    vitro_spike.spring.retarget(mut sf.popover_spring, target_pop)
+    vitro_spike.spring.step(mut sf.width_spring, dt)
+    vitro_spike.spring.step(mut sf.popover_spring, dt)
+
+    sf.field.width = sf.width_spring.value
+
+    (changed, consumed, clip_out)
+}
+
+pub fn update_solid_searchfield_with_clipboard(
+    mut sf: SolidSearchFieldState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    clip_in: str,
+) -> (bool, bool, str) {
+    let env = vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: sf.backdrop_luma,
+        reduce_transparency: sf.reduce_transparency,
+        increase_contrast: sf.increase_contrast,
+        reduce_motion: sf.reduce_motion,
+    }
+    update_solid_searchfield_env(mut sf, inp, ui_consumed, clip_in, env)
+}
+
+pub fn update_solid_searchfield(
+    mut sf: SolidSearchFieldState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+) -> (bool, bool) {
+    let clip_in = sf.field.local_clipboard.clone()
+    let (ch, cons, _) = update_solid_searchfield_with_clipboard(mut sf, inp, ui_consumed, clip_in)
+    (ch, cons)
+}
+
+pub fn update_solid_searchfield_host(
+    mut sf: SolidSearchFieldState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) -> (bool, bool) needs { vitro_spike.host.VitroHost } {
+    let clip_in = if sf.field.focused && inp.key_paste != 0 {
+        vitro_spike.host.get_clipboard_text()
+    } else {
+        ""
+    }
+    let (ch, cons, clip_out) = update_solid_searchfield_env(mut sf, inp, ui_consumed, clip_in, env)
+    if clip_out.len() > 0 {
+        vitro_spike.host.set_clipboard_text(clip_out)
+    }
+    (ch, cons)
+}
+
+pub fn draw_solid_searchfield_env(
+    sf: SolidSearchFieldState,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let (ew, eh) = vitro_spike.solid_textfield.effective_solid_textfield_size(sf.field.width, sf.field.height)
+    let corner_r = eh * 0.5
+    let foc = clamp_ssf_f32(sf.field.focus_spring.value, 0.0, 1.0)
+    let hov = clamp_ssf_f32(sf.field.hover_spring.value, 0.0, 1.0)
+    let err = clamp_ssf_f32(sf.field.error_spring.value, 0.0, 1.0)
+    let light = vitro_spike.solid_material.is_light_appearance(env)
+
+    let tokens = vitro_spike.solid_material.resolve_solid_searchfield_tokens(
+        sf.cfg.solid_variant,
+        sf.use_custom_tint,
+        sf.custom_tint_r,
+        sf.custom_tint_g,
+        sf.custom_tint_b,
+        sf.cfg.border_width_px,
+        sf.cfg.border_opacity,
+        sf.cfg.top_highlight_alpha,
+        sf.cfg.disabled,
+        env,
+    )
+    let (err_r, err_g, err_b) = vitro_spike.solid_material.system_destructive_rgb(env)
+
+    // 0. Sequoia opaque search capsule shell (ZERO VitroHost.push_pill!)
+    if sf.solid_enabled {
+        if tokens.field_has_shadow && sf.shadow_enabled {
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                sf.field.x, sf.field.y, ew, eh, corner_r,
+                hov, 0.0, sf.cfg.disabled, env,
+                sf.shadow_enabled,
+                sf.shadow_ambient_opacity,
+                sf.shadow_ambient_spread_px,
+                sf.shadow_ambient_offset_y_px,
+                sf.shadow_contact_opacity,
+                sf.shadow_contact_offset_y_px,
+            )
+        }
+
+        let fill_r = if err > 0.25 && sf.cfg.solid_variant != vitro_spike.solid_material.SOLID_SEARCHFIELD_PLAIN {
+            if light { 1.000 } else { 0.180 }
+        } else {
+            tokens.field_r
+        }
+        let fill_g = if err > 0.25 && sf.cfg.solid_variant != vitro_spike.solid_material.SOLID_SEARCHFIELD_PLAIN {
+            if light { 0.955 } else { 0.105 }
+        } else {
+            tokens.field_g
+        }
+        let fill_b = if err > 0.25 && sf.cfg.solid_variant != vitro_spike.solid_material.SOLID_SEARCHFIELD_PLAIN {
+            if light { 0.955 } else { 0.115 }
+        } else {
+            tokens.field_b
+        }
+        let br = if err > 0.25 {
+            err_r
+        } else if foc > 0.15 {
+            tokens.icon_focus_r
+        } else {
+            tokens.field_border_r
+        }
+        let bg = if err > 0.25 {
+            err_g
+        } else if foc > 0.15 {
+            tokens.icon_focus_g
+        } else {
+            tokens.field_border_g
+        }
+        let bb = if err > 0.25 {
+            err_b
+        } else if foc > 0.15 {
+            tokens.icon_focus_b
+        } else {
+            tokens.field_border_b
+        }
+        let ba = if err > 0.25 || foc > 0.15 {
+            max_ssf_f32(tokens.field_border_a, 0.88)
+        } else {
+            tokens.field_border_a
+        }
+        let bpx = if env.increase_contrast {
+            max_ssf_f32(tokens.field_border_px, 1.5) + 0.4 * foc
+        } else if err > 0.25 || foc > 0.15 {
+            max_ssf_f32(tokens.field_border_px, 1.0) + 0.4 * foc
+        } else {
+            tokens.field_border_px
+        }
+
+        if tokens.field_a > 0.004 || (bpx > 0.0 && ba > 0.004) {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: sf.field.x,
+                y: sf.field.y,
+                w: ew,
+                h: eh,
+                radius: corner_r,
+                r: fill_r, g: fill_g, b: fill_b, a: tokens.field_a,
+                border_px: bpx,
+                br: br, bg: bg, bb: bb, ba: ba,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+
+        // Subtle opaque hover wash (0 rects at idle)
+        if !sf.cfg.disabled && hov > 0.01 {
+            let hc: f32 = if light { 0.0 } else { 1.0 }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: sf.field.x, y: sf.field.y, w: ew, h: eh, radius: corner_r,
+                r: hc, g: hc, b: hc, a: 0.04 * hov,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // 1. Draw inner SolidTextField content (caret, selection, text, placeholder, clear button, focus ring)
+    vitro_spike.solid_textfield.draw_solid_textfield_env(sf.field, env, mut reg)
+    vitro_spike.meta.register_node(mut reg, sf.id, "SolidSearchField", sf.field.x, sf.field.y, ew, eh)
+
+    // 2. Crisp SF-style magnifying glass (RTL-mirrored lens + handle & Light/Dark adaptive ink)
+    let is_rtl = sf.cfg.text_dir == 1
+    let mx = if is_rtl { sf.field.x + ew - 18.0 } else { sf.field.x + 18.0 }
+    let my = sf.field.y + eh * 0.5
+    let mr = tokens.icon_idle_r + (tokens.icon_focus_r - tokens.icon_idle_r) * foc
+    let mg = tokens.icon_idle_g + (tokens.icon_focus_g - tokens.icon_idle_g) * foc
+    let mb = tokens.icon_idle_b + (tokens.icon_focus_b - tokens.icon_idle_b) * foc
+    let ma: f32 = if sf.cfg.disabled { 0.40 } else if env.increase_contrast { 0.96 } else { 0.84 + 0.14 * foc }
+    let lens_x: f32 = if is_rtl { mx - 3.8 } else { mx - 5.8 }
+    let h1_x: f32 = if is_rtl { mx - 4.2 } else { mx + 2.0 }
+    let h2_x: f32 = if is_rtl { mx - 6.0 } else { mx + 3.8 }
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: lens_x, y: my - 6.0, w: 9.6, h: 9.6, radius: 4.8,
+        r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+        border_px: 1.5, br: mr, bg: mg, bb: mb, ba: ma,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: h1_x, y: my + 1.8, w: 2.2, h: 2.2, radius: 0.9,
+        r: mr, g: mg, b: mb, a: ma,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: h2_x, y: my + 3.6, w: 2.2, h: 2.2, radius: 0.9,
+        r: mr, g: mg, b: mb, a: ma,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    // 3. Opaque macOS Sequoia floating recent-searches popover (ZERO push_pill, ZERO droplet merge)
+    let pop_t = clamp_ssf_f32(sf.popover_spring.value, 0.0, 1.0)
+    if sf.show_recent_popover && pop_t > 0.06 && sf.recent.len() > 0 {
+        let (px, py, pw, ph) = solid_popover_rect(sf)
+        let pop_r = clamp_ssf_f32(sf.popover_radius, 6.0, 28.0)
+        vitro_spike.meta.register_node(mut reg, "${sf.id}_popover", "SolidSearchPopover", px, py, pw, ph)
+
+        if sf.solid_enabled {
+            if sf.shadow_enabled {
+                vitro_spike.solid_material.push_solid_shadow_tuned(
+                    px, py, pw, ph, pop_r,
+                    pop_t * 0.65, 0.0, sf.cfg.disabled, env,
+                    sf.shadow_enabled,
+                    sf.shadow_ambient_opacity * 1.45,
+                    sf.shadow_ambient_spread_px * 1.65,
+                    sf.shadow_ambient_offset_y_px * 1.80,
+                    sf.shadow_contact_opacity * 1.15,
+                    sf.shadow_contact_offset_y_px * 1.25,
+                )
+            }
+
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: px, y: py, w: pw, h: ph, radius: pop_r,
+                r: tokens.popover_r, g: tokens.popover_g, b: tokens.popover_b, a: tokens.popover_a,
+                border_px: tokens.popover_border_px,
+                br: tokens.popover_border_r, bg: tokens.popover_border_g, bb: tokens.popover_border_b, ba: tokens.popover_border_a,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+
+            if !sf.cfg.disabled && tokens.popover_top_highlight_a > 0.006 && pw > 14.0 {
+                let inset = min_ssf_f32(pop_r * 0.65, pw * 0.25)
+                let hl_w = max_ssf_f32(pw - inset * 2.0, pw * 0.40)
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: px + (pw - hl_w) * 0.5,
+                    y: py + 1.0,
+                    w: hl_w,
+                    h: 1.0,
+                    radius: 0.5,
+                    r: 1.0, g: 1.0, b: 1.0, a: tokens.popover_top_highlight_a,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+
+        if pop_t > 0.35 {
+            let ta = clamp_ssf_f32((pop_t - 0.35) / 0.65, 0.0, 1.0)
+            vitro_spike.host.VitroHost.set_ui_clip(px + 4.0, py + 4.0, max_ssf_f32(16.0, pw - 8.0), max_ssf_f32(12.0, ph - 8.0))
+            let hdr_text = if sf.popover_header_text.len() > 0 { sf.popover_header_text.clone() } else { "Recent Searches" }
+            let hdr_scale = clamp_ssf_f32(sf.popover_header_scale, 0.70, 1.60)
+            let hdr_x: f32 = if is_rtl {
+                let hw = vitro_spike.font_metrics.measure_text_width_for(sf.field.font_family, hdr_scale, hdr_text)
+                px + pw - 13.0 - hw
+            } else {
+                px + 13.0
+            }
+            vitro_spike.host.draw_text(
+                hdr_x, py + 8.0, hdr_scale, hdr_text,
+                tokens.header_r, tokens.header_g, tokens.header_b, tokens.header_a * ta,
+            )
+
+            // Crisp Sequoia hairline divider
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: px + 10.0,
+                y: py + sf.popover_header_h - 1.0,
+                w: max_ssf_f32(16.0, pw - 20.0),
+                h: 1.0,
+                radius: 0.5,
+                r: tokens.divider_r, g: tokens.divider_g, b: tokens.divider_b, a: tokens.divider_a * ta,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+
+            let row_scale = clamp_ssf_f32(sf.popover_row_scale, 0.70, 1.80)
+            let cap_h = vitro_spike.font_metrics.text_cap_height_for(sf.field.font_family, row_scale)
+            let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(sf.field.font_family, row_scale)
+            let text_budget = max_ssf_f32(24.0, pw - 28.0)
+
+            for i in 0..sf.recent.len() {
+                let idx_i = i.to_i32()
+                let (rx, ry, rw, rh) = solid_popover_row_rect(sf, idx_i)
+                let is_hi = (sf.hovered_recent == idx_i) || (sf.keyboard_recent == idx_i)
+                if is_hi {
+                    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                        x: rx, y: ry, w: rw, h: rh, radius: 7.0,
+                        r: tokens.row_hi_r, g: tokens.row_hi_g, b: tokens.row_hi_b, a: tokens.row_hi_a * ta,
+                        border_px: if env.increase_contrast { 1.4 } else { 0.8 },
+                        br: tokens.row_hi_border_r, bg: tokens.row_hi_border_g, bb: tokens.row_hi_border_b, ba: tokens.row_hi_border_a * ta,
+                        _pad0: 0.0, _pad1: 0.0,
+                    })
+                }
+                let label = vitro_spike.font_metrics.truncate_text_for(sf.field.font_family, row_scale, sf.recent[i], text_budget)
+                let lr = if is_hi { tokens.row_hi_fg_r } else { tokens.row_fg_r }
+                let lg = if is_hi { tokens.row_hi_fg_g } else { tokens.row_fg_g }
+                let lb = if is_hi { tokens.row_hi_fg_b } else { tokens.row_fg_b }
+                let la = (if is_hi { 1.0 } else if env.increase_contrast { 0.96 } else { 0.90 }) * ta
+                let text_x = if is_rtl {
+                    let lw = vitro_spike.font_metrics.measure_text_width_for(sf.field.font_family, row_scale, label)
+                    px + pw - 14.0 - lw
+                } else {
+                    px + 14.0
+                }
+                vitro_spike.host.draw_text(text_x, ry + (rh - cap_h) * 0.5 + opt_y, row_scale, label, lr, lg, lb, la)
+            }
+            vitro_spike.host.VitroHost.clear_ui_clip()
+        }
+    }
+}
+
+pub fn draw_solid_searchfield(
+    sf: SolidSearchFieldState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let env = vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: sf.backdrop_luma,
+        reduce_transparency: sf.reduce_transparency,
+        increase_contrast: sf.increase_contrast,
+        reduce_motion: sf.reduce_motion,
+    }
+    draw_solid_searchfield_env(sf, env, mut reg)
+}
+
+// --- Ship Round 5 Stage 4: Full Unity-Style SolidSearchFieldEditorProps Bridge (61 props) ---
+
+fn join_solid_recent_items(items: Vec<str>) -> str {
+    let joined: str = ""
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        if i == 0 {
+            joined = item
+        } else {
+            joined = "${joined}|${item}"
+        }
+    }
+    joined
+}
+
+fn split_solid_recent_items(raw: str, max_items: i32) -> Vec<str> {
+    let out: Vec<str> = []
+    let lim = clamp_ssf_i32(max_items, 0, 8).to_u64()
+    if lim == 0 || raw.len() == 0 { return out }
+    let n = raw.len()
+    let start: u64 = 0
+    for i in 0..n + 1 {
+        let is_sep = if i == n { true } else { raw.byte(i).to_i32() == 124 } // '|'
+        if is_sep {
+            if i > start && out.len() < lim {
+                let seg = raw[start..i].clone()
+                if seg.len() > 0 {
+                    out.push(seg)
+                }
+            }
+            start = i + 1
+        }
+    }
+    out
+}
+
+pub fn solid_searchfield_to_editor_props(sf: SolidSearchFieldState) -> vitro_spike.meta.SolidSearchFieldEditorProps {
+    let (cw, ew) = effective_solid_searchfield_widths(sf.cfg.collapsed_width, sf.cfg.expanded_width)
+    let eh = effective_solid_searchfield_height(sf.field.height)
+    vitro_spike.meta.SolidSearchFieldEditorProps {
+        size_preset: sf.size_preset,
+        collapsed_width: cw,
+        expanded_width: ew,
+        height: eh,
+        popover_header_h: sf.popover_header_h,
+        popover_row_h: sf.popover_row_h,
+        popover_bottom_pad: sf.popover_bottom_pad,
+        popover_radius: sf.popover_radius,
+        min_hit_target_px: sf.min_hit_target_px,
+        max_length: sf.cfg.max_length,
+        text_dir: sf.cfg.text_dir,
+        show_recent_popover: sf.show_recent_popover,
+        max_recent_items: sf.max_recent_items,
+        recent_items: join_solid_recent_items(sf.recent),
+        popover_header_text: sf.popover_header_text.clone(),
+        solid_variant: sf.cfg.solid_variant,
+        solid_enabled: sf.solid_enabled,
+        border_width_px: sf.cfg.border_width_px,
+        border_opacity: sf.cfg.border_opacity,
+        top_highlight_alpha: sf.cfg.top_highlight_alpha,
+        use_custom_tint: sf.use_custom_tint,
+        custom_tint_r: sf.custom_tint_r,
+        custom_tint_g: sf.custom_tint_g,
+        custom_tint_b: sf.custom_tint_b,
+        text: sf.cfg.text.clone(),
+        placeholder: sf.cfg.placeholder.clone(),
+        font_family: sf.field.font_family,
+        text_scale: sf.field.text_scale_override,
+        popover_header_scale: sf.popover_header_scale,
+        popover_row_scale: sf.popover_row_scale,
+        disabled: sf.cfg.disabled,
+        error: sf.cfg.error,
+        focused: sf.field.focused,
+        hovered: sf.field.hovered,
+        popover_open: sf.popover_spring.value > 0.25,
+        hovered_recent: sf.hovered_recent,
+        keyboard_recent: sf.keyboard_recent,
+        use_custom_springs: sf.use_custom_springs,
+        width_expand_duration: sf.width_expand_duration,
+        width_expand_bounce: sf.width_expand_bounce,
+        popover_duration: sf.popover_duration,
+        popover_bounce: sf.popover_bounce,
+        focus_duration: sf.field.focus_duration,
+        focus_bounce: sf.field.focus_bounce,
+        hover_duration: sf.field.hover_duration,
+        hover_bounce: sf.field.hover_bounce,
+        clear_duration: sf.field.clear_duration,
+        clear_bounce: sf.field.clear_bounce,
+        shadow_enabled: sf.shadow_enabled,
+        shadow_ambient_opacity: sf.shadow_ambient_opacity,
+        shadow_ambient_spread_px: sf.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: sf.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: sf.shadow_contact_opacity,
+        shadow_contact_offset_y_px: sf.shadow_contact_offset_y_px,
+        backdrop_luma: sf.backdrop_luma,
+        reduce_transparency: sf.reduce_transparency,
+        increase_contrast: sf.increase_contrast,
+        reduce_motion: sf.reduce_motion,
+        x: sf.field.x,
+        y: sf.field.y,
+        damage_pad_px: sf.damage_pad_px,
+    }
+}
+
+pub fn solid_searchfield_apply_editor_props(
+    mut sf: SolidSearchFieldState,
+    p: vitro_spike.meta.SolidSearchFieldEditorProps,
+) {
+    let (cw, ew) = effective_solid_searchfield_widths(p.collapsed_width, p.expanded_width)
+    let eh = effective_solid_searchfield_height(p.height)
+    sf.size_preset = clamp_ssf_i32(p.size_preset, 0, 2)
+    sf.cfg.collapsed_width = cw
+    sf.cfg.expanded_width = ew
+    sf.field.x = clamp_ssf_f32(p.x, -4096.0, 4096.0)
+    sf.field.y = clamp_ssf_f32(p.y, -4096.0, 4096.0)
+    sf.field.height = eh
+    sf.popover_header_h = clamp_ssf_f32(p.popover_header_h, 18.0, 44.0)
+    sf.popover_row_h = clamp_ssf_f32(p.popover_row_h, 22.0, 48.0)
+    sf.popover_bottom_pad = clamp_ssf_f32(p.popover_bottom_pad, 2.0, 20.0)
+    sf.popover_radius = clamp_ssf_f32(p.popover_radius, 6.0, 28.0)
+    sf.min_hit_target_px = clamp_ssf_f32(p.min_hit_target_px, 28.0, 88.0)
+
+    sf.cfg.max_length = clamp_ssf_i32(p.max_length, 1, 256)
+    sf.cfg.text_dir = clamp_ssf_i32(p.text_dir, 0, 1)
+    sf.show_recent_popover = p.show_recent_popover
+    sf.max_recent_items = clamp_ssf_i32(p.max_recent_items, 0, 8)
+    let parsed_rec = split_solid_recent_items(p.recent_items.clone(), sf.max_recent_items)
+    sf.recent = move parsed_rec
+    sf.popover_header_text = p.popover_header_text.clone()
+
+    sf.cfg.solid_variant = clamp_ssf_i32(p.solid_variant, 0, 3)
+    sf.solid_enabled = p.solid_enabled
+    sf.cfg.border_width_px = clamp_ssf_f32(p.border_width_px, 0.0, 4.0)
+    sf.cfg.border_opacity = clamp_ssf_f32(p.border_opacity, 0.0, 1.0)
+    sf.cfg.top_highlight_alpha = clamp_ssf_f32(p.top_highlight_alpha, 0.0, 0.35)
+
+    set_solid_searchfield_tint(mut sf, p.use_custom_tint, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+
+    sf.cfg.placeholder = p.placeholder.clone()
+    sf.field.font_family = clamp_ssf_i32(p.font_family, 0, 1)
+    sf.field.text_scale_override = clamp_ssf_f32(p.text_scale, 0.70, 2.20)
+    sf.popover_header_scale = clamp_ssf_f32(p.popover_header_scale, 0.70, 1.60)
+    sf.popover_row_scale = clamp_ssf_f32(p.popover_row_scale, 0.70, 1.80)
+    if p.text != sf.field.cfg.text {
+        vitro_spike.solid_textfield.solid_set_text(mut sf.field, p.text.clone())
+    }
+    sf.cfg.text = sf.field.cfg.text.clone()
+
+    sf.cfg.disabled = p.disabled
+    sf.cfg.error = p.error
+    sf.field.cfg.disabled = p.disabled
+    sf.field.cfg.error = p.error
+    sf.field.focused = !p.disabled && p.focused
+    sf.field.hovered = !p.disabled && p.hovered
+    let target_w = if sf.field.focused { ew } else { cw }
+    sf.width_spring.target = target_w
+    sf.field.width = target_w
+    let pop_target: f32 = if !p.disabled && sf.show_recent_popover && (p.popover_open || sf.field.focused) && sf.recent.len() > 0 { 1.0 } else { 0.0 }
+    sf.popover_spring.target = pop_target
+    let rec_max = sf.recent.len().to_i32() - 1
+    sf.hovered_recent = if p.hovered_recent >= 0 && p.hovered_recent <= rec_max { p.hovered_recent } else { -1 }
+    sf.keyboard_recent = if p.keyboard_recent >= 0 && p.keyboard_recent <= rec_max { p.keyboard_recent } else { -1 }
+
+    sf.use_custom_springs = p.use_custom_springs
+    sf.width_expand_duration = clamp_ssf_f32(p.width_expand_duration, 0.08, 0.60)
+    sf.width_expand_bounce = clamp_ssf_f32(p.width_expand_bounce, -0.50, 0.60)
+    sf.popover_duration = clamp_ssf_f32(p.popover_duration, 0.08, 0.60)
+    sf.popover_bounce = clamp_ssf_f32(p.popover_bounce, -0.50, 0.60)
+    sf.field.focus_duration = clamp_ssf_f32(p.focus_duration, 0.08, 0.50)
+    sf.field.focus_bounce = clamp_ssf_f32(p.focus_bounce, -0.50, 0.40)
+    sf.field.hover_duration = clamp_ssf_f32(p.hover_duration, 0.08, 0.60)
+    sf.field.hover_bounce = clamp_ssf_f32(p.hover_bounce, -0.50, 0.60)
+    sf.field.clear_duration = clamp_ssf_f32(p.clear_duration, 0.08, 0.50)
+    sf.field.clear_bounce = clamp_ssf_f32(p.clear_bounce, -0.50, 0.60)
+
+    sf.shadow_enabled = p.shadow_enabled
+    sf.shadow_ambient_opacity = clamp_ssf_f32(p.shadow_ambient_opacity, 0.0, 0.40)
+    sf.shadow_ambient_spread_px = clamp_ssf_f32(p.shadow_ambient_spread_px, 0.0, 12.0)
+    sf.shadow_ambient_offset_y_px = clamp_ssf_f32(p.shadow_ambient_offset_y_px, 0.0, 16.0)
+    sf.shadow_contact_opacity = clamp_ssf_f32(p.shadow_contact_opacity, 0.0, 0.45)
+    sf.shadow_contact_offset_y_px = clamp_ssf_f32(p.shadow_contact_offset_y_px, 0.0, 6.0)
+
+    sf.backdrop_luma = clamp_ssf_f32(p.backdrop_luma, 0.0, 1.0)
+    sf.reduce_transparency = p.reduce_transparency
+    sf.increase_contrast = p.increase_contrast
+    sf.reduce_motion = p.reduce_motion
+    sf.field.backdrop_luma = sf.backdrop_luma
+    sf.field.reduce_transparency = sf.reduce_transparency
+    sf.field.increase_contrast = sf.increase_contrast
+    sf.field.reduce_motion = sf.reduce_motion
+    sf.damage_pad_px = clamp_ssf_f32(p.damage_pad_px, 4.0, 32.0)
+
+    if sf.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut sf.width_spring, sf.width_expand_duration, sf.width_expand_bounce, sf.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut sf.popover_spring, sf.popover_duration, sf.popover_bounce, sf.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut sf.field.focus_spring, sf.field.focus_duration, sf.field.focus_bounce, sf.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut sf.field.hover_spring, sf.field.hover_duration, sf.field.hover_bounce, sf.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut sf.field.clear_spring, sf.field.clear_duration, sf.field.clear_bounce, sf.reduce_motion)
+    }
+}
+
+pub fn solid_searchfield_from_editor_props(
+    id: str,
+    p: vitro_spike.meta.SolidSearchFieldEditorProps,
+) -> SolidSearchFieldState {
+    let sf = solid_searchfield_new(
+        id, p.x, p.y, p.collapsed_width, p.expanded_width, p.height,
+        p.placeholder.clone(), p.solid_variant,
+    )
+    solid_searchfield_apply_editor_props(mut sf, p)
+    sf
+}
+
+pub fn solid_searchfield_get_editor_prop(sf: SolidSearchFieldState, key: str) -> f32 {
+    let p = solid_searchfield_to_editor_props(sf)
+    vitro_spike.meta.get_solid_searchfield_editor_prop(p, key)
+}
+
+pub fn solid_searchfield_set_editor_prop(mut sf: SolidSearchFieldState, key: str, val: f32) -> bool {
+    if key == "size_preset" {
+        let clamped = clamp_ssf_f32(val, 0.0, 2.0)
+        let preset = (clamped + 0.5).to_i64().to_i32()
+        set_solid_searchfield_size_preset(mut sf, preset)
+        return true
+    }
+    let p = solid_searchfield_to_editor_props(sf)
+    if !vitro_spike.meta.set_solid_searchfield_editor_prop(mut p, key, val) {
+        return false
+    }
+    solid_searchfield_apply_editor_props(mut sf, p)
+    true
+}
+
+pub fn solid_searchfield_get_editor_str(sf: SolidSearchFieldState, key: str) -> str {
+    let p = solid_searchfield_to_editor_props(sf)
+    vitro_spike.meta.get_solid_searchfield_editor_str(p, key)
+}
+
+pub fn solid_searchfield_set_editor_str(mut sf: SolidSearchFieldState, key: str, val: str) -> bool {
+    let p = solid_searchfield_to_editor_props(sf)
+    if !vitro_spike.meta.set_solid_searchfield_editor_str(mut p, key, val) {
+        return false
+    }
+    solid_searchfield_apply_editor_props(mut sf, p)
+    true
+}
+
+pub fn solid_searchfield_editor_props_json(sf: SolidSearchFieldState) -> str {
+    vitro_spike.meta.dump_solid_searchfield_editor_props_json(solid_searchfield_to_editor_props(sf))
+}
+
+pub fn solid_searchfield_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_searchfield_meta_json()
+}

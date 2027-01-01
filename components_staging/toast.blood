@@ -1,0 +1,841 @@
+namespace vitro_spike.toast
+
+// Component #36a (Catalog Round 7, Stage 2): GlassToast (Toast)
+// macOS 26 Tahoe / iOS 26 Liquid Glass Twin matching Apple HIG & SwiftUI:
+// - Floating Liquid Glass transient notification capsule/banner with 4 semantic tones
+//   (Info, Success, Warning, Error) and geometric SF-Symbol-style vector status icon badges,
+// - 6 viewport anchor placements (TopCenter, TopTrailing, BottomCenter, BottomTrailing,
+//   TopLeading, BottomLeading) with automatic RTL mirroring of Leading/Trailing,
+// - Interactive swipe-to-dismiss gesture with rubber-band resistance & spring settle/fling,
+// - Smooth stack-depth cascade (stack_spring + subtle depth width compression),
+// - Auto-dismiss timer with WCAG 2.2.1 pause-on-hover, pause-on-focus, and pause-on-drag,
+//   plus optional bottom countdown progress hairline,
+// - Concentric Liquid Glass action pill (with prominent interaction overlay & truncation)
+//   and circular dismiss button, with per-sub-target keyboard focus rings,
+// - GlassEffectContainer group_id propagation & smooth-min morphing,
+// - Full Accessibility via GlassAppearanceEnv (dark/light polarity, Reduce Transparency,
+//   Increase Contrast, Reduce Motion critical damping, Tinted Mode, contrast-safe Focus Ring),
+// - Tight damage rect & idle sleep (is_toast_animating) for <1% idle GPU,
+// - Lint-clean: zero needless clones, zero bool-flag parameters.
+
+// --- Semantic Tone Constants ---
+pub const TOAST_TONE_INFO: i32 = 0
+pub const TOAST_TONE_SUCCESS: i32 = 1
+pub const TOAST_TONE_WARNING: i32 = 2
+pub const TOAST_TONE_ERROR: i32 = 3
+
+// --- Placement Constants ---
+pub const TOAST_POS_TOP_CENTER: i32 = 0
+pub const TOAST_POS_TOP_TRAILING: i32 = 1
+pub const TOAST_POS_BOTTOM_CENTER: i32 = 2
+pub const TOAST_POS_BOTTOM_TRAILING: i32 = 3
+pub const TOAST_POS_TOP_LEADING: i32 = 4
+pub const TOAST_POS_BOTTOM_LEADING: i32 = 5
+
+// --- Layout Direction Constants ---
+pub const LAYOUT_DIR_LTR: i32 = 0
+pub const LAYOUT_DIR_RTL: i32 = 1
+
+// --- Focus / Hover Target Constants ---
+pub const TOAST_TARGET_NONE: i32 = 0
+pub const TOAST_TARGET_ACTION: i32 = 1
+pub const TOAST_TARGET_CLOSE: i32 = 2
+
+fn clamp_t_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_t_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_t_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn pt_in_toast_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+    px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+pub fn toast_tone_name(tone: i32) -> str {
+    match tone {
+        1 => "Success",
+        2 => "Warning",
+        3 => "Error",
+        _ => "Info",
+    }
+}
+
+pub fn toast_placement_name(placement: i32) -> str {
+    match placement {
+        1 => "TopTrailing",
+        2 => "BottomCenter",
+        3 => "BottomTrailing",
+        4 => "TopLeading",
+        5 => "BottomLeading",
+        _ => "TopCenter",
+    }
+}
+
+pub struct ToastState {
+    pub id: str,
+    pub title: str,
+    pub message: str,
+    pub action_label: str,
+    pub cfg: vitro_spike.meta.ToastConfig,
+    pub open: bool,
+    pub elapsed_sec: f32,
+    pub timer_paused: bool,
+    pub hovered: bool,
+    pub focused: bool,
+    pub hovered_target: i32,
+    pub pressed_target: i32,
+    pub focused_target: i32,
+    pub just_actioned: bool,
+    pub just_dismissed: bool,
+    pub dragging_dismiss: bool,
+    pub drag_start_y: f32,
+    pub drag_offset_y: f32,
+    pub font_family: i32,
+    pub enter_spring: vitro_spike.spring.Spring1D,
+    pub offset_spring: vitro_spike.spring.Spring1D,
+    pub drag_spring: vitro_spike.spring.Spring1D,
+    pub stack_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub last_win_w: f32,
+    pub last_win_h: f32,
+    pub stack_index: i32,
+    pub env: vitro_spike.material.GlassAppearanceEnv,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub material_preset: i32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+}
+
+pub fn toast_new(id: str, title: str, message: str) -> ToastState {
+    let cfg = vitro_spike.meta.default_toast_config()
+    ToastState {
+        id: id.clone(),
+        title: title.clone(),
+        message: message.clone(),
+        action_label: "",
+        cfg: cfg,
+        open: false,
+        elapsed_sec: 0.0,
+        timer_paused: false,
+        hovered: false,
+        focused: false,
+        hovered_target: TOAST_TARGET_NONE,
+        pressed_target: TOAST_TARGET_NONE,
+        focused_target: TOAST_TARGET_NONE,
+        just_actioned: false,
+        just_dismissed: false,
+        dragging_dismiss: false,
+        drag_start_y: 0.0,
+        drag_offset_y: 0.0,
+        font_family: 0,
+        enter_spring: vitro_spike.spring.preset_toast_enter(0.0),
+        offset_spring: vitro_spike.spring.preset_toast_offset(1.0),
+        drag_spring: vitro_spike.spring.preset_toast_offset(0.0),
+        stack_spring: vitro_spike.spring.preset_toast_offset(0.0),
+        hover_spring: vitro_spike.spring.preset_toast_hover(0.0),
+        press_spring: vitro_spike.spring.preset_toast_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        last_win_w: 1280.0,
+        last_win_h: 720.0,
+        stack_index: 0,
+        env: vitro_spike.material.default_glass_env(),
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        material_preset: vitro_spike.material.MATERIAL_REGULAR,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.52,
+        tint_b: 1.00,
+        rtl: false,
+    }
+}
+
+pub fn set_toast_env(mut t: ToastState, env: vitro_spike.material.GlassAppearanceEnv) {
+    t.env = env
+}
+
+pub fn set_toast_group(mut t: ToastState, group_id: i32, union_id: i32) {
+    t.group_id = group_id
+    t.union_id = union_id
+    t.in_group = group_id > 0
+}
+
+pub fn set_toast_material(mut t: ToastState, preset: i32) {
+    t.material_preset = preset
+    t.cfg.variant = preset
+}
+
+pub fn enable_toast_custom_tint(mut t: ToastState, r: f32, g: f32, b: f32) {
+    t.use_custom_tint = true
+    t.tint_r = clamp_t_f32(r, 0.0, 1.0)
+    t.tint_g = clamp_t_f32(g, 0.0, 1.0)
+    t.tint_b = clamp_t_f32(b, 0.0, 1.0)
+}
+
+pub fn clear_toast_custom_tint(mut t: ToastState) {
+    t.use_custom_tint = false
+}
+
+pub fn set_toast_layout_direction(mut t: ToastState, dir: i32) {
+    t.rtl = dir == LAYOUT_DIR_RTL
+}
+
+pub fn set_toast_tone(mut t: ToastState, tone: i32) {
+    t.cfg.tone = if tone < 0 { 0 } else if tone > 3 { 3 } else { tone }
+}
+
+pub fn set_toast_placement(mut t: ToastState, placement: i32) {
+    t.cfg.placement = if placement < 0 { 0 } else if placement > 5 { 5 } else { placement }
+}
+
+pub fn set_toast_content(mut t: ToastState, title: str, message: str, action_label: str) {
+    t.title = title.clone()
+    t.message = message.clone()
+    t.action_label = action_label.clone()
+}
+
+pub fn set_toast_stack_index(mut t: ToastState, idx: i32) {
+    t.stack_index = if idx < 0 { 0 } else if idx > 8 { 8 } else { idx }
+    vitro_spike.spring.retarget(mut t.stack_spring, t.stack_index.to_f32())
+}
+
+pub fn show_toast(mut t: ToastState) {
+    if t.cfg.disabled {
+        return
+    }
+    t.open = true
+    t.elapsed_sec = 0.0
+    t.just_actioned = false
+    t.just_dismissed = false
+    t.dragging_dismiss = false
+    t.drag_offset_y = 0.0
+    vitro_spike.spring.retarget(mut t.enter_spring, 1.0)
+    vitro_spike.spring.retarget(mut t.offset_spring, 0.0)
+    vitro_spike.spring.retarget(mut t.drag_spring, 0.0)
+}
+
+pub fn dismiss_toast(mut t: ToastState) {
+    if !t.open {
+        return
+    }
+    t.open = false
+    t.just_dismissed = true
+    t.dragging_dismiss = false
+    t.drag_offset_y = 0.0
+    t.hovered_target = TOAST_TARGET_NONE
+    t.pressed_target = TOAST_TARGET_NONE
+    t.focused_target = TOAST_TARGET_NONE
+    vitro_spike.spring.retarget(mut t.enter_spring, 0.0)
+    vitro_spike.spring.retarget(mut t.offset_spring, 1.0)
+    vitro_spike.spring.retarget(mut t.drag_spring, 0.0)
+}
+
+pub fn toast_remaining_ratio(t: ToastState) -> f32 {
+    if t.cfg.duration_sec <= 0.05 {
+        return 1.0
+    }
+    clamp_t_f32(1.0 - (t.elapsed_sec / t.cfg.duration_sec), 0.0, 1.0)
+}
+
+pub fn toast_is_top_anchored(placement: i32) -> bool {
+    placement == TOAST_POS_TOP_CENTER ||
+    placement == TOAST_POS_TOP_TRAILING ||
+    placement == TOAST_POS_TOP_LEADING
+}
+
+pub fn toast_bounds(t: ToastState) -> (f32, f32, f32, f32) {
+    let win_w = if t.last_win_w > 120.0 { t.last_win_w } else { 1280.0 }
+    let win_h = if t.last_win_h > 120.0 { t.last_win_h } else { 720.0 }
+    let margin = clamp_t_f32(t.cfg.edge_inset_px, 8.0, 48.0)
+    let stack_v = clamp_t_f32(t.stack_spring.value, 0.0, 8.0)
+    let depth_scale = max_t_f32(1.0 - stack_v * 0.035, 0.86)
+    let raw_w = clamp_t_f32(t.cfg.width, 220.0, min_t_f32(win_w - margin * 2.0, 560.0))
+    let w = raw_w * depth_scale
+    let has_msg = t.message.len() > 0
+    let min_h: f32 = if has_msg { 64.0 } else { 48.0 }
+    let h = max_t_f32(clamp_t_f32(t.cfg.height, 44.0, 128.0), min_h)
+
+    let p = t.cfg.placement
+    let eff_p: i32 = if t.rtl {
+        if p == TOAST_POS_TOP_TRAILING { TOAST_POS_TOP_LEADING }
+        else if p == TOAST_POS_TOP_LEADING { TOAST_POS_TOP_TRAILING }
+        else if p == TOAST_POS_BOTTOM_TRAILING { TOAST_POS_BOTTOM_LEADING }
+        else if p == TOAST_POS_BOTTOM_LEADING { TOAST_POS_BOTTOM_TRAILING }
+        else { p }
+    } else {
+        p
+    }
+
+    let x: f32 = if eff_p == TOAST_POS_TOP_LEADING || eff_p == TOAST_POS_BOTTOM_LEADING {
+        margin
+    } else if eff_p == TOAST_POS_TOP_TRAILING || eff_p == TOAST_POS_BOTTOM_TRAILING {
+        win_w - margin - w
+    } else {
+        (win_w - w) * 0.5
+    }
+
+    let stack_step = h + 10.0
+    let stack_off = stack_v * stack_step
+    let is_top = toast_is_top_anchored(eff_p)
+    let base_y: f32 = if is_top {
+        margin + stack_off
+    } else {
+        win_h - margin - h - stack_off
+    }
+
+    let slide_px: f32 = if t.env.reduce_motion { 0.0 } else { 24.0 * clamp_t_f32(t.offset_spring.value, -0.3, 1.4) }
+    let drag_px: f32 = if t.env.reduce_motion { 0.0 } else { clamp_t_f32(t.drag_spring.value, -72.0, 72.0) }
+    let y: f32 = if is_top { base_y - slide_px + drag_px } else { base_y + slide_px + drag_px }
+    (x, y, w, h)
+}
+
+pub fn toast_close_rect(t: ToastState) -> (f32, f32, f32, f32) {
+    let (tx, ty, tw, th) = toast_bounds(t)
+    let sz: f32 = 24.0
+    let pad: f32 = 12.0
+    let cx: f32 = if t.rtl { tx + pad } else { tx + tw - pad - sz }
+    let cy: f32 = ty + (th - sz) * 0.5
+    (cx, cy, sz, sz)
+}
+
+pub fn toast_action_rect(t: ToastState) -> (f32, f32, f32, f32) {
+    let (tx, ty, tw, th) = toast_bounds(t)
+    if t.action_label.len() == 0 {
+        return (tx, ty, 0.0, 0.0)
+    }
+    let scale: f32 = 0.92
+    let label_w = vitro_spike.font_metrics.measure_text_width_for(t.font_family, scale, t.action_label)
+    let bw = clamp_t_f32(label_w + 20.0, 56.0, 128.0)
+    let bh: f32 = 28.0
+    let pad: f32 = 12.0
+    let close_reserve: f32 = if t.cfg.show_close_button { 32.0 } else { 0.0 }
+    let bx: f32 = if t.rtl {
+        tx + pad + close_reserve
+    } else {
+        tx + tw - pad - close_reserve - bw
+    }
+    let by: f32 = ty + (th - bh) * 0.5
+    (bx, by, bw, bh)
+}
+
+pub fn toast_damage_rect(t: ToastState) -> (f32, f32, f32, f32) {
+    let (tx, ty, tw, th) = toast_bounds(t)
+    let pad: f32 = 30.0
+    let rx = max_t_f32(tx - pad, 0.0)
+    let ry = max_t_f32(ty - pad, 0.0)
+    (rx, ry, tw + pad * 2.0, th + pad * 2.0 + 10.0)
+}
+
+pub fn is_toast_animating(t: ToastState) -> bool {
+    let countdown_active = t.open && t.cfg.duration_sec > 0.05 && !t.timer_paused && t.cfg.show_progress
+    countdown_active ||
+    t.dragging_dismiss ||
+    vitro_spike.spring.is_moving(t.enter_spring) ||
+    vitro_spike.spring.is_moving(t.offset_spring) ||
+    vitro_spike.spring.is_moving(t.drag_spring) ||
+    vitro_spike.spring.is_moving(t.stack_spring) ||
+    vitro_spike.spring.is_moving(t.hover_spring) ||
+    vitro_spike.spring.is_moving(t.press_spring) ||
+    vitro_spike.spring.is_moving(t.focus_spring) ||
+    vitro_spike.spring.is_moving(t.merge_spring)
+}
+
+fn toast_tone_rgb(tone: i32, env: vitro_spike.material.GlassAppearanceEnv) -> (f32, f32, f32) {
+    let light_bg = vitro_spike.material.is_light_backdrop(env)
+    match tone {
+        1 => if light_bg { (0.12, 0.62, 0.28) } else { (0.20, 0.84, 0.44) }, // Success Green
+        2 => if light_bg { (0.82, 0.50, 0.04) } else { (1.00, 0.72, 0.16) }, // Warning Amber
+        3 => vitro_spike.material.adaptive_destructive_rgb(env),              // Error Red
+        _ => if light_bg { (0.08, 0.42, 0.90) } else { (0.28, 0.64, 1.00) }, // Info Blue
+    }
+}
+
+pub fn update_toast(mut t: ToastState, inp: vitro_spike.host.VitroInput) {
+    let env_c = t.env
+    update_toast_with_env(mut t, inp, env_c)
+}
+
+pub fn update_toast_with_env(
+    mut t: ToastState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) {
+    t.env = env
+    t.just_actioned = false
+    t.just_dismissed = false
+    if inp.window_width > 64 { t.last_win_w = inp.window_width.to_f32() }
+    if inp.window_height > 64 { t.last_win_h = inp.window_height.to_f32() }
+
+    if t.cfg.disabled && t.open {
+        dismiss_toast(mut t)
+    }
+
+    vitro_spike.spring.retune_accessible(mut t.enter_spring, 0.30, 0.22, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut t.offset_spring, 0.28, 0.18, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut t.drag_spring, 0.22, 0.18, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut t.stack_spring, 0.28, 0.16, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut t.hover_spring, 0.20, 0.15, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut t.press_spring, 0.16, 0.26, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut t.focus_spring, 0.26, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut t.merge_spring, 0.30, 0.20, env.reduce_motion)
+
+    let target_merge: f32 = if t.in_group && !env.reduce_motion { t.smooth_min_k } else { 0.0 }
+    vitro_spike.spring.retarget(mut t.merge_spring, target_merge)
+    vitro_spike.spring.retarget(mut t.stack_spring, t.stack_index.to_f32())
+
+    if t.open && !t.cfg.disabled {
+        let (tx, ty, tw, th) = toast_bounds(t)
+        let in_toast = pt_in_toast_rect(inp.mouse_x, inp.mouse_y, tx, ty, tw, th)
+        t.hovered = in_toast
+        if in_toast {
+            t.ptr_norm_x = clamp_t_f32((inp.mouse_x - tx) / max_t_f32(tw, 1.0), 0.0, 1.0)
+            t.ptr_norm_y = clamp_t_f32((inp.mouse_y - ty) / max_t_f32(th, 1.0), 0.0, 1.0)
+        }
+
+        // Hit-test action pill and close button
+        let hov_t: i32 = TOAST_TARGET_NONE
+        if t.action_label.len() > 0 {
+            let (ax, ay, aw, ah) = toast_action_rect(t)
+            if pt_in_toast_rect(inp.mouse_x, inp.mouse_y, ax, ay, aw, ah) {
+                hov_t = TOAST_TARGET_ACTION
+            }
+        }
+        if t.cfg.show_close_button {
+            let (cx, cy, cw, ch) = toast_close_rect(t)
+            if pt_in_toast_rect(inp.mouse_x, inp.mouse_y, cx, cy, cw, ch) {
+                hov_t = TOAST_TARGET_CLOSE
+            }
+        }
+        t.hovered_target = hov_t
+
+        // Interactive swipe-to-dismiss gesture on the toast body
+        let is_top = toast_is_top_anchored(t.cfg.placement)
+        if inp.mouse_just_pressed != 0 && in_toast && hov_t == TOAST_TARGET_NONE {
+            t.dragging_dismiss = true
+            t.drag_start_y = inp.mouse_y
+            t.drag_offset_y = 0.0
+        }
+        if t.dragging_dismiss {
+            if inp.mouse_down != 0 {
+                let raw_dy = inp.mouse_y - t.drag_start_y
+                let eff_dy: f32 = if is_top {
+                    if raw_dy < 0.0 { raw_dy } else { raw_dy * 0.25 }
+                } else {
+                    if raw_dy > 0.0 { raw_dy } else { raw_dy * 0.25 }
+                }
+                t.drag_offset_y = clamp_t_f32(eff_dy, -64.0, 64.0)
+                vitro_spike.spring.retarget(mut t.drag_spring, t.drag_offset_y)
+            } else {
+                let should_dismiss = if is_top { t.drag_offset_y <= -28.0 } else { t.drag_offset_y >= 28.0 }
+                t.dragging_dismiss = false
+                if should_dismiss {
+                    dismiss_toast(mut t)
+                } else {
+                    t.drag_offset_y = 0.0
+                    vitro_spike.spring.retarget(mut t.drag_spring, 0.0)
+                }
+            }
+        }
+
+        // WCAG 2.2.1 Timing Adjustable: pause auto-dismiss on hover, focus, or active swipe
+        t.timer_paused = (t.cfg.pause_on_hover && t.hovered) || t.focused || t.dragging_dismiss
+        if t.open && t.cfg.duration_sec > 0.05 && !t.timer_paused {
+            let dt = clamp_t_f32(inp.dt_sec, 0.0, 0.05)
+            t.elapsed_sec = t.elapsed_sec + dt
+            if t.elapsed_sec >= t.cfg.duration_sec {
+                dismiss_toast(mut t)
+            }
+        }
+
+        // Pointer press / release on action & close targets
+        if t.open && inp.mouse_just_pressed != 0 && hov_t != TOAST_TARGET_NONE {
+            t.pressed_target = hov_t
+            t.focused_target = hov_t
+        }
+        if t.open && inp.mouse_just_released != 0 && t.pressed_target != TOAST_TARGET_NONE {
+            let act_t = t.pressed_target
+            t.pressed_target = TOAST_TARGET_NONE
+            if act_t == hov_t {
+                if act_t == TOAST_TARGET_ACTION {
+                    t.just_actioned = true
+                    if t.cfg.dismiss_on_action {
+                        dismiss_toast(mut t)
+                    }
+                } else if act_t == TOAST_TARGET_CLOSE {
+                    dismiss_toast(mut t)
+                }
+            }
+        }
+
+        // Keyboard navigation & Esc dismissal
+        if t.open && t.focused {
+            if inp.key_escape != 0 && t.cfg.dismiss_on_escape {
+                dismiss_toast(mut t)
+            } else if inp.key_tab != 0 || inp.key_left != 0 || inp.key_right != 0 {
+                let has_act = t.action_label.len() > 0
+                let has_cls = t.cfg.show_close_button
+                if has_act && has_cls {
+                    t.focused_target = if t.focused_target == TOAST_TARGET_ACTION {
+                        TOAST_TARGET_CLOSE
+                    } else {
+                        TOAST_TARGET_ACTION
+                    }
+                } else if has_act {
+                    t.focused_target = TOAST_TARGET_ACTION
+                } else if has_cls {
+                    t.focused_target = TOAST_TARGET_CLOSE
+                }
+            } else if inp.key_enter != 0 || inp.key_activate != 0 {
+                if t.focused_target == TOAST_TARGET_ACTION && t.action_label.len() > 0 {
+                    t.just_actioned = true
+                    if t.cfg.dismiss_on_action {
+                        dismiss_toast(mut t)
+                    }
+                } else if t.focused_target == TOAST_TARGET_CLOSE && t.cfg.show_close_button {
+                    dismiss_toast(mut t)
+                }
+            }
+        }
+
+        vitro_spike.spring.retarget(mut t.enter_spring, if t.open { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut t.offset_spring, if t.open { 0.0 } else { 1.0 })
+        vitro_spike.spring.retarget(mut t.hover_spring, if t.hovered { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut t.press_spring, if t.pressed_target != TOAST_TARGET_NONE { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut t.focus_spring, if t.focused { 1.0 } else { 0.0 })
+    } else {
+        t.dragging_dismiss = false
+        vitro_spike.spring.retarget(mut t.enter_spring, 0.0)
+        vitro_spike.spring.retarget(mut t.offset_spring, 1.0)
+        vitro_spike.spring.retarget(mut t.drag_spring, 0.0)
+        vitro_spike.spring.retarget(mut t.hover_spring, 0.0)
+        vitro_spike.spring.retarget(mut t.press_spring, 0.0)
+        vitro_spike.spring.retarget(mut t.focus_spring, 0.0)
+    }
+
+    vitro_spike.spring.step(mut t.enter_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut t.offset_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut t.drag_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut t.stack_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut t.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut t.press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut t.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut t.merge_spring, inp.dt_sec)
+}
+
+// Geometric SF-Symbol-style status glyph inside translucent semantic halo
+fn draw_toast_tone_icon(
+    cx: f32,
+    cy: f32,
+    tone: i32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: cx - 12.0, y: cy - 12.0, w: 24.0, h: 24.0, radius: 12.0,
+        r: r, g: g, b: b, a: a * 0.22,
+        border_px: 1.0, br: r, bg: g, bb: b, ba: a * 0.48,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    if tone == TOAST_TONE_SUCCESS {
+        // Stepped geometric checkmark
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 5.0, y: cy - 0.5, w: 2.2, h: 2.2, radius: 1.1,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 3.2, y: cy + 1.3, w: 2.2, h: 2.2, radius: 1.1,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 1.4, y: cy + 2.4, w: 2.4, h: 2.4, radius: 1.2,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx + 0.6, y: cy + 0.4, w: 2.2, h: 2.2, radius: 1.1,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx + 2.4, y: cy - 1.6, w: 2.2, h: 2.2, radius: 1.1,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx + 4.2, y: cy - 3.6, w: 2.2, h: 2.2, radius: 1.1,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if tone == TOAST_TONE_WARNING {
+        // Exclamation stem + dot
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 1.1, y: cy - 5.5, w: 2.2, h: 7.2, radius: 1.1,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 1.25, y: cy + 3.2, w: 2.5, h: 2.5, radius: 1.25,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if tone == TOAST_TONE_ERROR {
+        // Stepped geometric X crossbars
+        for kk in 0..5 {
+            let k = kk.to_i32() - 2
+            let off = k.to_f32() * 1.9
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cx + off - 1.1, y: cy + off - 1.1, w: 2.2, h: 2.2, radius: 1.1,
+                r: r, g: g, b: b, a: a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cx + off - 1.1, y: cy - off - 1.1, w: 2.2, h: 2.2, radius: 1.1,
+                r: r, g: g, b: b, a: a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    } else {
+        // Info dot + lower stem
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 1.25, y: cy - 5.5, w: 2.5, h: 2.5, radius: 1.25,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 1.1, y: cy - 1.5, w: 2.2, h: 7.0, radius: 1.1,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+pub fn draw_toast(
+    t: ToastState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_toast_with_env(t, glass_cfg, t.env, mut reg)
+}
+
+pub fn draw_toast_with_env(
+    t: ToastState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let enter_t = clamp_t_f32(t.enter_spring.value, 0.0, 1.0)
+    if enter_t <= 0.015 {
+        return
+    }
+
+    let (base_x, base_y, base_w, base_h) = toast_bounds(t)
+    let pop_scale: f32 = if env.reduce_motion { 1.0 } else { 0.94 + 0.06 * enter_t }
+    let w = base_w * pop_scale
+    let h = base_h * pop_scale
+    let x = base_x + (base_w - w) * 0.5
+    let y = base_y + (base_h - h) * 0.5
+    let rad = min_t_f32(clamp_t_f32(t.cfg.corner_radius, 10.0, 32.0), h * 0.5)
+    let stack_alpha = max_t_f32(1.0 - clamp_t_f32(t.stack_spring.value, 0.0, 8.0) * 0.12, 0.55)
+    let eff_a = enter_t * stack_alpha
+
+    vitro_spike.meta.register_node(mut reg, t.id, "Toast", x, y, w, h)
+
+    let hov_v = clamp_t_f32(t.hover_spring.value, 0.0, 1.0)
+    let prs_v = clamp_t_f32(t.press_spring.value, 0.0, 1.0)
+    let foc_v = clamp_t_f32(t.focus_spring.value, 0.0, 1.0)
+    let is_clear = t.material_preset == vitro_spike.material.MATERIAL_CLEAR
+    let is_prom = t.material_preset == vitro_spike.material.MATERIAL_PROMINENT
+    let (tr, tg, tb) = toast_tone_rgb(t.cfg.tone, env)
+
+    // 1. Grounded contact + ambient elevation shadow
+    vitro_spike.material.push_glass_shadow(
+        x, y, w, h, rad, hov_v, prs_v, t.cfg.disabled, is_clear, env,
+    )
+
+    // 2. Refractive Liquid Glass shell with semantic or custom tint & container group_id
+    let mat = vitro_spike.material.resolve_adaptive_material(
+        t.material_preset, glass_cfg, 1.0, enter_t * 0.4, hov_v, foc_v, env,
+    )
+    let styled_mat = if t.use_custom_tint {
+        vitro_spike.material.with_tint(mat, t.tint_r, t.tint_g, t.tint_b)
+    } else if t.cfg.tone != TOAST_TONE_INFO || env.tinted_mode {
+        vitro_spike.material.with_tint(mat, tr, tg, tb)
+    } else {
+        mat
+    }
+    styled_mat.group_id = t.group_id
+    let eff_k: f32 = if env.reduce_motion { 0.0 } else { t.merge_spring.value }
+    let pill = vitro_spike.material.build_pill(
+        styled_mat,
+        x + w * 0.5, y + h * 0.5,
+        w * 0.5, h * 0.5,
+        rad,
+        prs_v * 0.35, hov_v, foc_v,
+        eff_k,
+        if t.focused { 1 } else { 0 },
+        if t.cfg.disabled { 1 } else { 0 },
+    )
+    vitro_spike.host.VitroHost.push_pill(pill)
+
+    // 3. Adaptive veil, directional specular rim, pointer shimmer
+    let bpx: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+    vitro_spike.material.push_material_veil(styled_mat, x, y, w, h, rad, eff_a, bpx)
+    if is_clear && !env.reduce_transparency {
+        let scrim_rgb: f32 = if vitro_spike.material.is_light_backdrop(env) { 0.98 } else { 0.04 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x, y: y, w: w, h: h, radius: rad,
+            r: scrim_rgb, g: scrim_rgb, b: scrim_rgb, a: 0.14 * eff_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    vitro_spike.material.push_specular_rim(
+        x, y, w, h, rad, glass_cfg.rim_intensity, hov_v, prs_v, t.cfg.disabled, env,
+    )
+    vitro_spike.material.push_pointer_shimmer(
+        x, y, w, h, t.ptr_norm_x, t.ptr_norm_y, hov_v, prs_v, env,
+    )
+
+    // 4. Semantic tone icon badge
+    let pad: f32 = 14.0
+    let icon_reserve: f32 = if t.cfg.show_icon { 34.0 } else { 0.0 }
+    if t.cfg.show_icon {
+        let icx: f32 = if t.rtl { x + w - pad - 12.0 } else { x + pad + 12.0 }
+        let icy: f32 = y + h * 0.5
+        draw_toast_tone_icon(icx, icy, t.cfg.tone, tr, tg, tb, eff_a)
+    }
+
+    // 5. Title + optional message with exact Inter/Noto Sans tail truncation
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prom, env)
+    let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(is_prom, env)
+    let (_, _, act_w, _) = toast_action_rect(t)
+    let close_reserve: f32 = if t.cfg.show_close_button { 34.0 } else { 0.0 }
+    let action_reserve: f32 = if act_w > 1.0 { act_w + 10.0 } else { 0.0 }
+    let trailing_reserve = close_reserve + action_reserve
+    let text_max_w = max_t_f32(w - pad * 2.0 - icon_reserve - trailing_reserve, 40.0)
+
+    let title_scale: f32 = 1.06
+    let msg_scale: f32 = 0.90
+    let disp_title = vitro_spike.font_metrics.truncate_text_for(t.font_family, title_scale, t.title, text_max_w)
+    let title_w = vitro_spike.font_metrics.measure_text_width_for(t.font_family, title_scale, disp_title)
+    let title_h = vitro_spike.font_metrics.text_cap_height_for(t.font_family, title_scale)
+    let has_msg = t.message.len() > 0
+
+    let text_x_left = x + pad + (if t.rtl { trailing_reserve } else { icon_reserve })
+    let title_x: f32 = if t.rtl { text_x_left + text_max_w - title_w } else { text_x_left }
+    let title_y: f32 = if has_msg {
+        y + h * 0.5 - title_h - 2.0
+    } else {
+        y + (h - title_h) * 0.5 + vitro_spike.font_metrics.text_optical_y_offset_for(t.font_family, title_scale)
+    }
+    vitro_spike.host.draw_text(title_x, title_y, title_scale, disp_title, fg_r, fg_g, fg_b, eff_a)
+
+    if has_msg {
+        let disp_msg = vitro_spike.font_metrics.truncate_text_for(t.font_family, msg_scale, t.message, text_max_w)
+        let msg_w = vitro_spike.font_metrics.measure_text_width_for(t.font_family, msg_scale, disp_msg)
+        let msg_x: f32 = if t.rtl { text_x_left + text_max_w - msg_w } else { text_x_left }
+        let msg_y = y + h * 0.5 + 3.0
+        vitro_spike.host.draw_text(msg_x, msg_y, msg_scale, disp_msg, sec_r, sec_g, sec_b, eff_a * 0.90)
+    }
+
+    // 6. Optional concentric Action pill with prominent overlay & truncation
+    if act_w > 1.0 {
+        let (ax, ay, aw, ah) = toast_action_rect(t)
+        let act_hov = t.hovered_target == TOAST_TARGET_ACTION
+        let act_prs = t.pressed_target == TOAST_TARGET_ACTION
+        let act_rad = vitro_spike.material.concentric_inner_radius(rad, 8.0, 8.0)
+        let (ar, ag, ab) = vitro_spike.material.adaptive_active_accent_rgb(t.tint_r, t.tint_g, t.tint_b, env)
+        let act_bg_a: f32 = if act_prs { 0.34 } else if act_hov { 0.24 } else { 0.16 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: ax, y: ay, w: aw, h: ah, radius: act_rad,
+            r: ar, g: ag, b: ab, a: act_bg_a * eff_a,
+            border_px: if env.increase_contrast { 1.25 } else { 0.8 },
+            br: ar, bg: ag, bb: ab, ba: 0.45 * eff_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.material.push_prominent_interaction_overlay(
+            ax, ay, aw, ah, act_rad,
+            if act_hov { 1.0 } else { 0.0 },
+            if act_prs { 1.0 } else { 0.0 },
+            t.cfg.disabled,
+        )
+        let disp_act = vitro_spike.font_metrics.truncate_text_for(t.font_family, 0.92, t.action_label, max_t_f32(aw - 12.0, 24.0))
+        let lw = vitro_spike.font_metrics.measure_text_width_for(t.font_family, 0.92, disp_act)
+        let lh = vitro_spike.font_metrics.text_cap_height_for(t.font_family, 0.92)
+        vitro_spike.host.draw_text(
+            ax + (aw - lw) * 0.5,
+            ay + (ah - lh) * 0.5 + vitro_spike.font_metrics.text_optical_y_offset_for(t.font_family, 0.92),
+            0.92, disp_act, ar, ag, ab, eff_a,
+        )
+        if foc_v > 0.01 && t.focused_target == TOAST_TARGET_ACTION {
+            vitro_spike.material.push_focus_ring(ax, ay, aw, ah, act_rad, foc_v, false, env)
+        }
+    }
+
+    // 7. Optional circular Dismiss button
+    if t.cfg.show_close_button {
+        let (cx, cy, cw, ch) = toast_close_rect(t)
+        let cls_hov = t.hovered_target == TOAST_TARGET_CLOSE
+        let cls_prs = t.pressed_target == TOAST_TARGET_CLOSE
+        let (hr, hg, hb, ha) = vitro_spike.material.adaptive_hover_wash_rgba(env)
+        let bg_a: f32 = if cls_prs { ha * 1.85 } else if cls_hov { ha * 1.45 } else { ha * 0.65 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx, y: cy, w: cw, h: ch, radius: cw * 0.5,
+            r: hr, g: hg, b: hb, a: bg_a * eff_a,
+            border_px: if env.increase_contrast { 1.0 } else { 0.0 },
+            br: fg_r, bg: fg_g, bb: fg_b, ba: 0.4 * eff_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let xw = vitro_spike.font_metrics.measure_text_width_for(t.font_family, 0.88, "x")
+        let xh = vitro_spike.font_metrics.text_cap_height_for(t.font_family, 0.88)
+        vitro_spike.host.draw_text(cx + (cw - xw) * 0.5, cy + (ch - xh) * 0.5, 0.88, "x", sec_r, sec_g, sec_b, eff_a)
+        if foc_v > 0.01 && t.focused_target == TOAST_TARGET_CLOSE {
+            vitro_spike.material.push_focus_ring(cx, cy, cw, ch, cw * 0.5, foc_v, false, env)
+        }
+    }
+
+    // 8. Optional auto-dismiss countdown progress bar along bottom edge
+    if t.cfg.show_progress && t.cfg.duration_sec > 0.05 {
+        let rem = toast_remaining_ratio(t)
+        let bar_inset = max_t_f32(rad * 0.65, 10.0)
+        let bar_full_w = max_t_f32(w - bar_inset * 2.0, 12.0)
+        let bar_w = bar_full_w * rem
+        let bar_x: f32 = if t.rtl { x + w - bar_inset - bar_w } else { x + bar_inset }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bar_x, y: y + h - 3.5, w: bar_w, h: 2.0, radius: 1.0,
+            r: tr, g: tg, b: tb, a: 0.72 * eff_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 9. Contrast-safe outer Focus Ring (when container focused without sub-target)
+    if foc_v > 0.01 && t.focused_target == TOAST_TARGET_NONE {
+        vitro_spike.material.push_focus_ring(x, y, w, h, rad, foc_v, is_prom, env)
+    }
+}

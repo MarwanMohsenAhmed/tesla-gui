@@ -1,14 +1,33 @@
 namespace vitro_spike.textfield
 
-// Component #7: TextField (v0.7.0 + Ship Round 5 Stage 2 — macOS 26 Liquid Glass Twin TextField & SecureField)
+// Component #7: TextField (Pure GPU SDF Liquid Glass Rework)
 // - HIG proportions & geometry floors (min 88x28, optical font centering, unified update/draw bounds — 0px drift)
-// - Pixel-aligned caret (hidden during selection, line-height proportional, smooth zero-overshoot glide)
-// - Selection (drag, Shift+Arrows, Ctrl+Left/Right word jump, Ctrl+Backspace/Delete word erase, double/triple click)
-// - Single-line clipboard sanitization (Ctrl+C/V/X), host clipboard helper, secure-mode Copy/Cut block
-// - Coalesced Undo/Redo (Ctrl+Z/Y) with anchor restoration, 64-entry cap, and secure-mode history suppression
-// - SecureField mode: crisp vector circular bullets, reveal-eye toggle (auto-remasks on blur/disabled)
+// - Pure GPU SDF Liquid Glass shell (no fake 2D shadows, veils, specular rims, or pointer shimmer)
+// - Rich TextFieldStyleProps controls for glass_enabled, custom well RGB/opacity, and pill shape
+// - Full selection, clipboard sanitization, coalesced Undo/Redo, SecureField bullets + reveal eye
 // - SwiftUI duration/bounce springs with Reduce Motion critical damping
-// - Full GlassAppearanceEnv A11y: Light/Dark backdrop, Reduce Transparency, Increase Contrast, Tinted Mode, RTL
+// - Full GlassAppearanceEnv A11y: Light/Dark backdrop, Reduce Transparency, Increase Contrast 1.5px, RTL
+
+@derive(std.Json, Copy)
+pub struct TextFieldStyleProps {
+    pub glass_enabled: bool,
+    pub use_custom_well_color: bool,
+    pub well_r: f32,
+    pub well_g: f32,
+    pub well_b: f32,
+    pub well_alpha: f32,
+}
+
+pub fn default_textfield_style_props() -> TextFieldStyleProps {
+    TextFieldStyleProps {
+        glass_enabled: true,
+        use_custom_well_color: false,
+        well_r: 0.08,
+        well_g: 0.10,
+        well_b: 0.16,
+        well_alpha: 0.38,
+    }
+}
 
 pub const TEXTFIELD_MIN_WIDTH: f32 = 88.0
 pub const TEXTFIELD_MIN_HEIGHT: f32 = 28.0
@@ -307,10 +326,23 @@ pub fn textfield_damage_rect(tf: TextFieldState) -> (f32, f32, f32, f32) {
     (tf.x - pad, tf.y - pad, ew + pad * 2.0, eh + pad * 2.0)
 }
 
+fn inline_rect_edge_distance(ax: f32, ay: f32, ahw: f32, ahh: f32, bx: f32, by: f32, bhw: f32, bhh: f32) -> f32 {
+    let dx = abs_f32(ax - bx) - (ahw + bhw)
+    let dy = abs_f32(ay - by) - (ahh + bhh)
+    let ex = if dx > 0.0 { dx } else { 0.0 }
+    let ey = if dy > 0.0 { dy } else { 0.0 }
+    let sq = ex * ex + ey * ey
+    if sq <= 0.0001 { return 0.0 }
+    let g = ex + ey
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
+}
+
 pub fn textfield_edge_distance(a: TextFieldState, b: TextFieldState) -> f32 {
     let (aw, ah) = effective_textfield_size(a.width, a.height)
     let (bw, bh) = effective_textfield_size(b.width, b.height)
-    vitro_spike.container.rect_edge_distance(
+    inline_rect_edge_distance(
         a.x + aw * 0.5, a.y + ah * 0.5, aw * 0.5, ah * 0.5,
         b.x + bw * 0.5, b.y + bh * 0.5, bw * 0.5, bh * 0.5,
     )
@@ -926,14 +958,8 @@ pub fn update_textfield_env(
         tf.secure_revealed = false
         tf.clear_hovered = false
         tf.reveal_hovered = false
-        tf.ptr_norm_x = 0.5
-        tf.ptr_norm_y = 0.5
     } else {
         tf.hovered = inside
-        if inside || tf.selecting {
-            tf.ptr_norm_x = clamp_f32((inp.mouse_x - tf.x) / ew, 0.0, 1.0)
-            tf.ptr_norm_y = clamp_f32((inp.mouse_y - tf.y) / eh, 0.0, 1.0)
-        }
 
         if inp.mouse_just_pressed != 0 {
             if over_clear {
@@ -1252,8 +1278,9 @@ pub fn update_textfield_host(
     (ch, cons)
 }
 
-pub fn draw_textfield_env(
+pub fn draw_textfield_styled(
     tf: TextFieldState,
+    st: TextFieldStyleProps,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     env: vitro_spike.material.GlassAppearanceEnv,
     mut reg: vitro_spike.meta.SceneRegistry,
@@ -1274,62 +1301,55 @@ pub fn draw_textfield_env(
     let mat_preset = sanitize_textfield_material(tf.material_preset)
     let is_clear = mat_preset == vitro_spike.material.MATERIAL_CLEAR
 
-    // 0. Two-layer macOS 26 Liquid Glass shadow (contact + ambient elevation)
-    vitro_spike.material.push_glass_shadow(
-        tf.x, tf.y, ew, eh, corner_r,
-        hov, foc * 0.35, tf.cfg.disabled, is_clear, env,
-    )
-
-    // 1. Adaptive Tahoe Liquid Glass shell via resolve_adaptive_material (Chrome / Regular / Clear)
-    let mat = vitro_spike.material.resolve_adaptive_material(
-        mat_preset,
-        glass_cfg,
-        1.0,
-        0.0,
-        hov,
-        foc,
-        env,
-    )
-    if err > 0.25 {
-        mat = vitro_spike.material.with_tint(mat, 0.98, 0.34, 0.38)
-    } else if tf.custom_tint_enabled {
-        mat = vitro_spike.material.with_tint(mat, tf.tint_r, tf.tint_g, tf.tint_b)
-    }
-    let use_override = tf.group_id_override > 0 && tf.smooth_min_k_override > 0.5
-    let eff_k: f32 = if use_override {
-        tf.smooth_min_k_override
-    } else if tf.in_group || tf.merge_spring.value > 0.5 {
-        tf.merge_spring.value
-    } else {
-        0.0
-    }
-    let eff_group: i32 = if use_override {
-        tf.group_id_override
-    } else if tf.group_id > 0 && eff_k > 0.5 {
-        tf.group_id
-    } else {
-        0
-    }
-    let pill = vitro_spike.material.build_pill(
-        mat,
-        tf.x + ew * 0.5,
-        tf.y + eh * 0.5,
-        ew * 0.5,
-        eh * 0.5,
-        corner_r,
-        0.0,
-        hov * 0.35,
-        foc,
-        eff_k,
-        if reg.selected_id == tf.id { 1 } else { 0 },
-        if tf.cfg.disabled { 1 } else { 0 },
-    )
-    pill.group_id = eff_group
-    vitro_spike.host.VitroHost.push_pill(pill)
-
-    // Vibrancy veil for Regular / Clear floating glass pills (matches Tahoe toolbar controls)
-    if mat_preset != vitro_spike.material.MATERIAL_CHROME {
-        vitro_spike.material.push_material_veil(mat, tf.x, tf.y, ew, eh, corner_r, 0.48, 0.0)
+    // 1. Pure GPU SDF Liquid Glass shell (hover_amount=0 so well, text, and caret stay aligned)
+    if st.glass_enabled {
+        let mat = vitro_spike.material.resolve_adaptive_material(
+            mat_preset,
+            glass_cfg,
+            1.0,
+            0.0,
+            hov,
+            foc,
+            env,
+        )
+        if err > 0.25 {
+            mat.shader_variant = 2
+            mat = vitro_spike.material.with_tint(mat, 0.98, 0.34, 0.38)
+        } else if tf.custom_tint_enabled {
+            mat.shader_variant = 2
+            mat = vitro_spike.material.with_tint(mat, tf.tint_r, tf.tint_g, tf.tint_b)
+        }
+        let use_override = tf.group_id_override > 0 && tf.smooth_min_k_override > 0.5
+        let eff_k: f32 = if use_override {
+            tf.smooth_min_k_override
+        } else if tf.in_group || tf.merge_spring.value > 0.5 {
+            tf.merge_spring.value
+        } else {
+            0.0
+        }
+        let eff_group: i32 = if use_override {
+            tf.group_id_override
+        } else if tf.group_id > 0 && eff_k > 0.5 {
+            tf.group_id
+        } else {
+            0
+        }
+        let pill = vitro_spike.material.build_pill(
+            mat,
+            tf.x + ew * 0.5,
+            tf.y + eh * 0.5,
+            ew * 0.5,
+            eh * 0.5,
+            corner_r,
+            0.0,
+            0.0,
+            foc,
+            eff_k,
+            if reg.selected_id == tf.id { 1 } else { 0 },
+            if tf.cfg.disabled { 1 } else { 0 },
+        )
+        pill.group_id = eff_group
+        vitro_spike.host.VitroHost.push_pill(pill)
     }
 
     // Resolve contrast-safe accent RGB (custom tint or canonical Apple system blue)
@@ -1338,10 +1358,14 @@ pub fn draw_textfield_env(
     let base_acc_b: f32 = if tf.custom_tint_enabled { tf.tint_b } else if light_bg { 0.94 } else { 1.00 }
 
     // 2. Adaptive Tahoe recessed input well (Light/Dark + Reduce Transparency + Increase Contrast)
-    let well_r: f32 = if light_bg { 0.96 - 0.04 * err } else { 0.08 + 0.14 * err }
-    let well_g: f32 = if light_bg { 0.97 - 0.10 * err } else { 0.10 }
-    let well_b: f32 = if light_bg { 0.99 - 0.10 * err } else { 0.16 }
-    let base_well_a: f32 = if is_clear {
+    let well_r: f32 = if st.use_custom_well_color { clamp_f32(st.well_r, 0.0, 1.0) } else if light_bg { 0.96 - 0.04 * err } else { 0.08 + 0.14 * err }
+    let well_g: f32 = if st.use_custom_well_color { clamp_f32(st.well_g, 0.0, 1.0) } else if light_bg { 0.97 - 0.10 * err } else { 0.10 }
+    let well_b: f32 = if st.use_custom_well_color { clamp_f32(st.well_b, 0.0, 1.0) } else if light_bg { 0.99 - 0.10 * err } else { 0.16 }
+    let base_well_a: f32 = if st.use_custom_well_color {
+        clamp_f32(st.well_alpha, 0.0, 1.0)
+    } else if !st.glass_enabled {
+        if light_bg { 0.90 } else { 0.72 }
+    } else if is_clear {
         if light_bg {
             if env.reduce_transparency { 0.80 } else { 0.36 }
         } else {
@@ -1395,7 +1419,7 @@ pub fn draw_textfield_env(
     } else {
         0.22 + 0.58 * foc
     }
-    let border_w: f32 = if env.increase_contrast { 1.6 + 0.6 * foc } else { 1.0 + 0.8 * foc }
+    let border_w: f32 = if env.increase_contrast { 1.5 } else { 1.0 + 0.6 * foc }
     let inner_r = if corner_r > 1.0 { corner_r - 1.0 } else { corner_r }
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
         x: tf.x + 1.0,
@@ -1409,38 +1433,7 @@ pub fn draw_textfield_env(
         _pad0: 0.0, _pad1: 0.0,
     })
 
-    // 2a. Subtle inner top recess bevel so TextField reads as inset beneath Liquid Glass rim
-    if !tf.cfg.disabled && !env.increase_contrast {
-        let rec_inset = min_f32(corner_r * 0.65, ew * 0.24)
-        let rec_w = max_f32(ew - rec_inset * 2.0, ew * 0.35)
-        let rec_a: f32 = (if light_bg { 0.07 } else { 0.16 }) * (1.0 - foc * 0.45)
-        if rec_a > 0.008 && rec_w > 6.0 {
-            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-                x: tf.x + (ew - rec_w) * 0.5,
-                y: tf.y + 1.8,
-                w: rec_w,
-                h: 1.0,
-                radius: 0.5,
-                r: 0.01, g: 0.02, b: 0.04, a: rec_a,
-                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
-                _pad0: 0.0, _pad1: 0.0,
-            })
-        }
-    }
-
-    // 2b. Directional dual-lobe specular rim + pointer-tracking illumination shimmer (0 rects at idle)
-    vitro_spike.material.push_specular_rim(
-        tf.x, tf.y, ew, eh, corner_r,
-        mat.rim_intensity, hov, foc * 0.35, tf.cfg.disabled, env,
-    )
-    if !tf.cfg.disabled {
-        vitro_spike.material.push_pointer_shimmer(
-            tf.x, tf.y, ew, eh,
-            tf.ptr_norm_x, tf.ptr_norm_y, hov, foc * 0.25, env,
-        )
-    }
-
-    // 2c. Apple HIG contrast-safe concentric outer focus ring (with white halo in Increase Contrast)
+    // 2c. Apple HIG contrast-safe concentric outer focus ring (0 rects unfocused)
     if foc > 0.01 && !tf.cfg.disabled {
         if err > 0.25 {
             if env.increase_contrast {
@@ -1665,12 +1658,21 @@ pub fn draw_textfield_env(
     }
 }
 
+pub fn draw_textfield_env(
+    tf: TextFieldState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_textfield_styled(tf, default_textfield_style_props(), glass_cfg, env, mut reg)
+}
+
 pub fn draw_textfield(
     tf: TextFieldState,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
-    draw_textfield_env(tf, glass_cfg, vitro_spike.material.default_glass_env(), mut reg)
+    draw_textfield_styled(tf, default_textfield_style_props(), glass_cfg, vitro_spike.material.default_glass_env(), mut reg)
 }
 
 // --- Ship Round 5 Stage 3: Full Unity-Style EditorProps Bridge ---

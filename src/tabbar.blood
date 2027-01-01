@@ -1,21 +1,54 @@
 namespace vitro_spike.tabbar
 
-// Component #6: GlassTabBar (Ship Round 4 Stage 2 — macOS 26 / iOS 26 Liquid Glass Twin)
-// - HIG-calibrated floating capsule proportions (48px Compact / 56px Regular / 62px Large, >=44px hit target)
-//   with proportional vertical icon + label stacking (zero hardcoded pixel Y offsets).
-// - iOS 26 Detached Search Role Pill (Tab(role: .search)): trailing circular Liquid Glass pill sharing
-//   GlassEffectContainer group_id, with magnifying-glass SF-style icon, independent LiquidLens highlight,
-//   hover wash, specular rim, pointer shimmer, and seamless keyboard/pointer navigation.
-// - iOS 26 Minimize-on-Scroll (tabBarMinimizeBehavior: .never / .onScrollDown / .automatic): smooth spring
-//   collapse of the main capsule to a compact circular active-icon pill, fading out inactive tabs & labels,
-//   with tap-to-expand restoration and Reduce Motion critical damping.
-// - Full Liquid Glass material variants (Regular / Clear / Prominent / Chrome) + custom SwiftUI .tint(_:) RGB
-//   and contrast-safe adaptive active accent ink on both dark and light backdrops.
-// - Active filled vs inactive outlined SF-style icons, synchronized velocity squash-and-stretch across
-//   luminous backing + LiquidLens droplet + lift micro-shadow (0 rects at rest), and optical lens magnification.
-// - Full RTL (text_dir=1) mirroring, re-tap / pop-to-root signal (reselected), continuous Bhaskara bell necking,
-//   grab-offset preserved drag with soft rubber-band overdrag, velocity-projected flick snap, dynamic overdrag-safe
-//   damage rect, keyboard navigation (Left/Right/Home/End/Escape/Enter), badges, focus ring, and container sync.
+// Component #6: GlassTabBar (Pure GPU SDF Liquid Glass Rework)
+// - HIG-calibrated floating capsule proportions (48px Compact / 56px Regular / 62px Large, >=44px hit target).
+// - iOS 26 Detached Search Role Pill (Tab(role: .search)) & Minimize-on-Scroll behavior.
+// - Pure GPU SDF Liquid Glass shell + sliding LiquidLens droplet (no fake 2D shadows, veils, rims, or shimmer).
+// - Rich TabBarStyleProps controls for Bar & Tabs and Active Droplet styling.
+// - Full GlassAppearanceEnv adaptation, RTL mirroring, badges, focus ring (0 rects unfocused).
+
+@derive(std.Json, Copy)
+pub struct TabBarStyleProps {
+    // Bar controls
+    pub glass_enabled: bool,
+    pub show_badges: bool,
+    pub use_custom_bar_color: bool,
+    pub bar_r: f32,
+    pub bar_g: f32,
+    pub bar_b: f32,
+    pub bar_alpha: f32,
+    // Active Droplet controls
+    pub droplet_glass_mode: bool,
+    pub droplet_blur_rest: f32,
+    pub droplet_blur_press: f32,
+    pub droplet_rim: f32,
+    pub use_custom_droplet_color: bool,
+    pub droplet_r: f32,
+    pub droplet_g: f32,
+    pub droplet_b: f32,
+    pub droplet_alpha: f32,
+}
+
+pub fn default_tabbar_style_props() -> TabBarStyleProps {
+    TabBarStyleProps {
+        glass_enabled: true,
+        show_badges: true,
+        use_custom_bar_color: false,
+        bar_r: 0.22,
+        bar_g: 0.25,
+        bar_b: 0.34,
+        bar_alpha: 0.42,
+        droplet_glass_mode: true,
+        droplet_blur_rest: 0.18,
+        droplet_blur_press: 0.0,
+        droplet_rim: 1.0,
+        use_custom_droplet_color: false,
+        droplet_r: 0.96,
+        droplet_g: 0.98,
+        droplet_b: 1.00,
+        droplet_alpha: 0.22,
+    }
+}
 
 pub const TABBAR_HEIGHT_COMPACT: f32 = 48.0
 pub const TABBAR_HEIGHT_REGULAR: f32 = 56.0
@@ -216,12 +249,25 @@ pub fn tabbar_damage_rect(tb: GlassTabBarState) -> (f32, f32, f32, f32) {
     (tb.x - pad_x, tb.y - pad_y, total_w + pad_x * 2.0, eff_h + pad_y * 2.0)
 }
 
+fn inline_rect_edge_distance(ax: f32, ay: f32, ahw: f32, ahh: f32, bx: f32, by: f32, bhw: f32, bhh: f32) -> f32 {
+    let dx = abs_f32(ax - bx) - (ahw + bhw)
+    let dy = abs_f32(ay - by) - (ahh + bhh)
+    let ex = if dx > 0.0 { dx } else { 0.0 }
+    let ey = if dy > 0.0 { dy } else { 0.0 }
+    let sq = ex * ex + ey * ey
+    if sq <= 0.0001 { return 0.0 }
+    let g = ex + ey
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
+}
+
 pub fn tabbar_edge_distance(a: GlassTabBarState, b: GlassTabBarState) -> f32 {
     let (_amx, _acmw, afmw, _asx, asd, _atw, ah, _amc, adet) = tabbar_layout_metrics(a)
     let (_bmx, _bcmw, bfmw, _bsx, bsd, _btw, bh, _bmc, bdet) = tabbar_layout_metrics(b)
     let aw = if adet { afmw + TABBAR_SEARCH_GAP_PX + asd } else { afmw }
     let bw = if bdet { bfmw + TABBAR_SEARCH_GAP_PX + bsd } else { bfmw }
-    vitro_spike.container.rect_edge_distance(
+    inline_rect_edge_distance(
         a.x + aw * 0.5, a.y + ah * 0.5, aw * 0.5, ah * 0.5,
         b.x + bw * 0.5, b.y + bh * 0.5, bw * 0.5, bh * 0.5,
     )
@@ -570,16 +616,12 @@ pub fn update_tabbar_with_env(
 
     if inside_search {
         tb.hovered_idx = search_idx
-        tb.ptr_norm_x = clamp_f32((inp.mouse_x - search_x) / max_f32(search_d, 1.0), 0.0, 1.0)
-        tb.ptr_norm_y = clamp_f32((inp.mouse_y - tb.y) / eff_h, 0.0, 1.0)
     } else if inside_main {
         if is_compact_minimized {
             tb.hovered_idx = tb.cfg.selected_index
         } else {
             tb.hovered_idx = pointer_x_to_main_tab_idx(inp.mouse_x, main_x, tab_w, main_count, tb.text_dir)
         }
-        tb.ptr_norm_x = clamp_f32((inp.mouse_x - main_x) / max_f32(cur_main_w, 1.0), 0.0, 1.0)
-        tb.ptr_norm_y = clamp_f32((inp.mouse_y - tb.y) / eff_h, 0.0, 1.0)
     } else {
         tb.hovered_idx = -1
     }
@@ -635,12 +677,6 @@ pub fn update_tabbar_with_env(
 
     if tb.pressed && inp.mouse_down != 0 {
         consumed = true
-        if detached && tb.long_press_index == search_idx {
-            tb.ptr_norm_x = clamp_f32((inp.mouse_x - search_x) / max_f32(search_d, 1.0), 0.0, 1.0)
-        } else {
-            tb.ptr_norm_x = clamp_f32((inp.mouse_x - main_x) / max_f32(cur_main_w, 1.0), 0.0, 1.0)
-        }
-        tb.ptr_norm_y = clamp_f32((inp.mouse_y - tb.y) / eff_h, 0.0, 1.0)
         let dx = inp.mouse_x - tb.press_start_x
         let dy = inp.mouse_y - tb.press_start_y
         let can_drag_main = !(detached && tb.long_press_index == search_idx)
@@ -924,8 +960,9 @@ fn push_tab_icon(kind: i32, cx: f32, cy: f32, scale: f32, active_blend: f32, r: 
     }
 }
 
-pub fn draw_tabbar_with_env(
+pub fn draw_tabbar_styled(
     tb: GlassTabBarState,
+    st: TabBarStyleProps,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     mcfg: vitro_spike.meta.MotionLensConfig,
     env: vitro_spike.material.GlassAppearanceEnv,
@@ -940,20 +977,12 @@ pub fn draw_tabbar_with_env(
     let (tr, tg, tb_c) = tabbar_effective_tint(tb)
     let dis_i: i32 = if tb.disabled { 1 } else { 0 }
     let light_bg = vitro_spike.material.is_light_backdrop(env)
-    let is_clear = tb.material_preset == vitro_spike.material.MATERIAL_CLEAR
     let min_t = clamp_f32(tb.minimize_spring.value, 0.0, 1.0)
     let search_act = if detached { clamp_f32(tb.search_active_spring.value, 0.0, 1.0) } else { 0.0 }
     let total_w = if detached { full_main_w + TABBAR_SEARCH_GAP_PX + search_d } else { cur_main_w }
 
     vitro_spike.meta.register_node(mut reg, tb.id, "GlassTabBar", if detached { tb.x } else { main_x }, tb.y, total_w, eff_h)
 
-    // 1. Grounded two-layer floating elevation + contact shadow (main capsule)
-    vitro_spike.material.push_glass_shadow(
-        main_x, tb.y, cur_main_w, eff_h, eff_h * 0.5,
-        tb.hover_spring.value, tb.press_spring.value, tb.disabled, is_clear, env,
-    )
-
-    // 2. Floating Liquid Glass Main Capsule Bar via shared GlassMaterial (Regular / Clear / Prominent / Chrome)
     let shell_mat = vitro_spike.material.resolve_glass_segment_material(
         tb.material_preset,
         tb.use_custom_tint && tb.material_preset == vitro_spike.material.MATERIAL_PROMINENT,
@@ -966,34 +995,56 @@ pub fn draw_tabbar_with_env(
         tb.disabled,
         env,
     )
-    let shell_pill = vitro_spike.material.build_pill(
-        shell_mat,
-        main_x + cur_main_w * 0.5,
-        tb.y + eff_h * 0.5,
-        cur_main_w * 0.5,
-        eff_h * 0.5,
-        eff_h * 0.5,
-        0.0,
-        tb.hover_spring.value,
-        tb.focus_spring.value,
-        if tb.in_group { tb.merge_spring.value } else { 0.0 },
-        if reg.selected_id == tb.id { 1 } else { 0 },
-        dis_i,
-    )
-    shell_pill.group_id = tb.group_id
-    vitro_spike.host.VitroHost.push_pill(shell_pill)
+    if st.use_custom_bar_color {
+        // shaders.h only reads tint_r/g/b when shader_variant == 2 or 3
+        shell_mat.shader_variant = 2
+        shell_mat.tint_r = clamp_f32(st.bar_r, 0.0, 1.0)
+        shell_mat.tint_g = clamp_f32(st.bar_g, 0.0, 1.0)
+        shell_mat.tint_b = clamp_f32(st.bar_b, 0.0, 1.0)
+        shell_mat.tint_alpha = if tb.disabled { st.bar_alpha * 0.42 } else { clamp_f32(st.bar_alpha, 0.0, 1.0) }
+    }
 
-    // Adaptive vibrancy veil + directional specular rim + pointer shimmer (main capsule)
-    vitro_spike.material.push_material_veil(shell_mat, main_x, tb.y, cur_main_w, eff_h, eff_h * 0.5, 1.0, 1.0)
-    vitro_spike.material.push_specular_rim(
-        main_x, tb.y, cur_main_w, eff_h, eff_h * 0.5,
-        shell_mat.rim_intensity, tb.hover_spring.value, tb.press_spring.value, tb.disabled, env,
-    )
-    if !tb.disabled && !(detached && tb.hovered_idx == search_idx) {
-        vitro_spike.material.push_pointer_shimmer(
-            main_x, tb.y, cur_main_w, eff_h,
-            tb.ptr_norm_x, tb.ptr_norm_y, tb.hover_spring.value, tb.press_spring.value, env,
+    // 1. Pure GPU SDF Liquid Glass Main Capsule Bar (hover_amount=0 so bar stays aligned with tabs/droplet)
+    if st.glass_enabled {
+        let shell_pill = vitro_spike.material.build_pill(
+            shell_mat,
+            main_x + cur_main_w * 0.5,
+            tb.y + eff_h * 0.5,
+            cur_main_w * 0.5,
+            eff_h * 0.5,
+            eff_h * 0.5,
+            0.0,
+            0.0,
+            tb.focus_spring.value,
+            if tb.in_group { tb.merge_spring.value } else { 0.0 },
+            if reg.selected_id == tb.id { 1 } else { 0 },
+            dis_i,
         )
+        shell_pill.group_id = tb.group_id
+        vitro_spike.host.VitroHost.push_pill(shell_pill)
+
+        if env.increase_contrast {
+            let bc: f32 = if light_bg { 0.08 } else { 1.0 }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: main_x, y: tb.y, w: cur_main_w, h: eff_h, radius: eff_h * 0.5,
+                r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                border_px: 1.5, br: bc, bg: bc, bb: bc, ba: 0.85,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    } else {
+        let br_c: f32 = if st.use_custom_bar_color { st.bar_r } else if light_bg { 0.90 } else { 0.14 }
+        let bg_c: f32 = if st.use_custom_bar_color { st.bar_g } else if light_bg { 0.92 } else { 0.16 }
+        let bb_c: f32 = if st.use_custom_bar_color { st.bar_b } else if light_bg { 0.95 } else { 0.22 }
+        let ba_c: f32 = if tb.disabled { st.bar_alpha * 0.45 } else { clamp_f32(st.bar_alpha, 0.0, 1.0) }
+        let bc: f32 = if light_bg { 0.08 } else { 1.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: main_x, y: tb.y, w: cur_main_w, h: eff_h, radius: eff_h * 0.5,
+            r: br_c, g: bg_c, b: bb_c, a: ba_c,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: bc, bg: bc, bb: bc, ba: if env.increase_contrast { 0.85 } else { 0.22 },
+            _pad0: 0.0, _pad1: 0.0,
+        })
     }
 
     // 3. Subtle per-tab hover highlight wash (hovered inactive main tab when not minimized)
@@ -1039,23 +1090,22 @@ pub fn draw_tabbar_with_env(
     let drop_cy = tb.y + eff_h * 0.5
     let main_drop_vis = clamp_f32(1.0 - search_act, 0.0, 1.0)
 
-    if main_drop_vis > 0.02 {
-        // Floating lift micro-shadow under elevated droplet (0 rects at rest)
-        vitro_spike.material.push_lens_lift_shadow(
-            drop_cx, drop_cy, drop_w, drop_h, drop_h * 0.5,
-            lens_blend * main_drop_vis, tb.disabled, env,
-        )
+    if main_drop_vis > 0.02 && (!st.droplet_glass_mode || env.increase_contrast) {
         let (dfr, dfg, dfb, dfa, dbr, dbg, dbb, dba) = vitro_spike.material.adaptive_selection_backing_rgba(
             tr, tg, tb_c, lens_blend, tb.disabled, env,
         )
-        let drop_border_px: f32 = if env.increase_contrast { 1.4 } else { 0.9 }
+        let drop_border_px: f32 = if env.increase_contrast { 1.5 } else { 0.9 }
+        let br_r = if st.use_custom_droplet_color { clamp_f32(st.droplet_r, 0.0, 1.0) } else { dfr }
+        let br_g = if st.use_custom_droplet_color { clamp_f32(st.droplet_g, 0.0, 1.0) } else { dfg }
+        let br_b = if st.use_custom_droplet_color { clamp_f32(st.droplet_b, 0.0, 1.0) } else { dfb }
+        let br_a = if st.use_custom_droplet_color { clamp_f32(st.droplet_alpha, 0.0, 1.0) } else { dfa }
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: drop_cx - drop_w * 0.5,
             y: drop_cy - drop_h * 0.5,
             w: drop_w,
             h: drop_h,
             radius: drop_h * 0.5,
-            r: dfr, g: dfg, b: dfb, a: dfa * main_drop_vis,
+            r: br_r, g: br_g, b: br_b, a: br_a * main_drop_vis,
             border_px: drop_border_px,
             br: dbr, bg: dbg, bb: dbb, ba: dba * main_drop_vis,
             _pad0: 0.0, _pad1: 0.0,
@@ -1131,7 +1181,7 @@ pub fn draw_tabbar_with_env(
             vitro_spike.host.draw_text(tab_cx - lbl_w * 0.5, lbl_y, lbl_scale, draw_lbl, ir, ig, ib, final_a * lbl_vis)
         }
 
-        if item.badge_count > 0 && final_a > 0.05 {
+        if st.show_badges && item.badge_count > 0 && final_a > 0.05 {
             let b_str = if item.badge_count > 99 { "99+" } else { "${item.badge_count}" }
             let btw = vitro_spike.font_metrics.measure_text_width_for(tb.font_family, 0.92, b_str)
             let bw: f32 = if btw + 8.0 > 14.0 { btw + 8.0 } else { 14.0 }
@@ -1153,8 +1203,8 @@ pub fn draw_tabbar_with_env(
         }
     }
 
-    // 6. Adaptive Active Tab LiquidLens Droplet via shared GlassMaterial (main capsule)
-    if main_drop_vis > 0.02 {
+    // 6. Pure GPU Active Tab LiquidLens Droplet (keep shader_variant = 2 LENS_ROLE_DROPLET for neck SDF!)
+    if main_drop_vis > 0.02 && st.droplet_glass_mode {
         let anchor_dx = if env.reduce_motion || min_t > 0.35 {
             0.0
         } else {
@@ -1173,7 +1223,14 @@ pub fn draw_tabbar_with_env(
             0.0,
             env,
         )
-        if !light_bg {
+        if !env.reduce_transparency {
+            drop_mat.blur_mix = clamp_f32(st.droplet_blur_rest + (st.droplet_blur_press - st.droplet_blur_rest) * lens_blend, 0.0, 1.0)
+        }
+        drop_mat.rim_intensity = drop_mat.rim_intensity * clamp_f32(st.droplet_rim, 0.0, 2.5)
+        if st.use_custom_droplet_color {
+            drop_mat = vitro_spike.material.with_tint(drop_mat, clamp_f32(st.droplet_r, 0.0, 1.0), clamp_f32(st.droplet_g, 0.0, 1.0), clamp_f32(st.droplet_b, 0.0, 1.0))
+            drop_mat.tint_alpha = clamp_f32(st.droplet_alpha, 0.0, 1.0)
+        } else if !light_bg {
             drop_mat = vitro_spike.material.with_tint(drop_mat, 0.72 + 0.28 * tr, 0.76 + 0.24 * tg, 0.82 + 0.18 * tb_c)
         } else if tb.use_custom_tint {
             drop_mat = vitro_spike.material.with_tint(drop_mat, 0.88 + 0.12 * tr, 0.90 + 0.10 * tg, 0.92 + 0.08 * tb_c)
@@ -1201,15 +1258,9 @@ pub fn draw_tabbar_with_env(
         drop_pill.clarity = neck_k
         drop_pill.loading_phase = anchor_dx
         vitro_spike.host.VitroHost.push_pill(drop_pill)
-
-        // Subtle directional specular catch-light on the active droplet
-        vitro_spike.material.push_specular_rim(
-            drop_cx - drop_w * 0.5, drop_cy - drop_h * 0.5, drop_w, drop_h, drop_h * 0.5,
-            drop_mat.rim_intensity * 0.82, tb.hover_spring.value, lens_blend, tb.disabled, env,
-        )
     }
 
-    // 7. iOS 26 Detached Search Role Circular Liquid Glass Pill (when has_search_tab && n >= 2)
+    // 7. iOS 26 Detached Search Role Circular Pure GPU Liquid Glass Pill (when has_search_tab && n >= 2)
     if detached {
         let s_item = tb.tabs[search_idx.to_u64()]
         let s_cx = search_x + search_d * 0.5
@@ -1219,62 +1270,67 @@ pub fn draw_tabbar_with_env(
         let s_prs_v: f32 = if tb.pressed && tb.long_press_index == search_idx { tb.press_spring.value } else { 0.0 }
         vitro_spike.meta.register_node(mut reg, s_item.id, "TabSearchPill", search_x, tb.y, search_d, search_d)
 
-        // Grounded shadow + shared-group Liquid Glass circular shell
-        vitro_spike.material.push_glass_shadow(
-            search_x, tb.y, search_d, search_d, search_d * 0.5,
-            s_hov_v, s_prs_v, tb.disabled, is_clear, env,
-        )
-        let s_pill = vitro_spike.material.build_pill(
-            shell_mat,
-            s_cx,
-            s_cy,
-            search_d * 0.5,
-            search_d * 0.5,
-            search_d * 0.5,
-            s_prs_v,
-            s_hov_v,
-            tb.focus_spring.value * search_act,
-            if tb.in_group { tb.merge_spring.value } else { 0.0 },
-            if active_idx == search_idx { 1 } else { 0 },
-            dis_i,
-        )
-        s_pill.group_id = tb.group_id
-        vitro_spike.host.VitroHost.push_pill(s_pill)
-        vitro_spike.material.push_material_veil(shell_mat, search_x, tb.y, search_d, search_d, search_d * 0.5, 1.0, 1.0)
-        vitro_spike.material.push_specular_rim(
-            search_x, tb.y, search_d, search_d, search_d * 0.5,
-            shell_mat.rim_intensity, s_hov_v, s_prs_v, tb.disabled, env,
-        )
-        if !tb.disabled && s_hov {
-            vitro_spike.material.push_pointer_shimmer(
-                search_x, tb.y, search_d, search_d,
-                tb.ptr_norm_x, tb.ptr_norm_y, s_hov_v, s_prs_v, env,
+        if st.glass_enabled {
+            let s_pill = vitro_spike.material.build_pill(
+                shell_mat,
+                s_cx,
+                s_cy,
+                search_d * 0.5,
+                search_d * 0.5,
+                search_d * 0.5,
+                s_prs_v,
+                s_hov_v,
+                tb.focus_spring.value * search_act,
+                if tb.in_group { tb.merge_spring.value } else { 0.0 },
+                if active_idx == search_idx { 1 } else { 0 },
+                dis_i,
             )
-            let (hr, hg, hb, ha) = vitro_spike.material.adaptive_hover_wash_rgba(env)
-            if search_act < 0.85 {
-                let inner_d = max_f32(search_d - pad * 2.0, 12.0)
+            s_pill.group_id = tb.group_id
+            vitro_spike.host.VitroHost.push_pill(s_pill)
+            if env.increase_contrast {
+                let bc: f32 = if light_bg { 0.08 } else { 1.0 }
                 vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-                    x: s_cx - inner_d * 0.5, y: s_cy - inner_d * 0.5, w: inner_d, h: inner_d, radius: inner_d * 0.5,
-                    r: hr, g: hg, b: hb, a: ha * clamp_f32(tb.tab_hover_spring.value, 0.0, 1.0),
-                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                    x: search_x, y: tb.y, w: search_d, h: search_d, radius: search_d * 0.5,
+                    r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                    border_px: 1.5, br: bc, bg: bc, bb: bc, ba: 0.85,
+                    _pad0: 0.0, _pad1: 0.0,
                 })
             }
+        } else {
+            let br_c: f32 = if st.use_custom_bar_color { st.bar_r } else if light_bg { 0.90 } else { 0.14 }
+            let bg_c: f32 = if st.use_custom_bar_color { st.bar_g } else if light_bg { 0.92 } else { 0.16 }
+            let bb_c: f32 = if st.use_custom_bar_color { st.bar_b } else if light_bg { 0.95 } else { 0.22 }
+            let ba_c: f32 = if tb.disabled { st.bar_alpha * 0.45 } else { clamp_f32(st.bar_alpha, 0.0, 1.0) }
+            let bc: f32 = if light_bg { 0.08 } else { 1.0 }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: search_x, y: tb.y, w: search_d, h: search_d, radius: search_d * 0.5,
+                r: br_c, g: bg_c, b: bb_c, a: ba_c,
+                border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+                br: bc, bg: bc, bb: bc, ba: if env.increase_contrast { 0.85 } else { 0.22 },
+                _pad0: 0.0, _pad1: 0.0,
+            })
         }
 
-        // Active LiquidLens highlight dome inside the detached Search pill
+        if !tb.disabled && s_hov && search_act < 0.85 {
+            let (hr, hg, hb, ha) = vitro_spike.material.adaptive_hover_wash_rgba(env)
+            let inner_d = max_f32(search_d - pad * 2.0, 12.0)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: s_cx - inner_d * 0.5, y: s_cy - inner_d * 0.5, w: inner_d, h: inner_d, radius: inner_d * 0.5,
+                r: hr, g: hg, b: hb, a: ha * clamp_f32(tb.tab_hover_spring.value, 0.0, 1.0),
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+
+        // Active highlight dome inside detached Search pill
         if search_act > 0.02 {
             let s_inner_d = max_f32((search_d - pad * 2.0) * (1.0 + 0.04 * lens_blend * search_act), 12.0)
-            vitro_spike.material.push_lens_lift_shadow(
-                s_cx, s_cy, s_inner_d, s_inner_d, s_inner_d * 0.5,
-                lens_blend * search_act, tb.disabled, env,
-            )
             let (dfr, dfg, dfb, dfa, dbr, dbg, dbb, dba) = vitro_spike.material.adaptive_selection_backing_rgba(
                 tr, tg, tb_c, lens_blend, tb.disabled, env,
             )
             vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
                 x: s_cx - s_inner_d * 0.5, y: s_cy - s_inner_d * 0.5, w: s_inner_d, h: s_inner_d, radius: s_inner_d * 0.5,
                 r: dfr, g: dfg, b: dfb, a: dfa * search_act,
-                border_px: if env.increase_contrast { 1.4 } else { 0.9 },
+                border_px: if env.increase_contrast { 1.5 } else { 0.9 },
                 br: dbr, bg: dbg, bb: dbb, ba: dba * search_act, _pad0: 0.0, _pad1: 0.0,
             })
         }
@@ -1292,7 +1348,7 @@ pub fn draw_tabbar_with_env(
         let s_mag: f32 = if env.reduce_motion { 1.0 } else { 1.0 + 0.06 * lens_blend * search_act }
         push_tab_icon(s_icon, s_cx, s_cy, 1.08 * s_mag, search_act, s_ir, s_ig, s_ib, clamp_f32(s_ia, 0.0, 1.0))
 
-        // Focus ring on detached search pill when it is the active focused tab
+        // Focus ring on detached search pill when it is the active focused tab (0 rects unfocused)
         if active_idx == search_idx {
             vitro_spike.material.push_focus_ring(
                 search_x, tb.y, search_d, search_d, search_d * 0.5,
@@ -1301,7 +1357,7 @@ pub fn draw_tabbar_with_env(
         }
     }
 
-    // 8. Contrast-safe concentric Apple HIG outer keyboard focus ring (main capsule)
+    // 8. Contrast-safe concentric Apple HIG outer keyboard focus ring (main capsule, 0 rects unfocused)
     if !(detached && active_idx == search_idx) {
         vitro_spike.material.push_focus_ring(
             main_x, tb.y, cur_main_w, eff_h, eff_h * 0.5,
@@ -1310,11 +1366,21 @@ pub fn draw_tabbar_with_env(
     }
 }
 
+pub fn draw_tabbar_with_env(
+    tb: GlassTabBarState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_tabbar_styled(tb, default_tabbar_style_props(), glass_cfg, mcfg, env, mut reg)
+}
+
 pub fn draw_tabbar(
     tb: GlassTabBarState,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     mcfg: vitro_spike.meta.MotionLensConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
-    draw_tabbar_with_env(tb, glass_cfg, mcfg, tb.env, mut reg)
+    draw_tabbar_styled(tb, default_tabbar_style_props(), glass_cfg, mcfg, tb.env, mut reg)
 }

@@ -1,0 +1,588 @@
+namespace vitro_spike.scroll_view
+
+// Catalog Round 8 Stage 1 — Foundation #5: ScrollView + ScrollEdgeEffect
+// SwiftUI ScrollView + macOS 26 Tahoe .scrollEdgeEffectStyle(_:for:) foundation:
+// - Axes: Vertical (0), Horizontal (1), Both (2)
+// - Pointer drag-to-scroll with momentum velocity, iOS/macOS rubber-band overdrag,
+//   and SwiftUI bounce-back springs (Reduce Motion clamps cleanly without bounce)
+// - Keyboard scrolling (Up/Down/Left/Right, Home/End)
+// - Auto-hiding interactive overlay scroll indicators (RTL-aware placement, hover expand,
+//   draggable thumb, Automatic / Visible / Hidden indicator visibility)
+// - macOS 26 Tahoe ScrollEdgeEffect per edge (Top / Bottom / Leading / Trailing) with
+//   .soft (0), .hard (1), .none (2) styles and scroll-proximity intensity ramp (0 rects at rest)
+// - Viewport clipping via VitroHost.set_ui_clip / clear_ui_clip, ensure_visible, damage rect, A11y.
+
+pub const SCROLL_AXIS_VERTICAL: i32 = 0
+pub const SCROLL_AXIS_HORIZONTAL: i32 = 1
+pub const SCROLL_AXIS_BOTH: i32 = 2
+
+pub const INDICATOR_AUTOMATIC: i32 = 0
+pub const INDICATOR_VISIBLE: i32 = 1
+pub const INDICATOR_HIDDEN: i32 = 2
+
+pub const SCROLL_EDGE_SOFT: i32 = 0
+pub const SCROLL_EDGE_HARD: i32 = 1
+pub const SCROLL_EDGE_NONE: i32 = 2
+pub const SCROLL_EDGE_AUTOMATIC: i32 = 3
+
+pub const SCROLL_MIN_DIM: f32 = 48.0
+pub const SCROLL_INDICATOR_FADE_DELAY_SEC: f32 = 1.15
+pub const SCROLL_KEYBOARD_STEP_PX: f32 = 36.0
+
+@derive(Copy, Eq)
+pub struct ScrollEdgeEffectConfig {
+    pub top_style: i32,
+    pub bottom_style: i32,
+    pub leading_style: i32,
+    pub trailing_style: i32,
+    pub top_hidden: bool,
+    pub bottom_hidden: bool,
+    pub leading_hidden: bool,
+    pub trailing_hidden: bool,
+    pub ramp_distance_px: f32,
+}
+
+pub struct ScrollViewState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub corner_radius: f32,
+    pub content_width: f32,
+    pub content_height: f32,
+    pub axes: i32,
+    pub bounce_enabled: bool,
+    pub indicator_visibility: i32,
+    pub edge_effect: ScrollEdgeEffectConfig,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub vel_x: f32,
+    pub vel_y: f32,
+    pub dragging_content: bool,
+    pub dragging_v_thumb: bool,
+    pub dragging_h_thumb: bool,
+    pub drag_last_x: f32,
+    pub drag_last_y: f32,
+    pub hovered: bool,
+    pub v_thumb_hovered: bool,
+    pub h_thumb_hovered: bool,
+    pub focused: bool,
+    pub disabled: bool,
+    pub rtl: bool,
+    pub indicator_idle_sec: f32,
+    pub paging_step_x: f32, // > 0 enables SwiftUI .scrollTargetBehavior(.paging/.viewAligned)
+    pub paging_step_y: f32,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub scroll_x_spring: vitro_spike.spring.Spring1D,
+    pub scroll_y_spring: vitro_spike.spring.Spring1D,
+    pub indicator_alpha_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+}
+
+fn clamp_sv_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_sv_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn min_sv_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn abs_sv_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+pub fn default_scroll_edge_effect() -> ScrollEdgeEffectConfig {
+    ScrollEdgeEffectConfig {
+        top_style: SCROLL_EDGE_SOFT,
+        bottom_style: SCROLL_EDGE_SOFT,
+        leading_style: SCROLL_EDGE_NONE,
+        trailing_style: SCROLL_EDGE_NONE,
+        top_hidden: false,
+        bottom_hidden: false,
+        leading_hidden: false,
+        trailing_hidden: false,
+        ramp_distance_px: 28.0,
+    }
+}
+
+pub fn scroll_view_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    content_width: f32,
+    content_height: f32,
+    axes: i32,
+) -> ScrollViewState {
+    let w = max_sv_f32(SCROLL_MIN_DIM, width)
+    let h = max_sv_f32(SCROLL_MIN_DIM, height)
+    ScrollViewState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: w,
+        height: h,
+        corner_radius: 14.0,
+        content_width: max_sv_f32(w, content_width),
+        content_height: max_sv_f32(h, content_height),
+        axes: axes,
+        bounce_enabled: true,
+        indicator_visibility: INDICATOR_AUTOMATIC,
+        edge_effect: default_scroll_edge_effect(),
+        offset_x: 0.0,
+        offset_y: 0.0,
+        vel_x: 0.0,
+        vel_y: 0.0,
+        dragging_content: false,
+        dragging_v_thumb: false,
+        dragging_h_thumb: false,
+        drag_last_x: 0.0,
+        drag_last_y: 0.0,
+        hovered: false,
+        v_thumb_hovered: false,
+        h_thumb_hovered: false,
+        focused: false,
+        disabled: false,
+        rtl: false,
+        indicator_idle_sec: SCROLL_INDICATOR_FADE_DELAY_SEC,
+        paging_step_x: 0.0,
+        paging_step_y: 0.0,
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        scroll_x_spring: vitro_spike.spring.preset_scroll_bounce(0.0),
+        scroll_y_spring: vitro_spike.spring.preset_scroll_bounce(0.0),
+        indicator_alpha_spring: vitro_spike.spring.preset_scroll_indicator(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+    }
+}
+
+pub fn scroll_max_x(sv: ScrollViewState) -> f32 {
+    if sv.axes == SCROLL_AXIS_VERTICAL { return 0.0 }
+    max_sv_f32(0.0, sv.content_width - sv.width)
+}
+
+pub fn scroll_max_y(sv: ScrollViewState) -> f32 {
+    if sv.axes == SCROLL_AXIS_HORIZONTAL { return 0.0 }
+    max_sv_f32(0.0, sv.content_height - sv.height)
+}
+
+// Apple UIScrollView rubber-band diminishing resistance curve.
+pub fn rubber_band_offset(overdrag: f32, dim: f32) -> f32 {
+    let d = max_sv_f32(1.0, dim)
+    let a = abs_sv_f32(overdrag)
+    let c: f32 = 0.55
+    let res = (a * d * c) / (d + c * a)
+    if overdrag < 0.0 { 0.0 - res } else { res }
+}
+
+pub fn scroll_to_offset(mut sv: ScrollViewState, target_x: f32, target_y: f32, animated: bool) {
+    let cx = clamp_sv_f32(target_x, 0.0, scroll_max_x(sv))
+    let cy = clamp_sv_f32(target_y, 0.0, scroll_max_y(sv))
+    if animated {
+        vitro_spike.spring.retarget(mut sv.scroll_x_spring, cx)
+        vitro_spike.spring.retarget(mut sv.scroll_y_spring, cy)
+    } else {
+        sv.offset_x = cx
+        sv.offset_y = cy
+        sv.scroll_x_spring.value = cx
+        sv.scroll_x_spring.target = cx
+        sv.scroll_x_spring.velocity = 0.0
+        sv.scroll_y_spring.value = cy
+        sv.scroll_y_spring.target = cy
+        sv.scroll_y_spring.velocity = 0.0
+    }
+    sv.indicator_idle_sec = 0.0
+}
+
+pub fn scroll_ensure_visible(mut sv: ScrollViewState, rx: f32, ry: f32, rw: f32, rh: f32, pad: f32) {
+    let nx = sv.offset_x
+    let ny = sv.offset_y
+    if sv.axes != SCROLL_AXIS_VERTICAL {
+        if rx - pad < nx {
+            nx = rx - pad
+        } else if rx + rw + pad > nx + sv.width {
+            nx = rx + rw + pad - sv.width
+        }
+    }
+    if sv.axes != SCROLL_AXIS_HORIZONTAL {
+        if ry - pad < ny {
+            ny = ry - pad
+        } else if ry + rh + pad > ny + sv.height {
+            ny = ry + rh + pad - sv.height
+        }
+    }
+    scroll_to_offset(mut sv, nx, ny, true)
+}
+
+pub fn scroll_v_thumb_rect(sv: ScrollViewState) -> (f32, f32, f32, f32) {
+    let max_y = scroll_max_y(sv)
+    if max_y <= 0.5 { return (0.0, 0.0, 0.0, 0.0) }
+    let track_pad: f32 = 4.0
+    let track_h = max_sv_f32(16.0, sv.height - track_pad * 2.0)
+    let ratio = clamp_sv_f32(sv.height / max_sv_f32(sv.height, sv.content_height), 0.12, 1.0)
+    let over_y: f32 = if sv.offset_y < 0.0 { 0.0 - sv.offset_y } else if sv.offset_y > max_y { sv.offset_y - max_y } else { 0.0 }
+    let shrink = clamp_sv_f32(1.0 - (over_y / max_sv_f32(sv.height, 1.0)) * 0.65, 0.45, 1.0)
+    let thumb_h = max_sv_f32(18.0, track_h * ratio * shrink)
+    let t = clamp_sv_f32(sv.offset_y / max_y, 0.0, 1.0)
+    let thumb_w: f32 = if sv.v_thumb_hovered || sv.dragging_v_thumb { 7.5 } else { 5.0 }
+    let tx = if sv.rtl { sv.x + 3.0 } else { sv.x + sv.width - thumb_w - 3.0 }
+    let ty = sv.y + track_pad + t * (track_h - thumb_h)
+    (tx, ty, thumb_w, thumb_h)
+}
+
+pub fn scroll_h_thumb_rect(sv: ScrollViewState) -> (f32, f32, f32, f32) {
+    let max_x = scroll_max_x(sv)
+    if max_x <= 0.5 { return (0.0, 0.0, 0.0, 0.0) }
+    let track_pad: f32 = 4.0
+    let track_w = max_sv_f32(16.0, sv.width - track_pad * 2.0)
+    let ratio = clamp_sv_f32(sv.width / max_sv_f32(sv.width, sv.content_width), 0.12, 1.0)
+    let over_x: f32 = if sv.offset_x < 0.0 { 0.0 - sv.offset_x } else if sv.offset_x > max_x { sv.offset_x - max_x } else { 0.0 }
+    let shrink = clamp_sv_f32(1.0 - (over_x / max_sv_f32(sv.width, 1.0)) * 0.65, 0.45, 1.0)
+    let thumb_w = max_sv_f32(18.0, track_w * ratio * shrink)
+    let t = clamp_sv_f32(sv.offset_x / max_x, 0.0, 1.0)
+    let thumb_h: f32 = if sv.h_thumb_hovered || sv.dragging_h_thumb { 7.5 } else { 5.0 }
+    let tx = sv.x + track_pad + t * (track_w - thumb_w)
+    let ty = sv.y + sv.height - thumb_h - 3.0
+    (tx, ty, thumb_w, thumb_h)
+}
+
+pub fn scroll_view_bounds(sv: ScrollViewState) -> (f32, f32, f32, f32) {
+    (sv.x, sv.y, sv.width, sv.height)
+}
+
+pub fn scroll_set_edge_hidden(mut sv: ScrollViewState, edge: i32, hidden: bool) {
+    if edge == 0 { sv.edge_effect.top_hidden = hidden }
+    else if edge == 1 { sv.edge_effect.bottom_hidden = hidden }
+    else if edge == 2 { sv.edge_effect.leading_hidden = hidden }
+    else { sv.edge_effect.trailing_hidden = hidden }
+}
+
+pub fn scroll_view_is_animating(sv: ScrollViewState) -> bool {
+    sv.dragging_content
+        || sv.dragging_v_thumb
+        || sv.dragging_h_thumb
+        || abs_sv_f32(sv.vel_x) > 1.0
+        || abs_sv_f32(sv.vel_y) > 1.0
+        || vitro_spike.spring.is_moving(sv.scroll_x_spring)
+        || vitro_spike.spring.is_moving(sv.scroll_y_spring)
+        || vitro_spike.spring.is_moving(sv.indicator_alpha_spring)
+        || vitro_spike.spring.is_moving(sv.focus_spring)
+        || vitro_spike.spring.is_moving(sv.merge_spring)
+}
+
+pub fn scroll_view_damage_rect(sv: ScrollViewState) -> (f32, f32, f32, f32) {
+    let pad: f32 = if sv.focus_spring.value > 0.01 { 14.0 } else { 8.0 }
+    (sv.x - pad, sv.y - pad, sv.width + pad * 2.0, sv.height + pad * 2.0)
+}
+
+pub fn scroll_edge_intensity(sv: ScrollViewState, edge: i32) -> f32 {
+    let ramp = max_sv_f32(8.0, sv.edge_effect.ramp_distance_px)
+    let max_x = scroll_max_x(sv)
+    let max_y = scroll_max_y(sv)
+    if edge == 0 {
+        if max_y <= 0.5 || sv.offset_y <= 0.5 { 0.0 } else { clamp_sv_f32(sv.offset_y / ramp, 0.0, 1.0) }
+    } else if edge == 1 {
+        let rem = max_y - sv.offset_y
+        if max_y <= 0.5 || rem <= 0.5 { 0.0 } else { clamp_sv_f32(rem / ramp, 0.0, 1.0) }
+    } else if edge == 2 {
+        if max_x <= 0.5 || sv.offset_x <= 0.5 { 0.0 } else { clamp_sv_f32(sv.offset_x / ramp, 0.0, 1.0) }
+    } else {
+        let rem = max_x - sv.offset_x
+        if max_x <= 0.5 || rem <= 0.5 { 0.0 } else { clamp_sv_f32(rem / ramp, 0.0, 1.0) }
+    }
+}
+
+pub fn update_scroll_view(
+    mut sv: ScrollViewState,
+    inp: vitro_spike.host.VitroInput,
+    wheel_dx: f32,
+    wheel_dy: f32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) {
+    let dt = clamp_sv_f32(inp.dt_sec, 0.001, 0.05)
+    let max_x = scroll_max_x(sv)
+    let max_y = scroll_max_y(sv)
+    let inside = inp.mouse_x >= sv.x && inp.mouse_x <= sv.x + sv.width && inp.mouse_y >= sv.y && inp.mouse_y <= sv.y + sv.height
+    sv.hovered = inside && !sv.disabled
+
+    let (vx, vy, vw, vh) = scroll_v_thumb_rect(sv)
+    let (hx, hy, hw, hh) = scroll_h_thumb_rect(sv)
+    sv.v_thumb_hovered = vw > 0.0 && inp.mouse_x >= vx - 4.0 && inp.mouse_x <= vx + vw + 4.0 && inp.mouse_y >= vy - 2.0 && inp.mouse_y <= vy + vh + 2.0
+    sv.h_thumb_hovered = hw > 0.0 && inp.mouse_x >= hx - 2.0 && inp.mouse_x <= hx + hw + 2.0 && inp.mouse_y >= hy - 4.0 && inp.mouse_y <= hy + hh + 4.0
+
+    let scrolled_now = false
+
+    if !sv.disabled {
+        // Wheel / trackpad delta
+        if inside && (abs_sv_f32(wheel_dx) > 0.01 || abs_sv_f32(wheel_dy) > 0.01) {
+            if sv.axes != SCROLL_AXIS_VERTICAL {
+                let nx = clamp_sv_f32(sv.scroll_x_spring.target + wheel_dx, 0.0, max_x)
+                vitro_spike.spring.retarget(mut sv.scroll_x_spring, nx)
+            }
+            if sv.axes != SCROLL_AXIS_HORIZONTAL {
+                let ny = clamp_sv_f32(sv.scroll_y_spring.target + wheel_dy, 0.0, max_y)
+                vitro_spike.spring.retarget(mut sv.scroll_y_spring, ny)
+            }
+            scrolled_now = true
+        }
+
+        // Pointer drag start
+        if inp.mouse_just_pressed != 0 {
+            if sv.v_thumb_hovered {
+                sv.dragging_v_thumb = true
+                sv.drag_last_y = inp.mouse_y
+                sv.focused = true
+            } else if sv.h_thumb_hovered {
+                sv.dragging_h_thumb = true
+                sv.drag_last_x = inp.mouse_x
+                sv.focused = true
+            } else if inside {
+                sv.dragging_content = true
+                sv.drag_last_x = inp.mouse_x
+                sv.drag_last_y = inp.mouse_y
+                sv.vel_x = 0.0
+                sv.vel_y = 0.0
+                sv.focused = true
+            } else {
+                sv.focused = false
+            }
+        }
+
+        // Active dragging
+        if inp.mouse_down != 0 {
+            if sv.dragging_v_thumb && max_y > 0.0 {
+                let dy = inp.mouse_y - sv.drag_last_y
+                sv.drag_last_y = inp.mouse_y
+                let track_span = max_sv_f32(1.0, sv.height - 8.0 - vh)
+                let ny = clamp_sv_f32(sv.offset_y + (dy / track_span) * max_y, 0.0, max_y)
+                scroll_to_offset(mut sv, sv.offset_x, ny, false)
+                scrolled_now = true
+            } else if sv.dragging_h_thumb && max_x > 0.0 {
+                let dx = inp.mouse_x - sv.drag_last_x
+                sv.drag_last_x = inp.mouse_x
+                let track_span = max_sv_f32(1.0, sv.width - 8.0 - hw)
+                let nx = clamp_sv_f32(sv.offset_x + (dx / track_span) * max_x, 0.0, max_x)
+                scroll_to_offset(mut sv, nx, sv.offset_y, false)
+                scrolled_now = true
+            } else if sv.dragging_content {
+                let dx = sv.drag_last_x - inp.mouse_x
+                let dy = sv.drag_last_y - inp.mouse_y
+                sv.drag_last_x = inp.mouse_x
+                sv.drag_last_y = inp.mouse_y
+                if sv.axes != SCROLL_AXIS_VERTICAL {
+                    let raw_x = sv.offset_x + dx
+                    if sv.bounce_enabled && !env.reduce_motion {
+                        if raw_x < 0.0 { sv.offset_x = rubber_band_offset(raw_x, sv.width) }
+                        else if raw_x > max_x { sv.offset_x = max_x + rubber_band_offset(raw_x - max_x, sv.width) }
+                        else { sv.offset_x = raw_x }
+                    } else {
+                        sv.offset_x = clamp_sv_f32(raw_x, 0.0, max_x)
+                    }
+                    sv.vel_x = dx / dt
+                    sv.scroll_x_spring.value = sv.offset_x
+                    sv.scroll_x_spring.target = clamp_sv_f32(sv.offset_x, 0.0, max_x)
+                }
+                if sv.axes != SCROLL_AXIS_HORIZONTAL {
+                    let raw_y = sv.offset_y + dy
+                    if sv.bounce_enabled && !env.reduce_motion {
+                        if raw_y < 0.0 { sv.offset_y = rubber_band_offset(raw_y, sv.height) }
+                        else if raw_y > max_y { sv.offset_y = max_y + rubber_band_offset(raw_y - max_y, sv.height) }
+                        else { sv.offset_y = raw_y }
+                    } else {
+                        sv.offset_y = clamp_sv_f32(raw_y, 0.0, max_y)
+                    }
+                    sv.vel_y = dy / dt
+                    sv.scroll_y_spring.value = sv.offset_y
+                    sv.scroll_y_spring.target = clamp_sv_f32(sv.offset_y, 0.0, max_y)
+                }
+                scrolled_now = true
+            }
+        }
+
+        if inp.mouse_just_released != 0 {
+            if sv.dragging_content {
+                let throw_mult: f32 = if env.reduce_motion { 0.0 } else { 0.16 }
+                let raw_tx = sv.offset_x + sv.vel_x * throw_mult
+                let raw_ty = sv.offset_y + sv.vel_y * throw_mult
+                // SwiftUI .scrollTargetBehavior paging/viewAligned snapping when paging_step > 0
+                let snap_tx = if sv.paging_step_x > 1.0 {
+                    let page_x = ((raw_tx / sv.paging_step_x) + 0.5).to_i64().to_f32()
+                    page_x * sv.paging_step_x
+                } else { raw_tx }
+                let snap_ty = if sv.paging_step_y > 1.0 {
+                    let page_y = ((raw_ty / sv.paging_step_y) + 0.5).to_i64().to_f32()
+                    page_y * sv.paging_step_y
+                } else { raw_ty }
+                let tx = clamp_sv_f32(snap_tx, 0.0, max_x)
+                let ty = clamp_sv_f32(snap_ty, 0.0, max_y)
+                vitro_spike.spring.retarget(mut sv.scroll_x_spring, tx)
+                vitro_spike.spring.retarget(mut sv.scroll_y_spring, ty)
+                sv.vel_x = 0.0
+                sv.vel_y = 0.0
+            }
+            sv.dragging_content = false
+            sv.dragging_v_thumb = false
+            sv.dragging_h_thumb = false
+        }
+
+        // Keyboard navigation when focused
+        if sv.focused {
+            let step = if inp.key_shift != 0 { sv.height * 0.8 } else { SCROLL_KEYBOARD_STEP_PX }
+            if inp.key_down != 0 && sv.axes != SCROLL_AXIS_HORIZONTAL {
+                scroll_to_offset(mut sv, sv.scroll_x_spring.target, sv.scroll_y_spring.target + step, true)
+                scrolled_now = true
+            }
+            if inp.key_up != 0 && sv.axes != SCROLL_AXIS_HORIZONTAL {
+                scroll_to_offset(mut sv, sv.scroll_x_spring.target, sv.scroll_y_spring.target - step, true)
+                scrolled_now = true
+            }
+            if inp.key_right != 0 && sv.axes != SCROLL_AXIS_VERTICAL {
+                scroll_to_offset(mut sv, sv.scroll_x_spring.target + step, sv.scroll_y_spring.target, true)
+                scrolled_now = true
+            }
+            if inp.key_left != 0 && sv.axes != SCROLL_AXIS_VERTICAL {
+                scroll_to_offset(mut sv, sv.scroll_x_spring.target - step, sv.scroll_y_spring.target, true)
+                scrolled_now = true
+            }
+            if inp.key_home != 0 {
+                scroll_to_offset(mut sv, 0.0, 0.0, true)
+                scrolled_now = true
+            }
+            if inp.key_end != 0 {
+                scroll_to_offset(mut sv, max_x, max_y, true)
+                scrolled_now = true
+            }
+        }
+    }
+
+    if !sv.dragging_content && !sv.dragging_v_thumb && !sv.dragging_h_thumb {
+        vitro_spike.spring.retune_accessible(mut sv.scroll_x_spring, 0.34, 0.08, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut sv.scroll_y_spring, 0.34, 0.08, env.reduce_motion)
+        vitro_spike.spring.step(mut sv.scroll_x_spring, dt)
+        vitro_spike.spring.step(mut sv.scroll_y_spring, dt)
+        sv.offset_x = sv.scroll_x_spring.value
+        sv.offset_y = sv.scroll_y_spring.value
+    }
+
+    if scrolled_now || sv.v_thumb_hovered || sv.h_thumb_hovered || sv.dragging_v_thumb || sv.dragging_h_thumb {
+        sv.indicator_idle_sec = 0.0
+    } else {
+        sv.indicator_idle_sec += dt
+    }
+
+    let ind_target: f32 = if sv.indicator_visibility == INDICATOR_HIDDEN {
+        0.0
+    } else if sv.indicator_visibility == INDICATOR_VISIBLE {
+        1.0
+    } else if sv.indicator_idle_sec < SCROLL_INDICATOR_FADE_DELAY_SEC {
+        1.0
+    } else {
+        0.0
+    }
+    vitro_spike.spring.retune_accessible(mut sv.indicator_alpha_spring, 0.22, 0.0, env.reduce_motion)
+    vitro_spike.spring.retarget(mut sv.indicator_alpha_spring, ind_target)
+    vitro_spike.spring.step(mut sv.indicator_alpha_spring, dt)
+
+    vitro_spike.spring.retune_accessible(mut sv.focus_spring, 0.18, 0.0, env.reduce_motion)
+    vitro_spike.spring.retarget(mut sv.focus_spring, if sv.focused { 1.0 } else { 0.0 })
+    vitro_spike.spring.step(mut sv.focus_spring, dt)
+    vitro_spike.spring.step(mut sv.merge_spring, dt)
+}
+
+// Begin clipped scroll viewport before drawing children at (child_x - sv.offset_x, child_y - sv.offset_y).
+pub fn scroll_view_begin_content(sv: ScrollViewState) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.host.VitroHost.set_ui_clip(sv.x, sv.y, sv.width, sv.height)
+}
+
+// End clipped scroll viewport and render ScrollEdgeEffect + overlay scroll indicators + focus ring.
+pub fn scroll_view_end_content(
+    sv: ScrollViewState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.host.VitroHost.clear_ui_clip()
+    vitro_spike.meta.register_node(mut reg, sv.id, "ScrollView", sv.x, sv.y, sv.width, sv.height)
+
+    // macOS 26 Tahoe ScrollEdgeEffect per edge (emits 0 rects when intensity <= 0.01 or style == NONE)
+    let top_i = scroll_edge_intensity(sv, 0)
+    let bot_i = scroll_edge_intensity(sv, 1)
+    let left_i = scroll_edge_intensity(sv, 2)
+    let right_i = scroll_edge_intensity(sv, 3)
+
+    let raw_top = if sv.edge_effect.top_hidden { SCROLL_EDGE_NONE } else if sv.edge_effect.top_style == SCROLL_EDGE_AUTOMATIC {
+        if sv.axes != SCROLL_AXIS_HORIZONTAL { SCROLL_EDGE_SOFT } else { SCROLL_EDGE_NONE }
+    } else { sv.edge_effect.top_style }
+    let raw_bot = if sv.edge_effect.bottom_hidden { SCROLL_EDGE_NONE } else if sv.edge_effect.bottom_style == SCROLL_EDGE_AUTOMATIC {
+        if sv.axes != SCROLL_AXIS_HORIZONTAL { SCROLL_EDGE_SOFT } else { SCROLL_EDGE_NONE }
+    } else { sv.edge_effect.bottom_style }
+    let l_hid = if sv.rtl { sv.edge_effect.trailing_hidden } else { sv.edge_effect.leading_hidden }
+    let r_hid = if sv.rtl { sv.edge_effect.leading_hidden } else { sv.edge_effect.trailing_hidden }
+    let l_raw = if sv.rtl { sv.edge_effect.trailing_style } else { sv.edge_effect.leading_style }
+    let r_raw = if sv.rtl { sv.edge_effect.leading_style } else { sv.edge_effect.trailing_style }
+    let left_style = if l_hid { SCROLL_EDGE_NONE } else if l_raw == SCROLL_EDGE_AUTOMATIC {
+        if sv.axes != SCROLL_AXIS_VERTICAL { SCROLL_EDGE_SOFT } else { SCROLL_EDGE_NONE }
+    } else { l_raw }
+    let right_style = if r_hid { SCROLL_EDGE_NONE } else if r_raw == SCROLL_EDGE_AUTOMATIC {
+        if sv.axes != SCROLL_AXIS_VERTICAL { SCROLL_EDGE_SOFT } else { SCROLL_EDGE_NONE }
+    } else { r_raw }
+
+    vitro_spike.material.push_scroll_edge_effect(0, raw_top, sv.x, sv.y, sv.width, sv.height, top_i, env)
+    vitro_spike.material.push_scroll_edge_effect(1, raw_bot, sv.x, sv.y, sv.width, sv.height, bot_i, env)
+    vitro_spike.material.push_scroll_edge_effect(2, left_style, sv.x, sv.y, sv.width, sv.height, left_i, env)
+    vitro_spike.material.push_scroll_edge_effect(3, right_style, sv.x, sv.y, sv.width, sv.height, right_i, env)
+
+    // Overlay scroll indicators
+    let ind_a = clamp_sv_f32(sv.indicator_alpha_spring.value, 0.0, 1.0)
+    if ind_a > 0.02 {
+        let light = vitro_spike.material.is_light_backdrop(env)
+        let tr: f32 = if light { 0.12 } else { 0.94 }
+        let tg: f32 = if light { 0.14 } else { 0.96 }
+        let tb: f32 = if light { 0.18 } else { 1.00 }
+        let base_a: f32 = if env.increase_contrast { 0.72 } else { 0.44 }
+        let (vx, vy, vw, vh) = scroll_v_thumb_rect(sv)
+        if vw > 0.0 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: vx, y: vy, w: vw, h: vh, radius: vw * 0.5,
+                r: tr, g: tg, b: tb, a: base_a * ind_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let (hx, hy, hw, hh) = scroll_h_thumb_rect(sv)
+        if hw > 0.0 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: hx, y: hy, w: hw, h: hh, radius: hh * 0.5,
+                r: tr, g: tg, b: tb, a: base_a * ind_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    if sv.focus_spring.value > 0.01 {
+        vitro_spike.material.push_focus_ring(sv.x, sv.y, sv.width, sv.height, sv.corner_radius, sv.focus_spring.value, false, env)
+    }
+}
+
+pub fn scroll_view_a11y_role() -> str {
+    "scrollarea"
+}
+
+pub fn scroll_view_a11y_value(sv: ScrollViewState) -> str {
+    let max_y = scroll_max_y(sv)
+    let pct_y = if max_y > 0.5 { ((clamp_sv_f32(sv.offset_y / max_y, 0.0, 1.0)) * 100.0).to_i64().to_i32() } else { 0 }
+    "scroll ${pct_y}%"
+}

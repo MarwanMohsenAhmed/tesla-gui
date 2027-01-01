@@ -1,0 +1,1649 @@
+namespace vitro_spike.popover
+
+// Component #25 (Catalog Round 3, Stage 1 + Stage 2 Liquid Glass Twin Match): GlassPopover + GlassTooltip
+// macOS 26 Tahoe / iOS 26 Liquid Glass Twin matching Apple HIG & SwiftUI:
+//
+// Part A — GlassPopover (.popover(isPresented:attachmentAnchor:arrowEdge:)):
+// - Anchor-attached Liquid Glass floating surface with directional arrow/beak,
+//   automatic viewport clamping, opposite-edge auto-flip, and full RTL mirroring
+//   (LEADING/TRAILING flip cleanly in RTL along with header, close button, and actions),
+// - SwiftUI Spring(duration:bounce:) origin-anchored reveal, organic scale pop,
+//   arrow tracking, and bell-curve smooth-min liquid morph necking (zeroed under Reduce Motion),
+// - GlassEffectContainer shared sampling group & glassEffectUnion support,
+// - Structured header (title + circular Liquid Glass close button), multi-line wrapped body text
+//   using exact Inter/Noto Sans font metrics, and concentric interactive action pills
+//   (Secondary / Primary Prominent / Destructive / Disabled),
+// - Outside-click dismissal, Esc dismissal, Tab/Arrow keyboard navigation, Enter/Space activation,
+// - Full Accessibility via GlassAppearanceEnv: adaptive light/dark backdrop polarity,
+//   Reduce Transparency, Increase Contrast, Reduce Motion (critical damping + zero necking),
+//   Tinted Mode, and contrast-safe outer Focus Ring.
+//
+// Part B — GlassTooltip (.help(_:) Liquid Glass Hover & Focus Tip):
+// - macOS HIG hover-delay (0.55s) and leave-grace (0.12s) with instant cancel on click/Esc/disabled,
+// - WCAG 2.1 / Full Keyboard Access parity: reveals on anchor keyboard focus (show_on_focus),
+// - Non-interactive floating capsule with directional beak, viewport auto-flip & clamping,
+//   auto-measured width with optional keyboard shortcut keycap badge (RTL-mirrored),
+// - Spring reveal + subtle directional drift (zeroed under Reduce Motion),
+// - Tight damage rect & idle sleep (is_popover_animating / is_tooltip_animating) for <1% idle GPU.
+
+// --- Attachment Edge Constants ---
+pub const POPOVER_EDGE_AUTO: i32 = 0
+pub const POPOVER_EDGE_TOP: i32 = 1
+pub const POPOVER_EDGE_BOTTOM: i32 = 2
+pub const POPOVER_EDGE_LEADING: i32 = 3
+pub const POPOVER_EDGE_TRAILING: i32 = 4
+
+pub const TOOLTIP_EDGE_AUTO: i32 = 0
+pub const TOOLTIP_EDGE_TOP: i32 = 1
+pub const TOOLTIP_EDGE_BOTTOM: i32 = 2
+pub const TOOLTIP_EDGE_LEADING: i32 = 3
+pub const TOOLTIP_EDGE_TRAILING: i32 = 4
+
+// --- Popover Action Role Constants ---
+pub const POPOVER_ACTION_SECONDARY: i32 = 0
+pub const POPOVER_ACTION_PRIMARY: i32 = 1
+pub const POPOVER_ACTION_DESTRUCTIVE: i32 = 2
+
+// --- Internal Math Helpers ---
+fn clamp_p_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_p_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_p_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn abs_p_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn pt_in_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+    px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+// ============================================================================
+// PART A: GlassPopover (Catalog #25a)
+// ============================================================================
+
+pub struct PopoverAction {
+    pub id: str,
+    pub label: str,
+    pub role: i32,
+    pub disabled: bool,
+}
+
+pub fn popover_action(id: str, label: str, role: i32, disabled: bool) -> PopoverAction {
+    PopoverAction {
+        id: id.clone(),
+        label: label.clone(),
+        role: role,
+        disabled: disabled,
+    }
+}
+
+pub struct GlassPopoverState {
+    pub id: str,
+    pub title: str,
+    pub body_text: str,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+    pub anchor_w: f32,
+    pub anchor_h: f32,
+    pub cfg: vitro_spike.meta.GlassPopoverConfig,
+    pub actions: Vec<PopoverAction>,
+    pub open: bool,
+    pub focused: bool,
+    pub focused_action_idx: i32,   // -2 = none, -1 = close button, >=0 = action index
+    pub hovered_action_idx: i32,   // -2 = none, -1 = close button, >=0 = action index
+    pub pressed_action_idx: i32,
+    pub activated_action_id: str,
+    pub activated_action_idx: i32,
+    pub just_activated: bool,
+    pub just_dismissed: bool,
+    pub font_family: i32,
+    pub open_spring: vitro_spike.spring.Spring1D,
+    pub scale_spring: vitro_spike.spring.Spring1D,
+    pub arrow_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub last_win_w: f32,
+    pub last_win_h: f32,
+    pub env: vitro_spike.material.GlassAppearanceEnv,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub material_preset: i32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+}
+
+pub fn popover_new(
+    id: str,
+    title: str,
+    body_text: str,
+    anchor_x: f32,
+    anchor_y: f32,
+    anchor_w: f32,
+    anchor_h: f32,
+) -> GlassPopoverState {
+    let cfg = vitro_spike.meta.default_popover_config()
+    GlassPopoverState {
+        id: id.clone(),
+        title: title.clone(),
+        body_text: body_text.clone(),
+        anchor_x: anchor_x,
+        anchor_y: anchor_y,
+        anchor_w: anchor_w,
+        anchor_h: anchor_h,
+        cfg: cfg,
+        actions: [],
+        open: false,
+        focused: false,
+        focused_action_idx: -2,
+        hovered_action_idx: -2,
+        pressed_action_idx: -2,
+        activated_action_id: "",
+        activated_action_idx: -1,
+        just_activated: false,
+        just_dismissed: false,
+        font_family: 0,
+        open_spring: vitro_spike.spring.preset_popover_open(0.0),
+        scale_spring: vitro_spike.spring.preset_popover_scale(0.92),
+        arrow_spring: vitro_spike.spring.preset_popover_arrow(0.5),
+        hover_spring: vitro_spike.spring.preset_popover_hover(0.0),
+        press_spring: vitro_spike.spring.preset_popover_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        last_win_w: 1280.0,
+        last_win_h: 720.0,
+        env: vitro_spike.material.default_glass_env(),
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        material_preset: vitro_spike.material.MATERIAL_REGULAR,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.48,
+        tint_b: 0.98,
+        rtl: false,
+    }
+}
+
+pub fn set_popover_env(mut p: GlassPopoverState, env: vitro_spike.material.GlassAppearanceEnv) {
+    p.env = env
+}
+
+pub fn set_popover_group(mut p: GlassPopoverState, group_id: i32, union_id: i32) {
+    p.group_id = group_id
+    p.union_id = union_id
+    p.in_group = group_id > 0
+}
+
+pub fn set_popover_material(mut p: GlassPopoverState, preset: i32) {
+    p.material_preset = preset
+    p.cfg.variant = preset
+}
+
+pub fn set_popover_tint(mut p: GlassPopoverState, use_custom: bool, r: f32, g: f32, b: f32) {
+    p.use_custom_tint = use_custom
+    p.tint_r = clamp_p_f32(r, 0.0, 1.0)
+    p.tint_g = clamp_p_f32(g, 0.0, 1.0)
+    p.tint_b = clamp_p_f32(b, 0.0, 1.0)
+}
+
+pub fn set_popover_rtl(mut p: GlassPopoverState, rtl: bool) {
+    p.rtl = rtl
+}
+
+pub fn set_popover_anchor(mut p: GlassPopoverState, ax: f32, ay: f32, aw: f32, ah: f32) {
+    p.anchor_x = ax
+    p.anchor_y = ay
+    p.anchor_w = aw
+    p.anchor_h = ah
+}
+
+pub fn set_popover_content(mut p: GlassPopoverState, title: str, body_text: str) {
+    p.title = title.clone()
+    p.body_text = body_text.clone()
+}
+
+pub fn add_popover_action(mut p: GlassPopoverState, act: PopoverAction) {
+    p.actions.push(act.clone())
+}
+
+pub fn open_popover(mut p: GlassPopoverState) {
+    if p.cfg.disabled {
+        return
+    }
+    p.open = true
+    p.just_dismissed = false
+    p.just_activated = false
+    p.focused = true
+    vitro_spike.spring.retarget(mut p.open_spring, 1.0)
+    vitro_spike.spring.retarget(mut p.scale_spring, 1.0)
+    vitro_spike.spring.retarget(mut p.focus_spring, 1.0)
+    // Auto-focus first enabled action if present, else close button
+    p.focused_action_idx = -2
+    for i in 0..p.actions.len() {
+        if !p.actions[i].disabled {
+            p.focused_action_idx = i.to_i32()
+            return
+        }
+    }
+    if p.cfg.show_close_button {
+        p.focused_action_idx = -1
+    }
+}
+
+pub fn dismiss_popover(mut p: GlassPopoverState) {
+    if p.open {
+        p.open = false
+        p.just_dismissed = true
+    }
+    p.focused = false
+    p.focused_action_idx = -2
+    p.hovered_action_idx = -2
+    p.pressed_action_idx = -2
+    vitro_spike.spring.retarget(mut p.open_spring, 0.0)
+    vitro_spike.spring.retarget(mut p.scale_spring, 0.92)
+    vitro_spike.spring.retarget(mut p.hover_spring, 0.0)
+    vitro_spike.spring.retarget(mut p.press_spring, 0.0)
+    vitro_spike.spring.retarget(mut p.focus_spring, 0.0)
+}
+
+pub fn toggle_popover(mut p: GlassPopoverState) {
+    if p.open {
+        dismiss_popover(mut p)
+    } else {
+        open_popover(mut p)
+    }
+}
+
+pub fn is_popover_animating(p: GlassPopoverState) -> bool {
+    vitro_spike.spring.is_moving(p.open_spring) ||
+    vitro_spike.spring.is_moving(p.scale_spring) ||
+    vitro_spike.spring.is_moving(p.arrow_spring) ||
+    vitro_spike.spring.is_moving(p.hover_spring) ||
+    vitro_spike.spring.is_moving(p.press_spring) ||
+    vitro_spike.spring.is_moving(p.focus_spring) ||
+    vitro_spike.spring.is_moving(p.merge_spring)
+}
+
+// Resolve logical edge (AUTO/TOP/BOTTOM/LEADING/TRAILING) into physical side:
+// 1 = Above anchor (arrow points down), 2 = Below anchor (arrow points up),
+// 3 = Left of anchor (arrow points right), 4 = Right of anchor (arrow points left).
+pub fn popover_resolved_edge(p: GlassPopoverState) -> i32 {
+    let win_w = if p.last_win_w > 64.0 { p.last_win_w } else { 1280.0 }
+    let win_h = if p.last_win_h > 64.0 { p.last_win_h } else { 720.0 }
+    let margin = max_p_f32(p.cfg.viewport_margin_px, 4.0)
+    let arrow_h: f32 = if p.cfg.show_arrow { p.cfg.arrow_size_px } else { 0.0 }
+    let gap = p.cfg.anchor_gap_px + arrow_h
+    let pw = max_p_f32(p.cfg.popover_width, 160.0)
+    let ph = max_p_f32(p.cfg.popover_height, 88.0)
+
+    let space_below = win_h - margin - (p.anchor_y + p.anchor_h + gap)
+    let space_above = (p.anchor_y - gap) - margin
+    let space_right = win_w - margin - (p.anchor_x + p.anchor_w + gap)
+    let space_left = (p.anchor_x - gap) - margin
+
+    let pref = p.cfg.arrow_edge
+    if pref == POPOVER_EDGE_AUTO {
+        // macOS 26 Tahoe 4-way smart auto-placement: Bottom -> Top -> Trailing (RTL-aware) -> Leading,
+        // else choose the side with maximum clearance margin.
+        if space_below >= ph {
+            2
+        } else if space_above >= ph {
+            1
+        } else if !p.rtl && space_right >= pw {
+            4
+        } else if p.rtl && space_left >= pw {
+            3
+        } else if !p.rtl && space_left >= pw {
+            3
+        } else if p.rtl && space_right >= pw {
+            4
+        } else {
+            let m_below = space_below - ph
+            let m_above = space_above - ph
+            let m_right = space_right - pw
+            let m_left = space_left - pw
+            let best_side: i32 = 2
+            let best_m: f32 = m_below
+            if m_above > best_m { best_m = m_above; best_side = 1 }
+            if m_right > best_m { best_m = m_right; best_side = 4 }
+            if m_left > best_m { best_side = 3 }
+            best_side
+        }
+    } else if pref == POPOVER_EDGE_BOTTOM {
+        if space_below >= ph || space_below >= space_above { 2 } else { 1 }
+    } else if pref == POPOVER_EDGE_TOP {
+        if space_above >= ph || space_above >= space_below { 1 } else { 2 }
+    } else if pref == POPOVER_EDGE_LEADING {
+        // Leading is left in LTR, right in RTL
+        if p.rtl {
+            if space_right >= pw || space_right >= space_left { 4 } else { 3 }
+        } else {
+            if space_left >= pw || space_left >= space_right { 3 } else { 4 }
+        }
+    } else {
+        // Trailing is right in LTR, left in RTL
+        if p.rtl {
+            if space_left >= pw || space_left >= space_right { 3 } else { 4 }
+        } else {
+            if space_right >= pw || space_right >= space_left { 4 } else { 3 }
+        }
+    }
+}
+
+// Compute viewport-clamped popover bounding rect (x, y, w, h).
+pub fn popover_rect(p: GlassPopoverState) -> (f32, f32, f32, f32) {
+    let win_w = if p.last_win_w > 64.0 { p.last_win_w } else { 1280.0 }
+    let win_h = if p.last_win_h > 64.0 { p.last_win_h } else { 720.0 }
+    let margin = max_p_f32(p.cfg.viewport_margin_px, 4.0)
+    let arrow_h: f32 = if p.cfg.show_arrow { p.cfg.arrow_size_px } else { 0.0 }
+    let gap = p.cfg.anchor_gap_px + arrow_h
+    let pw = min_p_f32(max_p_f32(p.cfg.popover_width, 160.0), max_p_f32(win_w - margin * 2.0, 160.0))
+    let ph = min_p_f32(max_p_f32(p.cfg.popover_height, 88.0), max_p_f32(win_h - margin * 2.0, 88.0))
+
+    let acx = p.anchor_x + p.anchor_w * 0.5
+    let acy = p.anchor_y + p.anchor_h * 0.5
+    let side = popover_resolved_edge(p)
+
+    let x: f32 = acx - pw * 0.5
+    let y: f32 = p.anchor_y + p.anchor_h + gap
+    if side == 1 {
+        x = acx - pw * 0.5
+        y = p.anchor_y - gap - ph
+    } else if side == 2 {
+        x = acx - pw * 0.5
+        y = p.anchor_y + p.anchor_h + gap
+    } else if side == 3 {
+        x = p.anchor_x - gap - pw
+        y = acy - ph * 0.5
+    } else {
+        x = p.anchor_x + p.anchor_w + gap
+        y = acy - ph * 0.5
+    }
+
+    let clamped_x = clamp_p_f32(x, margin, max_p_f32(margin, win_w - margin - pw))
+    let clamped_y = clamp_p_f32(y, margin, max_p_f32(margin, win_h - margin - ph))
+    (clamped_x, clamped_y, pw, ph)
+}
+
+// Compute normalized arrow position (0..1) along the attached edge so the arrow tracks the anchor center.
+pub fn popover_arrow_norm(p: GlassPopoverState) -> f32 {
+    let (px, py, pw, ph) = popover_rect(p)
+    let side = popover_resolved_edge(p)
+    let acx = p.anchor_x + p.anchor_w * 0.5
+    let acy = p.anchor_y + p.anchor_h * 0.5
+    let rad = clamp_p_f32(p.cfg.corner_radius, 8.0, 28.0)
+    let guard = rad + max_p_f32(p.cfg.arrow_size_px, 6.0)
+    if side == 1 || side == 2 {
+        let min_x = px + guard
+        let max_x = px + pw - guard
+        if max_x <= min_x { return 0.5 }
+        clamp_p_f32((acx - px) / pw, (min_x - px) / pw, (max_x - px) / pw)
+    } else {
+        let min_y = py + guard
+        let max_y = py + ph - guard
+        if max_y <= min_y { return 0.5 }
+        clamp_p_f32((acy - py) / ph, (min_y - py) / ph, (max_y - py) / ph)
+    }
+}
+
+// Catalog Round 3 Stage 2: Edge-to-edge distance for GlassEffectContainer smooth-min coordination.
+pub fn popover_edge_distance(a: GlassPopoverState, b: GlassPopoverState) -> f32 {
+    let (ax, ay, aw, ah) = popover_rect(a)
+    let (bx, by, bw, bh) = popover_rect(b)
+    vitro_spike.container.rect_edge_distance(
+        ax + aw * 0.5, ay + ah * 0.5, aw * 0.5, ah * 0.5,
+        bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
+}
+
+fn popover_close_rect_in(px: f32, py: f32, pw: f32, padding_px: f32, rtl: bool) -> (f32, f32, f32, f32) {
+    let pad = clamp_p_f32(padding_px, 8.0, 28.0)
+    let sz: f32 = 24.0
+    let cx: f32 = if rtl { px + pad } else { px + pw - pad - sz }
+    let cy: f32 = py + pad - 2.0
+    (cx, cy, sz, sz)
+}
+
+pub fn popover_close_rect(p: GlassPopoverState) -> (f32, f32, f32, f32) {
+    let (px, py, pw, _ph) = popover_rect(p)
+    popover_close_rect_in(px, py, pw, p.cfg.padding_px, p.rtl)
+}
+
+fn popover_action_rect_in(
+    px: f32,
+    py: f32,
+    pw: f32,
+    ph: f32,
+    padding_px: f32,
+    n: i32,
+    idx: i32,
+    rtl: bool,
+) -> (f32, f32, f32, f32) {
+    if n <= 0 || idx < 0 || idx >= n {
+        return (0.0, 0.0, 0.0, 0.0)
+    }
+    let pad = clamp_p_f32(padding_px, 8.0, 28.0)
+    let btn_h: f32 = 30.0
+    let gap: f32 = 8.0
+    let avail_w = max_p_f32(pw - pad * 2.0, 60.0)
+    let btn_w = (avail_w - gap * (n - 1).to_f32()) / n.to_f32()
+    let visual_idx: i32 = if rtl { (n - 1) - idx } else { idx }
+    let bx = px + pad + visual_idx.to_f32() * (btn_w + gap)
+    let by = py + ph - pad - btn_h
+    (bx, by, btn_w, btn_h)
+}
+
+pub fn popover_action_rect(p: GlassPopoverState, idx: i32) -> (f32, f32, f32, f32) {
+    let n = p.actions.len().to_i32()
+    let (px, py, pw, ph) = popover_rect(p)
+    popover_action_rect_in(px, py, pw, ph, p.cfg.padding_px, n, idx, p.rtl)
+}
+
+pub fn popover_damage_rect(p: GlassPopoverState) -> (f32, f32, f32, f32) {
+    let pad: f32 = 28.0
+    if p.cfg.dim_background && (p.open || p.open_spring.value > 0.01) {
+        let win_w = if p.last_win_w > 64.0 { p.last_win_w } else { 1280.0 }
+        let win_h = if p.last_win_h > 64.0 { p.last_win_h } else { 720.0 }
+        return (0.0, 0.0, win_w, win_h)
+    }
+    let (px, py, pw, ph) = popover_rect(p)
+    // Include spring scale overshoot (up to 1.04x), arrow beak, outer focus ring, and elevation shadow
+    let overshoot_x = pw * 0.04
+    let overshoot_y = ph * 0.04
+    let arrow_pad = if p.cfg.show_arrow { p.cfg.arrow_size_px + 4.0 } else { 0.0 }
+    let min_x = min_p_f32(p.anchor_x, px - arrow_pad - overshoot_x) - pad
+    let min_y = min_p_f32(p.anchor_y, py - arrow_pad - overshoot_y) - pad
+    let max_x = max_p_f32(p.anchor_x + p.anchor_w, px + pw + arrow_pad + overshoot_x) + pad
+    let max_y = max_p_f32(p.anchor_y + p.anchor_h, py + ph + arrow_pad + overshoot_y) + pad + 6.0
+    let rx = max_p_f32(min_x, 0.0)
+    let ry = max_p_f32(min_y, 0.0)
+    (rx, ry, max_p_f32(max_x - rx, 0.0), max_p_f32(max_y - ry, 0.0))
+}
+
+fn next_enabled_popover_focus(p: GlassPopoverState, cur: i32, dir: i32) -> i32 {
+    let n = p.actions.len().to_i32()
+    let has_close = p.cfg.show_close_button
+    if n == 0 && !has_close {
+        return -2
+    }
+    // Cycle order: actions 0..n-1, then close (-1) if enabled
+    let total = n + (if has_close { 1 } else { 0 })
+    let cur_slot: i32 = if cur == -1 { n } else if cur >= 0 && cur < n { cur } else { 0 }
+    for step in 1..(total + 1) {
+        let raw = (cur_slot + dir * step) % total
+        let slot = if raw < 0 { raw + total } else { raw }
+        if slot == n && has_close {
+            return -1
+        }
+        if slot >= 0 && slot < n && !p.actions[slot.to_u64()].disabled {
+            return slot
+        }
+    }
+    cur
+}
+
+pub fn update_popover(mut p: GlassPopoverState, inp: vitro_spike.host.VitroInput) {
+    let env_c = p.env.clone()
+    update_popover_with_env(mut p, inp, env_c)
+}
+
+pub fn update_popover_with_env(
+    mut p: GlassPopoverState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) {
+    p.env = env
+    p.just_activated = false
+    p.just_dismissed = false
+    if inp.window_width > 64 { p.last_win_w = inp.window_width.to_f32() }
+    if inp.window_height > 64 { p.last_win_h = inp.window_height.to_f32() }
+
+    if p.cfg.disabled && p.open {
+        dismiss_popover(mut p)
+    }
+
+    // Accessibility-aware spring retuning (Reduce Motion -> critical damping, zero bounce)
+    vitro_spike.spring.retune_accessible(mut p.open_spring, 0.26, 0.20, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut p.scale_spring, 0.26, 0.22, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut p.arrow_spring, 0.22, 0.15, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut p.hover_spring, 0.20, 0.15, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut p.press_spring, 0.16, 0.26, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut p.focus_spring, 0.26, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut p.merge_spring, 0.30, 0.20, env.reduce_motion)
+
+    let target_arrow = popover_arrow_norm(p)
+    vitro_spike.spring.retarget(mut p.arrow_spring, target_arrow)
+
+    let target_merge: f32 = if p.in_group && !env.reduce_motion { p.smooth_min_k } else { 0.0 }
+    vitro_spike.spring.retarget(mut p.merge_spring, target_merge)
+
+    if p.open && !p.cfg.disabled {
+        let (px, py, pw, ph) = popover_rect(p)
+        let in_pop = pt_in_rect(inp.mouse_x, inp.mouse_y, px, py, pw, ph)
+        let in_anchor = pt_in_rect(inp.mouse_x, inp.mouse_y, p.anchor_x, p.anchor_y, p.anchor_w, p.anchor_h)
+
+        if in_pop {
+            p.ptr_norm_x = clamp_p_f32((inp.mouse_x - px) / max_p_f32(pw, 1.0), 0.0, 1.0)
+            p.ptr_norm_y = clamp_p_f32((inp.mouse_y - py) / max_p_f32(ph, 1.0), 0.0, 1.0)
+        }
+
+        // Hit-test close button & action pills
+        let hov: i32 = -2
+        if p.cfg.show_close_button {
+            let (cx, cy, cw, ch) = popover_close_rect_in(px, py, pw, p.cfg.padding_px, p.rtl)
+            if pt_in_rect(inp.mouse_x, inp.mouse_y, cx, cy, cw, ch) {
+                hov = -1
+            }
+        }
+        for i in 0..p.actions.len() {
+            let idx = i.to_i32()
+            if !p.actions[i].disabled {
+                let (bx, by, bw, bh) = popover_action_rect(p, idx)
+                if pt_in_rect(inp.mouse_x, inp.mouse_y, bx, by, bw, bh) {
+                    hov = idx
+                }
+            }
+        }
+        p.hovered_action_idx = hov
+
+        // Pointer press / release
+        if inp.mouse_just_pressed != 0 {
+            if !in_pop && !in_anchor && p.cfg.dismiss_on_outside_click {
+                dismiss_popover(mut p)
+            } else if hov != -2 {
+                p.pressed_action_idx = hov
+                p.focused_action_idx = hov
+            }
+        }
+
+        if inp.mouse_just_released != 0 && p.pressed_action_idx != -2 {
+            let act_idx = p.pressed_action_idx
+            p.pressed_action_idx = -2
+            if act_idx == hov {
+                if act_idx == -1 {
+                    dismiss_popover(mut p)
+                } else if act_idx >= 0 && act_idx < p.actions.len().to_i32() {
+                    p.activated_action_idx = act_idx
+                    p.activated_action_id = p.actions[act_idx.to_u64()].id.clone()
+                    p.just_activated = true
+                    dismiss_popover(mut p)
+                }
+            }
+        }
+
+        // Keyboard navigation & Esc dismissal
+        if p.open {
+            if inp.key_escape != 0 && p.cfg.dismiss_on_escape {
+                dismiss_popover(mut p)
+            } else if inp.key_tab != 0 {
+                let dir: i32 = if inp.key_shift != 0 { -1 } else { 1 }
+                p.focused_action_idx = next_enabled_popover_focus(p, p.focused_action_idx, dir)
+            } else if inp.key_right != 0 || inp.key_down != 0 {
+                let dir: i32 = if p.rtl && inp.key_right != 0 { -1 } else { 1 }
+                p.focused_action_idx = next_enabled_popover_focus(p, p.focused_action_idx, dir)
+            } else if inp.key_left != 0 || inp.key_up != 0 {
+                let dir: i32 = if p.rtl && inp.key_left != 0 { 1 } else { -1 }
+                p.focused_action_idx = next_enabled_popover_focus(p, p.focused_action_idx, dir)
+            } else if (inp.key_enter != 0 || inp.key_activate != 0) && p.focused_action_idx != -2 {
+                if p.focused_action_idx == -1 {
+                    dismiss_popover(mut p)
+                } else if p.focused_action_idx >= 0 && p.focused_action_idx < p.actions.len().to_i32() {
+                    let idx = p.focused_action_idx
+                    if !p.actions[idx.to_u64()].disabled {
+                        p.activated_action_idx = idx
+                        p.activated_action_id = p.actions[idx.to_u64()].id.clone()
+                        p.just_activated = true
+                        dismiss_popover(mut p)
+                    }
+                }
+            }
+        }
+
+        vitro_spike.spring.retarget(mut p.hover_spring, if p.hovered_action_idx != -2 { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut p.press_spring, if p.pressed_action_idx != -2 { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut p.focus_spring, if p.focused { 1.0 } else { 0.0 })
+    } else {
+        vitro_spike.spring.retarget(mut p.open_spring, 0.0)
+        vitro_spike.spring.retarget(mut p.scale_spring, if env.reduce_motion { 1.0 } else { 0.92 })
+        vitro_spike.spring.retarget(mut p.hover_spring, 0.0)
+        vitro_spike.spring.retarget(mut p.press_spring, 0.0)
+        vitro_spike.spring.retarget(mut p.focus_spring, 0.0)
+    }
+
+    vitro_spike.spring.step(mut p.open_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut p.scale_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut p.arrow_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut p.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut p.press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut p.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut p.merge_spring, inp.dt_sec)
+}
+
+// Wrap plain ASCII text into up to max_lines lines that fit within max_width using exact font metrics.
+fn draw_wrapped_lines(
+    x: f32,
+    y: f32,
+    max_width: f32,
+    line_h: f32,
+    scale: f32,
+    font_family: i32,
+    text: str,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+    max_lines: i32,
+    rtl: bool,
+) needs { vitro_spike.host.VitroHost } {
+    if text.len() == 0 || max_width <= 12.0 || max_lines <= 0 {
+        return
+    }
+    let n = text.len()
+    let start: u64 = 0
+    let line_idx: i32 = 0
+    while start < n && line_idx < max_lines {
+        // Skip leading spaces on wrapped lines
+        while start < n && text.byte(start).to_i32() == 32 {
+            start = start + 1
+        }
+        if start >= n {
+            return
+        }
+        let end = start
+        let last_space = start
+        let has_space = false
+        let fit_end = start
+        while end < n {
+            let bcode = text.byte(end).to_i32()
+            if bcode == 10 {
+                fit_end = end
+                end = end + 1
+                break
+            }
+            let cand = text[start..end + 1].clone()
+            let w = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, cand)
+            if w <= max_width {
+                fit_end = end + 1
+                if bcode == 32 {
+                    last_space = end
+                    has_space = true
+                }
+                end = end + 1
+            } else {
+                break
+            }
+        }
+        let line_str: str = ""
+        if end < n && end > start && text.byte(end - 1).to_i32() != 10 && line_idx == max_lines - 1 {
+            let rem = text[start..n].clone()
+            line_str = vitro_spike.font_metrics.truncate_text_for(font_family, scale, rem, max_width)
+            start = n
+        } else if end < n && end > start && has_space && last_space > start && text.byte(end - 1).to_i32() != 10 {
+            line_str = text[start..last_space].clone()
+            start = last_space + 1
+        } else {
+            let slice_end = if fit_end > start { fit_end } else { min_u64(start + 1, n) }
+            line_str = text[start..slice_end].clone()
+            start = if end > slice_end { end } else { slice_end }
+        }
+        let lw = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, line_str)
+        let draw_x = if rtl { x + max_p_f32(max_width - lw, 0.0) } else { x }
+        let draw_y = y + line_idx.to_f32() * line_h
+        vitro_spike.host.draw_text(draw_x, draw_y, scale, line_str, r, g, b, a)
+        line_idx = line_idx + 1
+    }
+}
+
+fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+// Resolve adaptive Liquid Glass beak RGBA matching material preset, custom tint, and accessibility env.
+fn resolve_beak_rgba(
+    mat: vitro_spike.material.GlassMaterialTokens,
+    preset: i32,
+    use_custom_tint: bool,
+    opacity_t: f32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> (f32, f32, f32, f32) {
+    let light_bg = vitro_spike.material.is_light_backdrop(env)
+    let is_prom = preset == vitro_spike.material.MATERIAL_PROMINENT
+    let is_clear = preset == vitro_spike.material.MATERIAL_CLEAR
+    let base_r: f32 = if is_prom || use_custom_tint {
+        mat.tint_r
+    } else if light_bg {
+        0.96
+    } else {
+        0.16
+    }
+    let base_g: f32 = if is_prom || use_custom_tint {
+        mat.tint_g
+    } else if light_bg {
+        0.97
+    } else {
+        0.18
+    }
+    let base_b: f32 = if is_prom || use_custom_tint {
+        mat.tint_b
+    } else if light_bg {
+        0.99
+    } else {
+        0.24
+    }
+    let base_a: f32 = if env.reduce_transparency {
+        0.94
+    } else if is_prom {
+        0.86
+    } else if is_clear {
+        0.52
+    } else if env.tinted_mode {
+        0.82
+    } else {
+        0.74
+    }
+    (base_r, base_g, base_b, base_a * opacity_t)
+}
+
+// Draw a smooth 9-step tapered Liquid Glass directional beak/arrow with subtle specular leading edge.
+fn draw_directional_arrow(
+    px: f32,
+    py: f32,
+    pw: f32,
+    ph: f32,
+    side: i32,
+    arrow_norm: f32,
+    arrow_size: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+    br: f32,
+    bg: f32,
+    bb: f32,
+    ba: f32,
+    increase_contrast: bool,
+) needs { vitro_spike.host.VitroHost } {
+    if arrow_size <= 1.0 || a <= 0.01 {
+        return
+    }
+    let steps: i32 = 9
+    let edge_bpx: f32 = if increase_contrast { 1.25 } else { 0.75 }
+    for s in 0..steps {
+        let t = s.to_f32() / steps.to_f32()
+        // Smooth concave-to-tip taper matching macOS 26 Tahoe rounded popover beak
+        let taper = (1.0 - t) * (1.0 - t * 0.18)
+        let span = max_p_f32(taper * arrow_size * 2.0, 2.0)
+        let thick = max_p_f32(arrow_size / steps.to_f32() + 0.55, 1.15)
+        let offset = t * arrow_size
+        let is_tip = s == steps - 1
+        let bpx: f32 = if is_tip { edge_bpx } else { 0.0 }
+        let slice_rad: f32 = if is_tip { 1.5 } else { 0.8 }
+        if side == 2 {
+            // Below anchor -> arrow on top edge pointing up
+            let ax = px + pw * arrow_norm - span * 0.5
+            let ay = py - offset - thick
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: ax, y: ay, w: span, h: thick, radius: slice_rad,
+                r: r, g: g, b: b, a: a,
+                border_px: bpx, br: br, bg: bg, bb: bb, ba: ba,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        } else if side == 1 {
+            // Above anchor -> arrow on bottom edge pointing down
+            let ax = px + pw * arrow_norm - span * 0.5
+            let ay = py + ph + offset
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: ax, y: ay, w: span, h: thick, radius: slice_rad,
+                r: r, g: g, b: b, a: a,
+                border_px: bpx, br: br, bg: bg, bb: bb, ba: ba,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        } else if side == 4 {
+            // Right of anchor -> arrow on left edge pointing left
+            let ax = px - offset - thick
+            let ay = py + ph * arrow_norm - span * 0.5
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: ax, y: ay, w: thick, h: span, radius: slice_rad,
+                r: r, g: g, b: b, a: a,
+                border_px: bpx, br: br, bg: bg, bb: bb, ba: ba,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        } else {
+            // Left of anchor -> arrow on right edge pointing right
+            let ax = px + pw + offset
+            let ay = py + ph * arrow_norm - span * 0.5
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: ax, y: ay, w: thick, h: span, radius: slice_rad,
+                r: r, g: g, b: b, a: a,
+                border_px: bpx, br: br, bg: bg, bb: bb, ba: ba,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+    // Subtle Liquid Glass top-edge specular sheen at the beak base
+    let sheen_span = max_p_f32(arrow_size * 1.4, 4.0)
+    let sheen_a = clamp_p_f32(a * 0.28, 0.0, 0.26)
+    if side == 2 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: px + pw * arrow_norm - sheen_span * 0.5, y: py - 1.5, w: sheen_span, h: 1.2, radius: 0.6,
+            r: 1.0, g: 1.0, b: 1.0, a: sheen_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if side == 1 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: px + pw * arrow_norm - sheen_span * 0.5, y: py + ph + 0.3, w: sheen_span, h: 1.2, radius: 0.6,
+            r: 1.0, g: 1.0, b: 1.0, a: sheen_a * 0.75,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+pub fn draw_popover(
+    p: GlassPopoverState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_popover_with_env(p, glass_cfg, p.env, mut reg)
+}
+
+pub fn draw_popover_with_env(
+    p: GlassPopoverState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let open_t = clamp_p_f32(p.open_spring.value, 0.0, 1.0)
+    if open_t <= 0.015 {
+        return
+    }
+
+    let (base_x, base_y, base_w, base_h) = popover_rect(p)
+    let scale_t = if env.reduce_motion { 1.0 } else { clamp_p_f32(p.scale_spring.value, 0.85, 1.04) }
+    let side = popover_resolved_edge(p)
+    let arrow_norm = clamp_p_f32(p.arrow_spring.value, 0.12, 0.88)
+
+    // Origin-anchored scale around the arrow attachment point
+    let origin_x: f32 = if side == 1 || side == 2 {
+        base_x + base_w * arrow_norm
+    } else if side == 3 {
+        base_x + base_w
+    } else {
+        base_x
+    }
+    let origin_y: f32 = if side == 2 {
+        base_y
+    } else if side == 1 {
+        base_y + base_h
+    } else {
+        base_y + base_h * arrow_norm
+    }
+
+    let pw = base_w * scale_t
+    let ph = base_h * scale_t
+    let px = origin_x + (base_x - origin_x) * scale_t
+    let py = origin_y + (base_y - origin_y) * scale_t
+    let rad = clamp_p_f32(p.cfg.corner_radius, 8.0, 28.0)
+
+    vitro_spike.meta.register_node(mut reg, p.id, "GlassPopover", px, py, pw, ph)
+
+    // 1. Optional backdrop scrim when dim_background is enabled
+    if p.cfg.dim_background {
+        let win_w = if p.last_win_w > 64.0 { p.last_win_w } else { 1280.0 }
+        let win_h = if p.last_win_h > 64.0 { p.last_win_h } else { 720.0 }
+        let scrim_a = clamp_p_f32(p.cfg.scrim_opacity, 0.0, 0.75) * open_t
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: 0.0, y: 0.0, w: win_w, h: win_h, radius: 0.0,
+            r: 0.02, g: 0.03, b: 0.06, a: scrim_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 2. Liquid Glass surface with bell-curve morph necking (zeroed under Reduce Motion)
+    let preset = if p.material_preset == vitro_spike.material.MATERIAL_LIQUID_LENS {
+        vitro_spike.material.MATERIAL_REGULAR
+    } else {
+        p.material_preset
+    }
+    let is_clear = preset == vitro_spike.material.MATERIAL_CLEAR
+    let is_prom = preset == vitro_spike.material.MATERIAL_PROMINENT
+    let hov = clamp_p_f32(p.hover_spring.value, 0.0, 1.0)
+    let prs = clamp_p_f32(p.press_spring.value, 0.0, 1.0)
+    let foc = clamp_p_f32(p.focus_spring.value, 0.0, 1.0)
+
+    let open_neck_k: f32 = if env.reduce_motion { 0.0 } else { 4.0 * open_t * (1.0 - open_t) * 18.0 }
+    let cont_k: f32 = if env.reduce_motion { 0.0 } else { clamp_p_f32(p.merge_spring.value, 0.0, 24.0) }
+    let merge_k = max_p_f32(open_neck_k, cont_k)
+    let grp: i32 = if p.group_id > 0 { p.group_id } else if merge_k > 0.5 { 1 } else { 0 }
+
+    vitro_spike.material.push_glass_shadow(px, py, pw, ph, rad, 0.35 * open_t, 0.0, p.cfg.disabled, is_clear, env)
+
+    let mat = vitro_spike.material.resolve_adaptive_material(
+        preset,
+        glass_cfg,
+        open_t,
+        0.0,
+        hov * 0.25,
+        foc * 0.35,
+        env,
+    )
+    if p.use_custom_tint {
+        mat = vitro_spike.material.with_tint(mat, p.tint_r, p.tint_g, p.tint_b)
+    }
+
+    let pill = vitro_spike.material.build_pill(
+        mat,
+        px + pw * 0.5,
+        py + ph * 0.5,
+        pw * 0.5,
+        ph * 0.5,
+        rad,
+        0.0,
+        hov * 0.25,
+        foc * 0.35,
+        merge_k,
+        if reg.selected_id == p.id { 1 } else { 0 },
+        if p.cfg.disabled { 1 } else { 0 },
+    )
+    pill.group_id = grp
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.material.push_material_veil(mat, px, py, pw, ph, rad, open_t, 1.0)
+    vitro_spike.material.push_specular_rim(px, py, pw, ph, rad, mat.rim_intensity, hov * 0.25, 0.0, p.cfg.disabled, env)
+    if !p.cfg.disabled {
+        vitro_spike.material.push_pointer_shimmer(px, py, pw, ph, p.ptr_norm_x, p.ptr_norm_y, hov * 0.35, prs * 0.3, env)
+        if is_prom {
+            vitro_spike.material.push_prominent_interaction_overlay(px, py, pw, ph, rad, hov * 0.25, prs * 0.25, false)
+        }
+    }
+
+    // 3. Adaptive Liquid Glass directional arrow/beak
+    if p.cfg.show_arrow {
+        let (ar, ag, ab, aa) = resolve_beak_rgba(mat, preset, p.use_custom_tint, open_t, env)
+        let (dr, dg, db, da) = vitro_spike.material.adaptive_divider_rgba(env)
+        draw_directional_arrow(px, py, pw, ph, side, arrow_norm, p.cfg.arrow_size_px, ar, ag, ab, aa, dr, dg, db, da * open_t, env.increase_contrast)
+    }
+
+    // 4. Outer contrast-safe Focus Ring
+    vitro_spike.material.push_focus_ring(px, py, pw, ph, rad, foc * open_t * 0.65, is_prom, env)
+
+    // 5. Header (Title + circular Liquid Glass close button) & Adaptive Divider
+    let pad = clamp_p_f32(p.cfg.padding_px, 8.0, 28.0)
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prom, env)
+    let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(is_prom, env)
+    let (div_r, div_g, div_b, div_a) = vitro_spike.material.adaptive_divider_rgba(env)
+    let ink_a = (if p.cfg.disabled { 0.42 } else { 0.96 }) * open_t
+    let sec_a = (if p.cfg.disabled { 0.34 } else { 0.78 }) * open_t
+
+    let title_scale: f32 = 1.24
+    let body_scale: f32 = 1.06
+    let close_reserve: f32 = if p.cfg.show_close_button { 30.0 } else { 0.0 }
+    let title_max_w = max_p_f32(pw - pad * 2.0 - close_reserve, 40.0)
+    let header_h: f32 = 0.0
+
+    if p.title.len() > 0 || p.cfg.show_close_button {
+        header_h = 28.0
+        if p.title.len() > 0 {
+            let drawn_title = vitro_spike.font_metrics.truncate_text_for(p.font_family, title_scale, p.title, title_max_w)
+            let tw = vitro_spike.font_metrics.measure_text_width_for(p.font_family, title_scale, drawn_title)
+            let tx = if p.rtl { px + pw - pad - tw } else { px + pad }
+            let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(p.font_family, title_scale)
+            vitro_spike.host.draw_text(tx, py + pad + 1.0 + opt_y, title_scale, drawn_title, fg_r, fg_g, fg_b, ink_a)
+        }
+
+        if p.cfg.show_close_button {
+            let (cx, cy, cw, ch) = popover_close_rect(p)
+            let c_hov = p.hovered_action_idx == -1
+            let c_prs = p.pressed_action_idx == -1
+            let c_foc = p.focused_action_idx == -1
+            let (hr, hg, hb, ha) = vitro_spike.material.adaptive_hover_wash_rgba(env)
+            let bg_a: f32 = if c_prs { ha * 1.9 } else if c_hov { ha * 1.35 } else { ha * 0.65 }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cx, y: cy, w: cw, h: ch, radius: cw * 0.5,
+                r: hr, g: hg, b: hb, a: bg_a * open_t,
+                border_px: if env.increase_contrast { 1.25 } else { 0.75 },
+                br: div_r, bg: div_g, bb: div_b, ba: div_a * open_t,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            if c_foc {
+                vitro_spike.material.push_focus_ring(cx, cy, cw, ch, cw * 0.5, open_t, false, env)
+            }
+            let x_lbl = "x"
+            let xw = vitro_spike.font_metrics.measure_text_width_for(p.font_family, 1.08, x_lbl)
+            let xcap = vitro_spike.font_metrics.text_cap_height_for(p.font_family, 1.08)
+            let xopt = vitro_spike.font_metrics.text_optical_y_offset_for(p.font_family, 1.08)
+            vitro_spike.host.draw_text(cx + (cw - xw) * 0.5, cy + (ch - xcap) * 0.5 + xopt, 1.08, x_lbl, fg_r, fg_g, fg_b, ink_a)
+        }
+
+        // Subtle adaptive divider beneath header
+        let div_y = py + pad + header_h
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: px + pad, y: div_y, w: max_p_f32(pw - pad * 2.0, 0.0),
+            h: if env.increase_contrast { 1.5 } else { 1.0 }, radius: 0.0,
+            r: div_r, g: div_g, b: div_b, a: div_a * 0.75 * open_t,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 6. Clipped multi-line wrapped body text (zero overflow during spring scale reveal)
+    let body_y = py + pad + (if header_h > 0.0 { header_h + 10.0 } else { 2.0 })
+    let actions_h: f32 = if p.actions.len() > 0 { 42.0 } else { 0.0 }
+    let body_avail_h = max_p_f32(ph - (body_y - py) - pad - actions_h, 18.0)
+    let body_w = max_p_f32(pw - pad * 2.0, 40.0)
+    let line_h: f32 = 17.5
+    let max_lines = max_p_f32(body_avail_h / line_h, 1.0).to_i32()
+    vitro_spike.host.VitroHost.set_ui_clip(px + pad, body_y, body_w, body_avail_h)
+    draw_wrapped_lines(
+        px + pad,
+        body_y,
+        body_w,
+        line_h,
+        body_scale,
+        p.font_family,
+        p.body_text,
+        sec_r,
+        sec_g,
+        sec_b,
+        sec_a,
+        max_lines,
+        p.rtl,
+    )
+    vitro_spike.host.VitroHost.clear_ui_clip()
+
+    // 7. Concentric Action Buttons (Secondary / Primary Prominent / Destructive)
+    let inner_rad = vitro_spike.material.concentric_inner_radius(rad, pad * 0.5, 8.0)
+    let (acc_r, acc_g, acc_b) = if p.use_custom_tint {
+        (p.tint_r, p.tint_g, p.tint_b)
+    } else {
+        vitro_spike.material.adaptive_active_accent_rgb(0.14, 0.48, 0.98, env)
+    }
+    let (dest_r, dest_g, dest_b) = vitro_spike.material.adaptive_destructive_rgb(env)
+
+    let n_actions = p.actions.len().to_i32()
+    for i in 0..p.actions.len() {
+        let idx = i.to_i32()
+        let act = p.actions[i]
+        let (bx, by, bw, bh) = popover_action_rect_in(px, py, pw, ph, p.cfg.padding_px, n_actions, idx, p.rtl)
+        let is_hov = p.hovered_action_idx == idx
+        let is_prs = p.pressed_action_idx == idx
+        let is_foc = p.focused_action_idx == idx
+
+        let is_primary = act.role == POPOVER_ACTION_PRIMARY
+        let is_dest = act.role == POPOVER_ACTION_DESTRUCTIVE
+
+        let fill_r: f32 = if is_dest { dest_r } else if is_primary { acc_r } else { fg_r }
+        let fill_g: f32 = if is_dest { dest_g } else if is_primary { acc_g } else { fg_g }
+        let fill_b: f32 = if is_dest { dest_b } else if is_primary { acc_b } else { fg_b }
+        let base_a: f32 = if is_primary || is_dest {
+            if act.disabled { 0.35 } else if is_prs { 0.96 } else if is_hov { 0.90 } else { 0.82 }
+        } else {
+            if act.disabled { 0.06 } else if is_prs { 0.22 } else if is_hov { 0.16 } else { 0.10 }
+        }
+
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bx, y: by, w: bw, h: bh, radius: inner_rad,
+            r: fill_r, g: fill_g, b: fill_b, a: base_a * open_t,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: div_r, bg: div_g, bb: div_b, ba: (if is_primary || is_dest { 0.28 } else { div_a }) * open_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+
+        if (is_primary || is_dest) && !act.disabled {
+            vitro_spike.material.push_prominent_interaction_overlay(
+                bx, by, bw, bh, inner_rad,
+                if is_hov { 1.0 } else { 0.0 },
+                if is_prs { 1.0 } else { 0.0 },
+                false,
+            )
+        }
+        if is_foc && !act.disabled {
+            vitro_spike.material.push_focus_ring(bx, by, bw, bh, inner_rad, open_t, is_primary || is_dest, env)
+        }
+
+        let (lbl_r, lbl_g, lbl_b) = vitro_spike.material.adaptive_foreground_rgb(is_primary || is_dest, env)
+        let lbl_a = (if act.disabled { 0.40 } else { 0.96 }) * open_t
+        let lbl_scale: f32 = 1.06
+        let drawn_lbl = vitro_spike.font_metrics.truncate_text_for(p.font_family, lbl_scale, act.label, max_p_f32(bw - 14.0, 20.0))
+        let lw = vitro_spike.font_metrics.measure_text_width_for(p.font_family, lbl_scale, drawn_lbl)
+        let lcap = vitro_spike.font_metrics.text_cap_height_for(p.font_family, lbl_scale)
+        let lopt = vitro_spike.font_metrics.text_optical_y_offset_for(p.font_family, lbl_scale)
+        vitro_spike.host.draw_text(bx + (bw - lw) * 0.5, by + (bh - lcap) * 0.5 + lopt, lbl_scale, drawn_lbl, lbl_r, lbl_g, lbl_b, lbl_a)
+    }
+}
+
+// ============================================================================
+// PART B: GlassTooltip (Catalog #25b — SwiftUI .help(_:) Liquid Glass Tip)
+// ============================================================================
+
+pub struct GlassTooltipState {
+    pub id: str,
+    pub text: str,
+    pub shortcut: str,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+    pub anchor_w: f32,
+    pub anchor_h: f32,
+    pub cfg: vitro_spike.meta.GlassTooltipConfig,
+    pub visible: bool,
+    pub anchor_hovered: bool,
+    pub anchor_focused: bool,
+    pub hover_timer_sec: f32,
+    pub hide_timer_sec: f32,
+    pub font_family: i32,
+    pub reveal_spring: vitro_spike.spring.Spring1D,
+    pub offset_spring: vitro_spike.spring.Spring1D,
+    pub last_win_w: f32,
+    pub last_win_h: f32,
+    pub env: vitro_spike.material.GlassAppearanceEnv,
+    pub material_preset: i32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+}
+
+pub fn tooltip_new(
+    id: str,
+    text: str,
+    shortcut: str,
+    anchor_x: f32,
+    anchor_y: f32,
+    anchor_w: f32,
+    anchor_h: f32,
+) -> GlassTooltipState {
+    let cfg = vitro_spike.meta.default_tooltip_config()
+    GlassTooltipState {
+        id: id.clone(),
+        text: text.clone(),
+        shortcut: shortcut.clone(),
+        anchor_x: anchor_x,
+        anchor_y: anchor_y,
+        anchor_w: anchor_w,
+        anchor_h: anchor_h,
+        cfg: cfg,
+        visible: false,
+        anchor_hovered: false,
+        anchor_focused: false,
+        hover_timer_sec: 0.0,
+        hide_timer_sec: 0.0,
+        font_family: 0,
+        reveal_spring: vitro_spike.spring.preset_tooltip_reveal(0.0),
+        offset_spring: vitro_spike.spring.preset_tooltip_offset(0.0),
+        last_win_w: 1280.0,
+        last_win_h: 720.0,
+        env: vitro_spike.material.default_glass_env(),
+        material_preset: vitro_spike.material.MATERIAL_REGULAR,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.48,
+        tint_b: 0.98,
+        rtl: false,
+    }
+}
+
+pub fn set_tooltip_env(mut t: GlassTooltipState, env: vitro_spike.material.GlassAppearanceEnv) {
+    t.env = env
+}
+
+pub fn set_tooltip_material(mut t: GlassTooltipState, preset: i32) {
+    t.material_preset = preset
+    t.cfg.variant = preset
+}
+
+pub fn set_tooltip_tint(mut t: GlassTooltipState, use_custom: bool, r: f32, g: f32, b: f32) {
+    t.use_custom_tint = use_custom
+    t.tint_r = clamp_p_f32(r, 0.0, 1.0)
+    t.tint_g = clamp_p_f32(g, 0.0, 1.0)
+    t.tint_b = clamp_p_f32(b, 0.0, 1.0)
+}
+
+pub fn set_tooltip_rtl(mut t: GlassTooltipState, rtl: bool) {
+    t.rtl = rtl
+}
+
+pub fn set_tooltip_anchor(mut t: GlassTooltipState, ax: f32, ay: f32, aw: f32, ah: f32) {
+    t.anchor_x = ax
+    t.anchor_y = ay
+    t.anchor_w = aw
+    t.anchor_h = ah
+}
+
+pub fn set_tooltip_text(mut t: GlassTooltipState, text: str, shortcut: str) {
+    t.text = text.clone()
+    t.shortcut = shortcut.clone()
+}
+
+pub fn show_tooltip_now(mut t: GlassTooltipState) {
+    if t.cfg.disabled || t.text.len() == 0 {
+        return
+    }
+    t.visible = true
+    t.hover_timer_sec = t.cfg.hover_delay_sec
+    t.hide_timer_sec = 0.0
+    vitro_spike.spring.retarget(mut t.reveal_spring, 1.0)
+    vitro_spike.spring.retarget(mut t.offset_spring, 1.0)
+}
+
+pub fn hide_tooltip_now(mut t: GlassTooltipState) {
+    t.visible = false
+    t.hover_timer_sec = 0.0
+    t.hide_timer_sec = 0.0
+    vitro_spike.spring.retarget(mut t.reveal_spring, 0.0)
+    vitro_spike.spring.retarget(mut t.offset_spring, 0.0)
+}
+
+pub fn is_tooltip_animating(t: GlassTooltipState) -> bool {
+    vitro_spike.spring.is_moving(t.reveal_spring) ||
+    vitro_spike.spring.is_moving(t.offset_spring) ||
+    (t.anchor_hovered && !t.visible && !t.cfg.disabled) ||
+    (t.visible && !t.anchor_hovered && !t.anchor_focused)
+}
+
+// Count wrapped lines (1..max_lines) for multi-line tooltip text using exact Inter/Noto Sans metrics.
+pub fn tooltip_wrap_line_count(font_family: i32, scale: f32, text: str, max_width: f32, max_lines: i32) -> i32 {
+    if text.len() == 0 || max_width <= 12.0 || max_lines <= 0 {
+        return 1
+    }
+    let n = text.len()
+    let start: u64 = 0
+    let line_idx: i32 = 0
+    while start < n && line_idx < max_lines {
+        while start < n && text.byte(start).to_i32() == 32 {
+            start = start + 1
+        }
+        if start >= n {
+            break
+        }
+        let end = start
+        let last_space = start
+        let has_space = false
+        let fit_end = start
+        while end < n {
+            let bcode = text.byte(end).to_i32()
+            if bcode == 10 {
+                fit_end = end
+                end = end + 1
+                break
+            }
+            let cand = text[start..end + 1].clone()
+            let w = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, cand)
+            if w <= max_width {
+                fit_end = end + 1
+                if bcode == 32 {
+                    last_space = end
+                    has_space = true
+                }
+                end = end + 1
+            } else {
+                break
+            }
+        }
+        if end < n && end > start && text.byte(end - 1).to_i32() != 10 && line_idx == max_lines - 1 {
+            start = n
+        } else if end < n && end > start && has_space && last_space > start && text.byte(end - 1).to_i32() != 10 {
+            start = last_space + 1
+        } else {
+            let slice_end = if fit_end > start { fit_end } else { min_u64(start + 1, n) }
+            start = if end > slice_end { end } else { slice_end }
+        }
+        line_idx = line_idx + 1
+    }
+    if line_idx <= 0 { 1 } else { line_idx }
+}
+
+fn tooltip_measured_size(t: GlassTooltipState) -> (f32, f32) {
+    let scale: f32 = 0.96
+    let pad_x: f32 = 10.0
+    let sc_gap: f32 = if t.shortcut.len() > 0 { 8.0 } else { 0.0 }
+    let sc_w: f32 = if t.shortcut.len() > 0 {
+        vitro_spike.font_metrics.measure_text_width_for(t.font_family, 0.88, t.shortcut) + 10.0
+    } else {
+        0.0
+    }
+    let text_w = vitro_spike.font_metrics.measure_text_width_for(t.font_family, scale, t.text)
+    let raw_w = pad_x * 2.0 + text_w + sc_gap + sc_w
+    let max_w = max_p_f32(t.cfg.max_width_px, 80.0)
+    let w = clamp_p_f32(raw_w, 44.0, max_w)
+    let text_max_w = max_p_f32(w - pad_x * 2.0 - sc_gap - sc_w, 24.0)
+    let lines = tooltip_wrap_line_count(t.font_family, scale, t.text, text_max_w, 3)
+    let h: f32 = 26.0 + (lines - 1).to_f32() * 15.0
+    (w, h)
+}
+
+pub fn tooltip_resolved_edge(t: GlassTooltipState) -> i32 {
+    let win_w = if t.last_win_w > 64.0 { t.last_win_w } else { 1280.0 }
+    let win_h = if t.last_win_h > 64.0 { t.last_win_h } else { 720.0 }
+    let margin: f32 = 8.0
+    let arrow_h: f32 = if t.cfg.show_arrow { t.cfg.arrow_size_px } else { 0.0 }
+    let gap = t.cfg.anchor_gap_px + arrow_h
+    let (tw, th) = tooltip_measured_size(t)
+
+    let space_above = (t.anchor_y - gap) - margin
+    let space_below = win_h - margin - (t.anchor_y + t.anchor_h + gap)
+    let space_left = (t.anchor_x - gap) - margin
+    let space_right = win_w - margin - (t.anchor_x + t.anchor_w + gap)
+
+    let pref = t.cfg.preferred_edge
+    if pref == TOOLTIP_EDGE_AUTO || pref == TOOLTIP_EDGE_TOP {
+        if space_above >= th || space_above >= space_below { 1 } else { 2 }
+    } else if pref == TOOLTIP_EDGE_BOTTOM {
+        if space_below >= th || space_below >= space_above { 2 } else { 1 }
+    } else if pref == TOOLTIP_EDGE_LEADING {
+        if t.rtl {
+            if space_right >= tw || space_right >= space_left { 4 } else { 3 }
+        } else {
+            if space_left >= tw || space_left >= space_right { 3 } else { 4 }
+        }
+    } else {
+        if t.rtl {
+            if space_left >= tw || space_left >= space_right { 3 } else { 4 }
+        } else {
+            if space_right >= tw || space_right >= space_left { 4 } else { 3 }
+        }
+    }
+}
+
+pub fn tooltip_rect(t: GlassTooltipState) -> (f32, f32, f32, f32) {
+    let win_w = if t.last_win_w > 64.0 { t.last_win_w } else { 1280.0 }
+    let win_h = if t.last_win_h > 64.0 { t.last_win_h } else { 720.0 }
+    let margin: f32 = 8.0
+    let arrow_h: f32 = if t.cfg.show_arrow { t.cfg.arrow_size_px } else { 0.0 }
+    let gap = t.cfg.anchor_gap_px + arrow_h
+    let (tw, th) = tooltip_measured_size(t)
+    let acx = t.anchor_x + t.anchor_w * 0.5
+    let acy = t.anchor_y + t.anchor_h * 0.5
+    let side = tooltip_resolved_edge(t)
+
+    let x: f32 = acx - tw * 0.5
+    let y: f32 = t.anchor_y - gap - th
+    if side == 1 {
+        x = acx - tw * 0.5
+        y = t.anchor_y - gap - th
+    } else if side == 2 {
+        x = acx - tw * 0.5
+        y = t.anchor_y + t.anchor_h + gap
+    } else if side == 3 {
+        x = t.anchor_x - gap - tw
+        y = acy - th * 0.5
+    } else {
+        x = t.anchor_x + t.anchor_w + gap
+        y = acy - th * 0.5
+    }
+
+    let cx = clamp_p_f32(x, margin, max_p_f32(margin, win_w - margin - tw))
+    let cy = clamp_p_f32(y, margin, max_p_f32(margin, win_h - margin - th))
+    (cx, cy, tw, th)
+}
+
+// Catalog Round 3 Stage 2: Normalized tooltip beak position (0..1) tracking anchor center after viewport clamping.
+pub fn tooltip_arrow_norm(t: GlassTooltipState) -> f32 {
+    let (tx, ty, tw, th) = tooltip_rect(t)
+    let side = tooltip_resolved_edge(t)
+    let acx = t.anchor_x + t.anchor_w * 0.5
+    let acy = t.anchor_y + t.anchor_h * 0.5
+    let rad = clamp_p_f32(t.cfg.corner_radius, 4.0, th * 0.5)
+    let guard = min_p_f32(rad + max_p_f32(t.cfg.arrow_size_px, 4.0), min_p_f32(tw, th) * 0.45)
+    if side == 1 || side == 2 {
+        let min_x = tx + guard
+        let max_x = tx + tw - guard
+        if max_x <= min_x { return 0.5 }
+        clamp_p_f32((acx - tx) / max_p_f32(tw, 1.0), (min_x - tx) / max_p_f32(tw, 1.0), (max_x - tx) / max_p_f32(tw, 1.0))
+    } else {
+        let min_y = ty + guard
+        let max_y = ty + th - guard
+        if max_y <= min_y { return 0.5 }
+        clamp_p_f32((acy - ty) / max_p_f32(th, 1.0), (min_y - ty) / max_p_f32(th, 1.0), (max_y - ty) / max_p_f32(th, 1.0))
+    }
+}
+
+pub fn tooltip_damage_rect(t: GlassTooltipState) -> (f32, f32, f32, f32) {
+    let (tx, ty, tw, th) = tooltip_rect(t)
+    let pad: f32 = 20.0 + (if t.cfg.show_arrow { t.cfg.arrow_size_px + 2.0 } else { 0.0 })
+    (max_p_f32(tx - pad, 0.0), max_p_f32(ty - pad, 0.0), tw + pad * 2.0, th + pad * 2.0)
+}
+
+pub fn update_tooltip(
+    mut t: GlassTooltipState,
+    inp: vitro_spike.host.VitroInput,
+    anchor_focused: bool,
+) {
+    let env_c = t.env.clone()
+    update_tooltip_with_env(mut t, inp, anchor_focused, env_c)
+}
+
+pub fn update_tooltip_with_env(
+    mut t: GlassTooltipState,
+    inp: vitro_spike.host.VitroInput,
+    anchor_focused: bool,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) {
+    t.env = env
+    if inp.window_width > 64 { t.last_win_w = inp.window_width.to_f32() }
+    if inp.window_height > 64 { t.last_win_h = inp.window_height.to_f32() }
+
+    vitro_spike.spring.retune_accessible(mut t.reveal_spring, 0.18, 0.12, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut t.offset_spring, 0.20, 0.10, env.reduce_motion)
+
+    let dt = clamp_p_f32(inp.dt_sec, 0.0001, 0.05)
+    let in_anchor = pt_in_rect(inp.mouse_x, inp.mouse_y, t.anchor_x, t.anchor_y, t.anchor_w, t.anchor_h)
+    let (ttx, tty, ttw, tth) = tooltip_rect(t)
+    // WCAG 2.1 SC 1.4.13 (Content on Hover or Focus): moving pointer over visible tooltip keeps it open
+    let in_tooltip = t.visible && pt_in_rect(inp.mouse_x, inp.mouse_y, ttx, tty, ttw, tth)
+    t.anchor_hovered = in_anchor || in_tooltip
+    t.anchor_focused = anchor_focused && t.cfg.show_on_focus
+
+    // Instant cancel on disabled, click, or Esc
+    if t.cfg.disabled || t.text.len() == 0 || inp.mouse_just_pressed != 0 || inp.key_escape != 0 {
+        t.visible = false
+        t.hover_timer_sec = 0.0
+        t.hide_timer_sec = 0.0
+    } else if t.anchor_focused {
+        // WCAG 2.1 / Full Keyboard Access: immediate reveal on keyboard focus
+        t.visible = true
+        t.hover_timer_sec = t.cfg.hover_delay_sec
+        t.hide_timer_sec = 0.0
+    } else if t.anchor_hovered {
+        t.hide_timer_sec = 0.0
+        if !t.visible {
+            t.hover_timer_sec = t.hover_timer_sec + dt
+            if t.hover_timer_sec >= max_p_f32(t.cfg.hover_delay_sec, 0.0) {
+                t.visible = true
+            }
+        }
+    } else {
+        t.hover_timer_sec = 0.0
+        if t.visible {
+            t.hide_timer_sec = t.hide_timer_sec + dt
+            if t.hide_timer_sec >= max_p_f32(t.cfg.hide_delay_sec, 0.0) {
+                t.visible = false
+                t.hide_timer_sec = 0.0
+            }
+        }
+    }
+
+    vitro_spike.spring.retarget(mut t.reveal_spring, if t.visible { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut t.offset_spring, if t.visible { 1.0 } else { 0.0 })
+    vitro_spike.spring.step(mut t.reveal_spring, dt)
+    vitro_spike.spring.step(mut t.offset_spring, dt)
+}
+
+pub fn draw_tooltip(
+    t: GlassTooltipState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_tooltip_with_env(t, glass_cfg, t.env, mut reg)
+}
+
+pub fn draw_tooltip_with_env(
+    t: GlassTooltipState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let rev = clamp_p_f32(t.reveal_spring.value, 0.0, 1.0)
+    if rev <= 0.015 || t.text.len() == 0 {
+        return
+    }
+
+    let (base_x, base_y, base_w, base_h) = tooltip_rect(t)
+    let side = tooltip_resolved_edge(t)
+    let arrow_norm = tooltip_arrow_norm(t)
+    let off_t = clamp_p_f32(t.offset_spring.value, 0.0, 1.0)
+    let drift_px: f32 = if env.reduce_motion { 0.0 } else { (1.0 - off_t) * 4.0 }
+    let scale_t: f32 = if env.reduce_motion { 1.0 } else { 0.95 + 0.05 * off_t }
+
+    let tw = base_w * scale_t
+    let th = base_h * scale_t
+    let origin_x: f32 = if side == 1 || side == 2 {
+        base_x + base_w * arrow_norm
+    } else if side == 3 {
+        base_x + base_w
+    } else {
+        base_x
+    }
+    let origin_y: f32 = if side == 2 {
+        base_y
+    } else if side == 1 {
+        base_y + base_h
+    } else {
+        base_y + base_h * arrow_norm
+    }
+    let scaled_x = origin_x + (base_x - origin_x) * scale_t
+    let scaled_y = origin_y + (base_y - origin_y) * scale_t
+    let tx: f32 = if side == 3 { scaled_x + drift_px } else if side == 4 { scaled_x - drift_px } else { scaled_x }
+    let ty: f32 = if side == 1 { scaled_y + drift_px } else if side == 2 { scaled_y - drift_px } else { scaled_y }
+    let rad = clamp_p_f32(t.cfg.corner_radius, 4.0, th * 0.5)
+
+    vitro_spike.meta.register_node(mut reg, t.id, "GlassTooltip", tx, ty, tw, th)
+
+    let preset = if t.material_preset == vitro_spike.material.MATERIAL_LIQUID_LENS {
+        vitro_spike.material.MATERIAL_REGULAR
+    } else {
+        t.material_preset
+    }
+    let is_clear = preset == vitro_spike.material.MATERIAL_CLEAR
+    let is_prom = preset == vitro_spike.material.MATERIAL_PROMINENT
+
+    vitro_spike.material.push_glass_shadow(tx, ty, tw, th, rad, 0.22 * rev, 0.0, false, is_clear, env)
+    let mat = vitro_spike.material.resolve_adaptive_material(preset, glass_cfg, rev, 0.0, 0.0, 0.0, env)
+    if t.use_custom_tint {
+        mat = vitro_spike.material.with_tint(mat, t.tint_r, t.tint_g, t.tint_b)
+    }
+    let pill = vitro_spike.material.build_pill(
+        mat,
+        tx + tw * 0.5,
+        ty + th * 0.5,
+        tw * 0.5,
+        th * 0.5,
+        rad,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0,
+        0,
+    )
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.material.push_material_veil(mat, tx, ty, tw, th, rad, rev, 1.0)
+    vitro_spike.material.push_specular_rim(tx, ty, tw, th, rad, mat.rim_intensity * 0.85, 0.0, 0.0, false, env)
+
+    if t.cfg.show_arrow {
+        let (ar, ag, ab, aa) = resolve_beak_rgba(mat, preset, t.use_custom_tint, rev, env)
+        let (dr, dg, db, da) = vitro_spike.material.adaptive_divider_rgba(env)
+        draw_directional_arrow(tx, ty, tw, th, side, arrow_norm, t.cfg.arrow_size_px, ar, ag, ab, aa, dr, dg, db, da * rev, env.increase_contrast)
+    }
+
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prom, env)
+    let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(is_prom, env)
+    let (div_r, div_g, div_b, div_a) = vitro_spike.material.adaptive_divider_rgba(env)
+    let pad_x: f32 = 10.0
+    let scale: f32 = 0.96
+    let sc_scale: f32 = 0.88
+
+    let sc_w: f32 = if t.shortcut.len() > 0 {
+        vitro_spike.font_metrics.measure_text_width_for(t.font_family, sc_scale, t.shortcut) + 10.0
+    } else {
+        0.0
+    }
+    let sc_reserve: f32 = if t.shortcut.len() > 0 { sc_w + 8.0 } else { 0.0 }
+    let text_max_w = max_p_f32(tw - pad_x * 2.0 - sc_reserve, 24.0)
+    let lines = tooltip_wrap_line_count(t.font_family, scale, t.text, text_max_w, 3)
+
+    if lines <= 1 {
+        let drawn_txt = vitro_spike.font_metrics.truncate_text_for(t.font_family, scale, t.text, text_max_w)
+        let drawn_tw = vitro_spike.font_metrics.measure_text_width_for(t.font_family, scale, drawn_txt)
+        let cap = vitro_spike.font_metrics.text_cap_height_for(t.font_family, scale)
+        let opt = vitro_spike.font_metrics.text_optical_y_offset_for(t.font_family, scale)
+        let text_x: f32 = if t.rtl {
+            tx + tw - pad_x - drawn_tw
+        } else {
+            tx + pad_x
+        }
+        let text_y = ty + (th - cap) * 0.5 + opt
+        vitro_spike.host.draw_text(text_x, text_y, scale, drawn_txt, fg_r, fg_g, fg_b, 0.96 * rev)
+    } else {
+        let line_h: f32 = 15.0
+        let text_box_x: f32 = if t.rtl { tx + pad_x + sc_reserve } else { tx + pad_x }
+        let block_h = (lines - 1).to_f32() * line_h + vitro_spike.font_metrics.text_cap_height_for(t.font_family, scale)
+        let text_y = ty + max_p_f32((th - block_h) * 0.5, 5.0)
+        vitro_spike.host.VitroHost.set_ui_clip(text_box_x, ty + 3.0, text_max_w, max_p_f32(th - 6.0, 12.0))
+        draw_wrapped_lines(
+            text_box_x,
+            text_y,
+            text_max_w,
+            line_h,
+            scale,
+            t.font_family,
+            t.text,
+            fg_r,
+            fg_g,
+            fg_b,
+            0.96 * rev,
+            3,
+            t.rtl,
+        )
+        vitro_spike.host.VitroHost.clear_ui_clip()
+    }
+
+    if t.shortcut.len() > 0 {
+        let sc_x: f32 = if t.rtl { tx + pad_x } else { tx + tw - pad_x - sc_w }
+        let sc_h: f32 = 18.0
+        let sc_y = ty + (th - sc_h) * 0.5
+        let sc_rad = vitro_spike.material.concentric_inner_radius(rad, 4.0, 4.0)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: sc_x, y: sc_y, w: sc_w, h: sc_h, radius: sc_rad,
+            r: fg_r, g: fg_g, b: fg_b, a: 0.12 * rev,
+            border_px: if env.increase_contrast { 1.25 } else { 0.75 },
+            br: div_r, bg: div_g, bb: div_b, ba: div_a * rev,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let s_tw = vitro_spike.font_metrics.measure_text_width_for(t.font_family, sc_scale, t.shortcut)
+        let s_cap = vitro_spike.font_metrics.text_cap_height_for(t.font_family, sc_scale)
+        let s_opt = vitro_spike.font_metrics.text_optical_y_offset_for(t.font_family, sc_scale)
+        vitro_spike.host.draw_text(sc_x + (sc_w - s_tw) * 0.5, sc_y + (sc_h - s_cap) * 0.5 + s_opt, sc_scale, t.shortcut, sec_r, sec_g, sec_b, 0.88 * rev)
+    }
+}

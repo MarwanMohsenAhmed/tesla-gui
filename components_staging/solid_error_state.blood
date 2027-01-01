@@ -1,0 +1,1105 @@
+namespace vitro_spike.solid_error_state
+
+// Component #36d (Catalog Round 7, Stage 2): ErrorState
+// macOS 26 Tahoe / iOS 26 Liquid Glass Twin matching Apple HIG & SwiftUI:
+// - Recoverable error presentation in 3 distinct styles (Card, Banner, Inline) and 3 severities
+//   (Warning, Critical, Offline) with geometric SF-Symbol-style severity emblem & error code pill,
+// - Multi-line wrapped message in Card mode, primary Prominent Retry CTA pill (with duplicate-tap
+//   guard, indeterminate retrying indicator, finish_solid_error_retry & fail_solid_error_retry lifecycle),
+//   optional Secondary Dismiss pill, and expandable Technical Details drawer with working Copy pill
+//   (ERROR_TARGET_COPY + copied_feedback_sec + copy_solid_error_details_to_clipboard),
+// - Tactile horizontal shake spring impulse (zeroed under Accessibility -> Reduce Motion),
+// - Full keyboard navigation (Tab / Left / Right / Enter / Space / Esc) with per-target focus rings
+//   and automatic RTL mirroring,
+// - 100% opaque macOS Sequoia surfaces via SolidAppearanceEnv (vibrancy-free, zero push_pill, zero glass shaders),
+// - Lint-clean: zero needless clones, zero bool-flag parameters, zero dead targets.
+
+// --- Severity Constants ---
+pub const ERROR_SEVERITY_WARNING: i32 = 0
+pub const ERROR_SEVERITY_CRITICAL: i32 = 1
+pub const ERROR_SEVERITY_OFFLINE: i32 = 2
+
+// --- Presentation Style Constants ---
+pub const ERROR_STYLE_CARD: i32 = 0
+pub const ERROR_STYLE_BANNER: i32 = 1
+pub const ERROR_STYLE_INLINE: i32 = 2
+
+// --- Layout Direction Constants ---
+pub const LAYOUT_DIR_LTR: i32 = 0
+pub const LAYOUT_DIR_RTL: i32 = 1
+
+// --- Interactive Target Constants ---
+pub const ERROR_TARGET_NONE: i32 = 0
+pub const ERROR_TARGET_RETRY: i32 = 1
+pub const ERROR_TARGET_DISMISS: i32 = 2
+pub const ERROR_TARGET_DETAILS: i32 = 3
+pub const ERROR_TARGET_COPY: i32 = 4
+
+fn clamp_er_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_er_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn pt_in_er_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+    px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+pub fn solid_error_severity_name(severity: i32) -> str {
+    match severity {
+        0 => "Warning",
+        2 => "Offline",
+        _ => "Critical",
+    }
+}
+
+pub fn solid_error_style_name(style: i32) -> str {
+    match style {
+        1 => "Banner",
+        2 => "Inline",
+        _ => "Card",
+    }
+}
+
+pub struct SolidErrorStateState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub title: str,
+    pub message: str,
+    pub error_code: str,
+    pub technical_details: str,
+    pub retry_label: str,
+    pub dismiss_label: str,
+    pub cfg: vitro_spike.meta.SolidErrorStateConfig,
+    pub visible: bool,
+    pub details_expanded: bool,
+    pub retrying: bool,
+    pub retry_phase: f32,
+    pub copied_feedback_sec: f32,
+    pub hovered: bool,
+    pub focused: bool,
+    pub hovered_target: i32,
+    pub pressed_target: i32,
+    pub focused_target: i32,
+    pub just_retried: bool,
+    pub just_dismissed: bool,
+    pub just_copied_details: bool,
+    pub font_family: i32,
+    pub reveal_spring: vitro_spike.spring.Spring1D,
+    pub shake_spring: vitro_spike.spring.Spring1D,
+    pub details_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+    pub solid_enabled: bool,
+    pub window_active: bool,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+}
+
+pub fn solid_error_state_new(
+    id: str,
+    x: f32,
+    y: f32,
+    title: str,
+    message: str,
+    error_code: str,
+) -> SolidErrorStateState {
+    let cfg = vitro_spike.meta.default_solid_error_state_config()
+    SolidErrorStateState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        title: title.clone(),
+        message: message.clone(),
+        error_code: error_code.clone(),
+        technical_details: "",
+        retry_label: "Try Again",
+        dismiss_label: "Dismiss",
+        cfg: cfg,
+        visible: true,
+        details_expanded: false,
+        retrying: false,
+        retry_phase: 0.0,
+        copied_feedback_sec: 0.0,
+        hovered: false,
+        focused: false,
+        hovered_target: ERROR_TARGET_NONE,
+        pressed_target: ERROR_TARGET_NONE,
+        focused_target: ERROR_TARGET_RETRY,
+        just_retried: false,
+        just_dismissed: false,
+        just_copied_details: false,
+        font_family: 0,
+        reveal_spring: vitro_spike.spring.preset_error_state_reveal(1.0),
+        shake_spring: vitro_spike.spring.preset_error_state_shake(0.0),
+        details_spring: vitro_spike.spring.preset_error_state_details(0.0),
+        hover_spring: vitro_spike.spring.preset_error_state_hover(0.0),
+        press_spring: vitro_spike.spring.preset_error_state_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        env: vitro_spike.solid_material.default_solid_env(),
+        solid_enabled: true,
+        window_active: true,
+        shadow_enabled: true,
+        shadow_ambient_opacity: 0.14,
+        shadow_ambient_spread_px: 3.0,
+        shadow_ambient_offset_y_px: 4.0,
+        shadow_contact_opacity: 0.18,
+        shadow_contact_offset_y_px: 1.5,
+        damage_pad_px: 26.0,
+        use_custom_tint: false,
+        tint_r: 0.96,
+        tint_g: 0.24,
+        tint_b: 0.22,
+        rtl: false,
+    }
+}
+
+pub fn set_solid_error_state_env(mut e: SolidErrorStateState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    e.env = env
+}
+
+pub fn set_solid_error_state_variant(mut e: SolidErrorStateState, variant: i32) {
+    e.cfg.solid_variant = if variant < 0 { 0 } else if variant > 3 { 3 } else { variant }
+}
+
+pub fn set_solid_error_state_window_active(mut e: SolidErrorStateState, active: bool) {
+    e.window_active = active
+}
+
+pub fn enable_solid_error_state_custom_tint(mut e: SolidErrorStateState, r: f32, g: f32, b: f32) {
+    e.use_custom_tint = true
+    e.tint_r = clamp_er_f32(r, 0.0, 1.0)
+    e.tint_g = clamp_er_f32(g, 0.0, 1.0)
+    e.tint_b = clamp_er_f32(b, 0.0, 1.0)
+}
+
+pub fn clear_solid_error_state_custom_tint(mut e: SolidErrorStateState) {
+    e.use_custom_tint = false
+}
+
+pub fn set_solid_error_state_layout_direction(mut e: SolidErrorStateState, dir: i32) {
+    e.rtl = dir == LAYOUT_DIR_RTL
+}
+
+pub fn set_solid_error_state_details(mut e: SolidErrorStateState, technical_details: str) {
+    e.technical_details = technical_details.clone()
+}
+
+pub fn set_solid_error_state_severity(mut e: SolidErrorStateState, severity: i32) {
+    e.cfg.severity = if severity < 0 { 0 } else if severity > 2 { 2 } else { severity }
+}
+
+pub fn set_solid_error_state_style(mut e: SolidErrorStateState, style: i32) {
+    e.cfg.style = if style < 0 { 0 } else if style > 2 { 2 } else { style }
+}
+
+pub fn trigger_solid_error_shake(mut e: SolidErrorStateState) {
+    if e.env.reduce_motion {
+        return
+    }
+    vitro_spike.spring.retarget_with_velocity(mut e.shake_spring, 0.0, 180.0)
+}
+
+pub fn finish_solid_error_retry(mut e: SolidErrorStateState) {
+    e.retrying = false
+    e.retry_phase = 0.0
+}
+
+pub fn fail_solid_error_retry(mut e: SolidErrorStateState) {
+    e.retrying = false
+    e.retry_phase = 0.0
+    trigger_solid_error_shake(mut e)
+}
+
+pub fn copy_solid_error_details_to_clipboard(mut e: SolidErrorStateState) needs { vitro_spike.host.VitroHost } {
+    let payload: str = if e.error_code.len() > 0 && e.technical_details.len() > 0 {
+        "${e.error_code}: ${e.technical_details}"
+    } else if e.technical_details.len() > 0 {
+        e.technical_details.clone()
+    } else {
+        e.error_code.clone()
+    }
+    if payload.len() > 0 {
+        vitro_spike.host.set_clipboard_text(payload)
+        e.just_copied_details = true
+        e.copied_feedback_sec = 1.6
+    }
+}
+
+pub fn toggle_solid_error_details(mut e: SolidErrorStateState) {
+    e.details_expanded = !e.details_expanded
+    if !e.details_expanded && e.focused_target == ERROR_TARGET_COPY {
+        e.focused_target = ERROR_TARGET_DETAILS
+    }
+    vitro_spike.spring.retarget(mut e.details_spring, if e.details_expanded { 1.0 } else { 0.0 })
+}
+
+pub fn dismiss_solid_error_state(mut e: SolidErrorStateState) {
+    e.visible = false
+    e.retrying = false
+    e.just_dismissed = true
+    vitro_spike.spring.retarget(mut e.reveal_spring, 0.0)
+}
+
+pub fn solid_error_state_bounds(e: SolidErrorStateState) -> (f32, f32, f32, f32) {
+    let w = clamp_er_f32(e.cfg.width, 260.0, 760.0)
+    let base_h: f32 = if e.cfg.style == ERROR_STYLE_INLINE {
+        clamp_er_f32(e.cfg.height, 52.0, 88.0)
+    } else if e.cfg.style == ERROR_STYLE_BANNER {
+        clamp_er_f32(e.cfg.height, 68.0, 112.0)
+    } else {
+        clamp_er_f32(e.cfg.height, 144.0, 420.0)
+    }
+    let details_t = clamp_er_f32(e.details_spring.value, 0.0, 1.0)
+    let extra_h: f32 = if e.cfg.style != ERROR_STYLE_INLINE && e.technical_details.len() > 0 && e.cfg.show_details_toggle {
+        details_t * 76.0
+    } else {
+        0.0
+    }
+    let shake_x: f32 = if e.env.reduce_motion { 0.0 } else { clamp_er_f32(e.shake_spring.value, -14.0, 14.0) }
+    (e.x + shake_x, e.y, w, base_h + extra_h)
+}
+
+pub fn solid_error_state_retry_rect(e: SolidErrorStateState) -> (f32, f32, f32, f32) {
+    let (ex, ey, ew, eh) = solid_error_state_bounds(e)
+    if e.cfg.style == ERROR_STYLE_INLINE {
+        let bw: f32 = 84.0
+        let bh: f32 = 26.0
+        let pad: f32 = 12.0
+        let bx: f32 = if e.rtl { ex + pad } else { ex + ew - pad - bw }
+        return (bx, ey + (eh - bh) * 0.5, bw, bh)
+    }
+    if e.cfg.style == ERROR_STYLE_BANNER {
+        let base_h = clamp_er_f32(e.cfg.height, 68.0, 112.0)
+        let bw: f32 = 96.0
+        let bh: f32 = 30.0
+        let pad: f32 = 14.0
+        let bx: f32 = if e.rtl { ex + pad } else { ex + ew - pad - bw }
+        return (bx, ey + (base_h - bh) * 0.5, bw, bh)
+    }
+    let bw: f32 = 108.0
+    let bh: f32 = 32.0
+    let pad: f32 = 16.0
+    let bx: f32 = if e.rtl { ex + pad } else { ex + ew - pad - bw }
+    (bx, ey + eh - pad - bh, bw, bh)
+}
+
+pub fn solid_error_state_dismiss_rect(e: SolidErrorStateState) -> (f32, f32, f32, f32) {
+    let (rx, ry, rw, rh) = solid_error_state_retry_rect(e)
+    if !e.cfg.show_dismiss_button || e.cfg.style == ERROR_STYLE_INLINE {
+        return (rx, ry, 0.0, 0.0)
+    }
+    let bw: f32 = if e.cfg.style == ERROR_STYLE_BANNER { 76.0 } else { 88.0 }
+    let bx: f32 = if e.rtl { rx + rw + 8.0 } else { rx - bw - 8.0 }
+    (bx, ry, bw, rh)
+}
+
+pub fn solid_error_state_details_toggle_rect(e: SolidErrorStateState) -> (f32, f32, f32, f32) {
+    let (ex, ey, ew, eh) = solid_error_state_bounds(e)
+    if e.cfg.style == ERROR_STYLE_INLINE || !e.cfg.show_details_toggle || e.technical_details.len() == 0 {
+        return (ex, ey, 0.0, 0.0)
+    }
+    let bw: f32 = 96.0
+    let bh: f32 = 28.0
+    let pad: f32 = 16.0
+    if e.cfg.style == ERROR_STYLE_BANNER {
+        let (dx, dy, dw, _) = solid_error_state_dismiss_rect(e)
+        let (rx, ry, rw, _) = solid_error_state_retry_rect(e)
+        let anchor_x: f32 = if dw > 1.0 {
+            if e.rtl { dx + dw + 8.0 } else { dx - bw - 8.0 }
+        } else {
+            if e.rtl { rx + rw + 8.0 } else { rx - bw - 8.0 }
+        }
+        return (anchor_x, if dw > 1.0 { dy } else { ry }, bw, bh)
+    }
+    let bx: f32 = if e.rtl { ex + ew - pad - bw } else { ex + pad }
+    (bx, ey + eh - pad - bh - 2.0, bw, bh)
+}
+
+pub fn solid_error_state_copy_rect(e: SolidErrorStateState) -> (f32, f32, f32, f32) {
+    let (ex, ey, ew, _) = solid_error_state_bounds(e)
+    let det_t = clamp_er_f32(e.details_spring.value, 0.0, 1.0)
+    if e.cfg.style == ERROR_STYLE_INLINE || det_t < 0.45 || e.technical_details.len() == 0 || !e.cfg.show_details_toggle {
+        return (ex, ey, 0.0, 0.0)
+    }
+    let pad: f32 = 18.0
+    let box_y: f32 = if e.cfg.style == ERROR_STYLE_BANNER {
+        ey + clamp_er_f32(e.cfg.height, 68.0, 112.0) + 4.0
+    } else {
+        ey + pad + 56.0
+    }
+    let bw: f32 = 62.0
+    let bh: f32 = 22.0
+    let bx: f32 = if e.rtl { ex + pad + 8.0 } else { ex + ew - pad - 8.0 - bw }
+    (bx, box_y + 8.0, bw, bh)
+}
+
+pub fn solid_error_state_damage_rect(e: SolidErrorStateState) -> (f32, f32, f32, f32) {
+    let (ex, ey, ew, eh) = solid_error_state_bounds(e)
+    let pad: f32 = 32.0
+    let rx = max_er_f32(ex - pad, 0.0)
+    let ry = max_er_f32(ey - pad, 0.0)
+    (rx, ry, ew + pad * 2.0, eh + pad * 2.0 + 8.0)
+}
+
+pub fn is_solid_error_state_animating(e: SolidErrorStateState) -> bool {
+    let retry_anim = e.visible && e.retrying && !e.env.reduce_motion
+    let copy_anim = e.visible && e.copied_feedback_sec > 0.0
+    retry_anim ||
+    copy_anim ||
+    vitro_spike.spring.is_moving(e.reveal_spring) ||
+    vitro_spike.spring.is_moving(e.shake_spring) ||
+    vitro_spike.spring.is_moving(e.details_spring) ||
+    vitro_spike.spring.is_moving(e.hover_spring) ||
+    vitro_spike.spring.is_moving(e.press_spring) ||
+    vitro_spike.spring.is_moving(e.focus_spring) 
+}
+
+fn error_severity_rgb(severity: i32, env: vitro_spike.solid_material.SolidAppearanceEnv) -> (f32, f32, f32) {
+    let light_bg = vitro_spike.solid_material.is_light_appearance(env)
+    match severity {
+        0 => if light_bg { (0.82, 0.50, 0.04) } else { (1.00, 0.72, 0.16) },
+        2 => if light_bg { (0.36, 0.42, 0.52) } else { (0.64, 0.72, 0.84) },
+        _ => vitro_spike.solid_material.system_destructive_rgb(env),
+    }
+}
+
+pub fn update_solid_error_state(mut e: SolidErrorStateState, inp: vitro_spike.host.VitroInput) {
+    let env_c = e.env
+    update_solid_error_state_with_env(mut e, inp, env_c)
+}
+
+pub fn update_solid_error_state_with_env(
+    mut e: SolidErrorStateState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) {
+    e.env = env
+    e.just_retried = false
+    e.just_dismissed = false
+    e.just_copied_details = false
+
+    let dt = clamp_er_f32(inp.dt_sec, 0.0, 0.05)
+    if e.copied_feedback_sec > 0.0 {
+        e.copied_feedback_sec = max_er_f32(e.copied_feedback_sec - dt, 0.0)
+    }
+    if e.retrying && !env.reduce_motion {
+        e.retry_phase = e.retry_phase + dt * 1.4
+        if e.retry_phase >= 1.0 {
+            e.retry_phase = e.retry_phase - 1.0
+        }
+    }
+
+    vitro_spike.spring.retune_accessible(mut e.reveal_spring, 0.30, 0.20, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut e.shake_spring, 0.22, 0.36, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut e.details_spring, 0.26, 0.16, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut e.hover_spring, 0.20, 0.15, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut e.press_spring, 0.16, 0.26, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut e.focus_spring, 0.26, 0.0, env.reduce_motion)
+
+    vitro_spike.spring.retarget(mut e.details_spring, if e.details_expanded { 1.0 } else { 0.0 })
+
+    if e.visible && !e.cfg.disabled {
+        let (ex, ey, ew, eh) = solid_error_state_bounds(e)
+        e.hovered = pt_in_er_rect(inp.mouse_x, inp.mouse_y, ex, ey, ew, eh)
+        if e.hovered {
+            e.ptr_norm_x = clamp_er_f32((inp.mouse_x - ex) / max_er_f32(ew, 1.0), 0.0, 1.0)
+            e.ptr_norm_y = clamp_er_f32((inp.mouse_y - ey) / max_er_f32(eh, 1.0), 0.0, 1.0)
+        }
+
+        let (rx, ry, rw, rh) = solid_error_state_retry_rect(e)
+        let (dx, dy, dw, dh) = solid_error_state_dismiss_rect(e)
+        let (tx, ty, tw, th) = solid_error_state_details_toggle_rect(e)
+        let (cx, cy, cw, ch) = solid_error_state_copy_rect(e)
+        let hov_t: i32 = ERROR_TARGET_NONE
+        if pt_in_er_rect(inp.mouse_x, inp.mouse_y, rx, ry, rw, rh) {
+            hov_t = ERROR_TARGET_RETRY
+        } else if dw > 1.0 && pt_in_er_rect(inp.mouse_x, inp.mouse_y, dx, dy, dw, dh) {
+            hov_t = ERROR_TARGET_DISMISS
+        } else if tw > 1.0 && pt_in_er_rect(inp.mouse_x, inp.mouse_y, tx, ty, tw, th) {
+            hov_t = ERROR_TARGET_DETAILS
+        } else if cw > 1.0 && pt_in_er_rect(inp.mouse_x, inp.mouse_y, cx, cy, cw, ch) {
+            hov_t = ERROR_TARGET_COPY
+        }
+        e.hovered_target = hov_t
+
+        if inp.mouse_just_pressed != 0 && hov_t != ERROR_TARGET_NONE {
+            e.pressed_target = hov_t
+            e.focused_target = hov_t
+        }
+        if inp.mouse_just_released != 0 && e.pressed_target != ERROR_TARGET_NONE {
+            let act_t = e.pressed_target
+            e.pressed_target = ERROR_TARGET_NONE
+            if act_t == hov_t {
+                if act_t == ERROR_TARGET_RETRY && !e.retrying {
+                    e.just_retried = true
+                    e.retrying = true
+                    e.retry_phase = 0.0
+                } else if act_t == ERROR_TARGET_DISMISS {
+                    dismiss_solid_error_state(mut e)
+                } else if act_t == ERROR_TARGET_DETAILS {
+                    toggle_solid_error_details(mut e)
+                } else if act_t == ERROR_TARGET_COPY {
+                    e.just_copied_details = true
+                    e.copied_feedback_sec = 1.6
+                }
+            }
+        }
+
+        if e.focused && e.visible {
+            let has_dismiss = dw > 1.0
+            let has_details = tw > 1.0
+            let has_copy = cw > 1.0
+            if inp.key_escape != 0 && e.cfg.show_dismiss_button {
+                dismiss_solid_error_state(mut e)
+            } else if inp.key_tab != 0 || inp.key_left != 0 || inp.key_right != 0 {
+                if e.focused_target == ERROR_TARGET_RETRY {
+                    if has_dismiss {
+                        e.focused_target = ERROR_TARGET_DISMISS
+                    } else if has_details {
+                        e.focused_target = ERROR_TARGET_DETAILS
+                    } else if has_copy {
+                        e.focused_target = ERROR_TARGET_COPY
+                    }
+                } else if e.focused_target == ERROR_TARGET_DISMISS {
+                    if has_details {
+                        e.focused_target = ERROR_TARGET_DETAILS
+                    } else if has_copy {
+                        e.focused_target = ERROR_TARGET_COPY
+                    } else {
+                        e.focused_target = ERROR_TARGET_RETRY
+                    }
+                } else if e.focused_target == ERROR_TARGET_DETAILS {
+                    if has_copy {
+                        e.focused_target = ERROR_TARGET_COPY
+                    } else {
+                        e.focused_target = ERROR_TARGET_RETRY
+                    }
+                } else {
+                    e.focused_target = ERROR_TARGET_RETRY
+                }
+            } else if inp.key_enter != 0 || inp.key_activate != 0 {
+                if e.focused_target == ERROR_TARGET_RETRY && !e.retrying {
+                    e.just_retried = true
+                    e.retrying = true
+                    e.retry_phase = 0.0
+                } else if e.focused_target == ERROR_TARGET_DISMISS && has_dismiss {
+                    dismiss_solid_error_state(mut e)
+                } else if e.focused_target == ERROR_TARGET_DETAILS && has_details {
+                    toggle_solid_error_details(mut e)
+                } else if e.focused_target == ERROR_TARGET_COPY && has_copy {
+                    e.just_copied_details = true
+                    e.copied_feedback_sec = 1.6
+                }
+            }
+        }
+
+        vitro_spike.spring.retarget(mut e.reveal_spring, if e.visible { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut e.hover_spring, if hov_t != ERROR_TARGET_NONE { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut e.press_spring, if e.pressed_target != ERROR_TARGET_NONE { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut e.focus_spring, if e.focused { 1.0 } else { 0.0 })
+    } else {
+        vitro_spike.spring.retarget(mut e.reveal_spring, 0.0)
+        vitro_spike.spring.retarget(mut e.hover_spring, 0.0)
+        vitro_spike.spring.retarget(mut e.press_spring, 0.0)
+        vitro_spike.spring.retarget(mut e.focus_spring, 0.0)
+    }
+
+    vitro_spike.spring.step(mut e.reveal_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut e.shake_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut e.details_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut e.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut e.press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut e.focus_spring, inp.dt_sec)
+}
+
+fn draw_error_emblem(
+    cx: f32,
+    cy: f32,
+    badge_sz: f32,
+    severity: i32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+) needs { vitro_spike.host.VitroHost } {
+    let half = badge_sz * 0.5
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: cx - half, y: cy - half, w: badge_sz, h: badge_sz, radius: half,
+        r: r, g: g, b: b, a: 0.20 * a,
+        border_px: 1.0, br: r, bg: g, bb: b, ba: 0.52 * a,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    if severity == ERROR_SEVERITY_OFFLINE {
+        // Offline slashed circle symbol
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 5.5, y: cy - 5.5, w: 11.0, h: 11.0, radius: 5.5,
+            r: r, g: g, b: b, a: 0.0,
+            border_px: 1.6, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        for kk in 0..5 {
+            let k = kk.to_i32() - 2
+            let off = k.to_f32() * 1.8
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cx + off - 1.0, y: cy + off - 1.0, w: 2.0, h: 2.0, radius: 1.0,
+                r: r, g: g, b: b, a: a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    } else {
+        // Exclamation stem + dot (bolder for Critical)
+        let stem_w: f32 = if severity == ERROR_SEVERITY_CRITICAL { 2.4 } else { 2.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - stem_w * 0.5, y: cy - 6.0, w: stem_w, h: 7.5, radius: stem_w * 0.5,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 1.3, y: cy + 3.2, w: 2.6, h: 2.6, radius: 1.3,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+fn draw_er_wrapped_text(
+    x_left: f32,
+    y: f32,
+    max_width: f32,
+    line_h: f32,
+    scale: f32,
+    font_family: i32,
+    text: str,
+    max_lines: i32,
+    rtl_dir: i32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+) needs { vitro_spike.host.VitroHost } {
+    let n = text.len()
+    if n == 0 || max_width <= 24.0 || max_lines <= 0 {
+        return
+    }
+    let start: u64 = 0
+    let line_idx: i32 = 0
+    while start < n && line_idx < max_lines {
+        while start < n && text.byte(start).to_i32() == 32 {
+            start += 1
+        }
+        if start >= n {
+            break
+        }
+        let end = start
+        let last_space: u64 = 0
+        let found_space = false
+        while end < n {
+            let cand = text[start..end + 1].clone()
+            let cw = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, cand)
+            if cw > max_width {
+                break
+            }
+            if text.byte(end).to_i32() == 32 {
+                last_space = end
+                found_space = true
+            }
+            end += 1
+        }
+        let line_str: str = ""
+        if end >= n {
+            line_str = text[start..n].clone()
+            start = n
+        } else if line_idx == max_lines - 1 {
+            let rem = text[start..n].clone()
+            line_str = vitro_spike.font_metrics.truncate_text_for(font_family, scale, rem, max_width)
+            start = n
+        } else if found_space && last_space > start {
+            line_str = text[start..last_space].clone()
+            start = last_space + 1
+        } else {
+            let slice_end = if end > start { end } else { start + 1 }
+            line_str = text[start..slice_end].clone()
+            start = slice_end
+        }
+        let lw = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, line_str)
+        let draw_x: f32 = if rtl_dir == LAYOUT_DIR_RTL { x_left + max_width - lw } else { x_left }
+        vitro_spike.host.draw_text(draw_x, y + line_idx.to_f32() * line_h, scale, line_str, r, g, b, a)
+        line_idx += 1
+    }
+}
+
+pub fn draw_solid_error_state(
+    e: SolidErrorStateState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_error_state_with_env(e, e.env, mut reg)
+}
+
+pub fn draw_solid_error_state_with_env(
+    e: SolidErrorStateState,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let rev_t = clamp_er_f32(e.reveal_spring.value, 0.0, 1.0)
+    if rev_t <= 0.015 {
+        return
+    }
+
+    let (ex, ey, ew, eh) = solid_error_state_bounds(e)
+    let rad: f32 = if e.cfg.style == ERROR_STYLE_INLINE {
+        clamp_er_f32(e.cfg.corner_radius, 8.0, 16.0)
+    } else {
+        clamp_er_f32(e.cfg.corner_radius, 10.0, 28.0)
+    }
+    vitro_spike.meta.register_node(mut reg, e.id, "SolidErrorState", ex, ey, ew, eh)
+
+    let hov_v = clamp_er_f32(e.hover_spring.value, 0.0, 1.0)
+    let prs_v = clamp_er_f32(e.press_spring.value, 0.0, 1.0)
+    let foc_v = clamp_er_f32(e.focus_spring.value, 0.0, 1.0)
+    let is_prom = e.cfg.solid_variant == vitro_spike.solid_material.SOLID_ERROR_STATE_PROMINENT
+    let (sev_r, sev_g, sev_b) = error_severity_rgb(e.cfg.severity, env)
+    let tok = vitro_spike.solid_material.resolve_solid_error_state_tokens(
+        e.cfg.solid_variant, env, e.use_custom_tint, e.tint_r, e.tint_g, e.tint_b, e.window_active, e.cfg.disabled,
+    )
+    let fg_r = tok.fg_r
+    let fg_g = tok.fg_g
+    let fg_b = tok.fg_b
+    let sec_r = tok.sub_r
+    let sec_g = tok.sub_g
+    let sec_b = tok.sub_b
+    let rtl_dir: i32 = if e.rtl { LAYOUT_DIR_RTL } else { LAYOUT_DIR_LTR }
+
+    // 1. Opaque macOS Sequoia surface (Inline strip or Card/Banner shell)
+    if e.solid_enabled {
+        if e.cfg.style == ERROR_STYLE_INLINE {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: ex, y: ey, w: ew, h: eh, radius: rad,
+                r: tok.bg_r, g: tok.bg_g, b: tok.bg_b, a: tok.bg_a * rev_t,
+                border_px: if env.increase_contrast { 1.5 } else { max_er_f32(e.cfg.border_width_px, 1.0) },
+                br: sev_r, bg: sev_g, bb: sev_b, ba: (if env.increase_contrast { 0.88 } else { 0.55 }) * rev_t,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        } else {
+            if e.shadow_enabled && tok.has_shadow {
+                vitro_spike.solid_material.push_solid_shadow_tuned(
+                    ex, ey, ew, eh, rad, hov_v * 0.35, prs_v * 0.25, e.cfg.disabled, env,
+                    e.shadow_enabled, e.shadow_ambient_opacity, e.shadow_ambient_spread_px,
+                    e.shadow_ambient_offset_y_px, e.shadow_contact_opacity, e.shadow_contact_offset_y_px,
+                )
+            }
+            let bpx: f32 = if env.increase_contrast { max_er_f32(e.cfg.border_width_px, 1.5) } else { e.cfg.border_width_px }
+            let ba: f32 = clamp_er_f32(if env.increase_contrast { tok.border_a } else { max_er_f32(tok.border_a, e.cfg.border_opacity) }, 0.0, 1.0)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: ex, y: ey, w: ew, h: eh, radius: rad,
+                r: tok.bg_r, g: tok.bg_g, b: tok.bg_b, a: tok.bg_a * rev_t,
+                border_px: bpx, br: tok.border_r, bg: tok.border_g, bb: tok.border_b, ba: ba * rev_t,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            let hl_a = min_er_f32(tok.top_highlight_a, e.cfg.top_highlight_alpha)
+            if hl_a > 0.005 {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: ex + rad * 0.5, y: ey + 1.0, w: max_er_f32(ew - rad, 12.0), h: 1.0, radius: 0.5,
+                    r: 1.0, g: 1.0, b: 1.0, a: hl_a * rev_t,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+            // Semantic accent leading stripe
+            let stripe_x: f32 = if e.rtl { ex + ew - 5.0 } else { ex + 2.0 }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: stripe_x, y: ey + 14.0, w: 3.0, h: max_er_f32(eh - 28.0, 16.0), radius: 1.5,
+                r: sev_r, g: sev_g, b: sev_b, a: 0.88 * rev_t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    let pad: f32 = if e.cfg.style == ERROR_STYLE_INLINE { 12.0 } else if e.cfg.style == ERROR_STYLE_BANNER { 14.0 } else { 18.0 }
+    let badge_sz: f32 = if e.cfg.style == ERROR_STYLE_INLINE { 24.0 } else { 30.0 }
+    let bx: f32 = if e.rtl { ex + ew - pad - badge_sz } else { ex + pad }
+    let by: f32 = if e.cfg.style == ERROR_STYLE_INLINE {
+        ey + (eh - badge_sz) * 0.5
+    } else if e.cfg.style == ERROR_STYLE_BANNER {
+        ey + (clamp_er_f32(e.cfg.height, 68.0, 112.0) - badge_sz) * 0.5
+    } else {
+        ey + pad
+    }
+    draw_error_emblem(bx + badge_sz * 0.5, by + badge_sz * 0.5, badge_sz, e.cfg.severity, sev_r, sev_g, sev_b, rev_t)
+
+    // 2. Title, optional Error Code Badge, and Message
+    let trailing_actions_w: f32 = if e.cfg.style == ERROR_STYLE_INLINE {
+        96.0
+    } else if e.cfg.style == ERROR_STYLE_BANNER {
+        let dis_w: f32 = if e.cfg.show_dismiss_button { 84.0 } else { 0.0 }
+        let det_w: f32 = if e.cfg.show_details_toggle && e.technical_details.len() > 0 { 104.0 } else { 0.0 }
+        106.0 + dis_w + det_w
+    } else {
+        0.0
+    }
+    let code_pill_w: f32 = if e.cfg.style == ERROR_STYLE_CARD && e.cfg.show_error_code && e.error_code.len() > 0 {
+        vitro_spike.font_metrics.measure_text_width_for(e.font_family, 0.78, e.error_code) + 20.0
+    } else {
+        0.0
+    }
+    let text_left: f32 = if e.rtl { ex + pad + trailing_actions_w } else { ex + pad + badge_sz + 12.0 }
+    let text_max_w = max_er_f32(ew - pad * 2.0 - badge_sz - 12.0 - trailing_actions_w, 60.0)
+    let title_max_w = max_er_f32(text_max_w - code_pill_w, 48.0)
+
+    let title_scale: f32 = if e.cfg.style == ERROR_STYLE_INLINE { 1.00 } else if e.cfg.style == ERROR_STYLE_BANNER { 1.08 } else { 1.18 }
+    let disp_title = vitro_spike.font_metrics.truncate_text_for(e.font_family, title_scale, e.title, title_max_w)
+    let tw = vitro_spike.font_metrics.measure_text_width_for(e.font_family, title_scale, disp_title)
+    let title_x: f32 = if e.rtl { text_left + text_max_w - tw } else { text_left }
+    let title_y: f32 = if e.cfg.style == ERROR_STYLE_INLINE { ey + 10.0 } else { by + 1.0 }
+    vitro_spike.host.draw_text(title_x, title_y, title_scale, disp_title, fg_r, fg_g, fg_b, rev_t)
+
+    if e.cfg.style == ERROR_STYLE_CARD && e.cfg.show_error_code && e.error_code.len() > 0 {
+        let cw = vitro_spike.font_metrics.measure_text_width_for(e.font_family, 0.78, e.error_code) + 12.0
+        let code_x: f32 = if e.rtl { ex + pad } else { ex + ew - pad - cw }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: code_x, y: by + 2.0, w: cw, h: 18.0, radius: 5.0,
+            r: tok.code_bg_r, g: tok.code_bg_g, b: tok.code_bg_b, a: tok.code_bg_a * rev_t,
+            border_px: 1.0, br: sev_r, bg: sev_g, bb: sev_b, ba: 0.44 * rev_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.draw_text(code_x + 6.0, by + 6.0, 0.78, e.error_code, sev_r, sev_g, sev_b, rev_t)
+    }
+
+    if e.cfg.style == ERROR_STYLE_CARD {
+        draw_er_wrapped_text(
+            text_left, by + 22.0, text_max_w, 15.0, 0.92, e.font_family,
+            e.message, 2, rtl_dir, sec_r, sec_g, sec_b, rev_t * 0.90,
+        )
+    } else {
+        let disp_msg = vitro_spike.font_metrics.truncate_text_for(e.font_family, 0.88, e.message, text_max_w)
+        let mw = vitro_spike.font_metrics.measure_text_width_for(e.font_family, 0.88, disp_msg)
+        let msg_x: f32 = if e.rtl { text_left + text_max_w - mw } else { text_left }
+        vitro_spike.host.draw_text(msg_x, title_y + 18.0, 0.88, disp_msg, sec_r, sec_g, sec_b, rev_t * 0.88)
+    }
+
+    // 3. Expandable Opaque Technical Details Drawer with Copy button
+    let det_t = clamp_er_f32(e.details_spring.value, 0.0, 1.0)
+    if e.cfg.style != ERROR_STYLE_INLINE && det_t > 0.05 && e.technical_details.len() > 0 && e.cfg.show_details_toggle {
+        let box_h = 60.0 * det_t
+        let box_y: f32 = if e.cfg.style == ERROR_STYLE_BANNER {
+            ey + clamp_er_f32(e.cfg.height, 68.0, 112.0) + 4.0
+        } else {
+            ey + pad + 56.0
+        }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: ex + pad, y: box_y, w: ew - pad * 2.0, h: box_h, radius: 8.0,
+            r: tok.details_bg_r, g: tok.details_bg_g, b: tok.details_bg_b, a: tok.details_bg_a * det_t * rev_t,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: tok.details_border_r, bg: tok.details_border_g, bb: tok.details_border_b, ba: tok.details_border_a * det_t * rev_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if box_h > 22.0 {
+            let det_max_w = max_er_f32(ew - pad * 2.0 - 86.0, 60.0)
+            let det_x: f32 = if e.rtl { ex + pad + 78.0 } else { ex + pad + 8.0 }
+            draw_er_wrapped_text(
+                det_x, box_y + 10.0, det_max_w, 14.0, 0.82, e.font_family,
+                e.technical_details, 2, rtl_dir, sec_r, sec_g, sec_b, det_t * rev_t,
+            )
+            let (cx, cy, cw, ch) = solid_error_state_copy_rect(e)
+            if cw > 1.0 {
+                let c_hov = e.hovered_target == ERROR_TARGET_COPY
+                let c_prs = e.pressed_target == ERROR_TARGET_COPY
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: cx, y: cy, w: cw, h: ch, radius: 6.0,
+                    r: tok.secondary_bg_r, g: tok.secondary_bg_g, b: tok.secondary_bg_b, a: tok.secondary_bg_a * det_t * rev_t,
+                    border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+                    br: tok.secondary_border_r, bg: tok.secondary_border_g, bb: tok.secondary_border_b, ba: tok.secondary_border_a * det_t * rev_t,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+                if c_prs || c_hov {
+                    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                        x: cx, y: cy, w: cw, h: ch, radius: 6.0,
+                        r: if c_prs { tok.press_r } else { tok.hover_r },
+                        g: if c_prs { tok.press_g } else { tok.hover_g },
+                        b: if c_prs { tok.press_b } else { tok.hover_b },
+                        a: (if c_prs { tok.press_a } else { tok.hover_a }) * det_t * rev_t,
+                        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                    })
+                }
+                let c_lbl: str = if e.copied_feedback_sec > 0.0 { "Copied" } else { "Copy" }
+                let clw = vitro_spike.font_metrics.measure_text_width_for(e.font_family, 0.78, c_lbl)
+                let clh = vitro_spike.font_metrics.text_cap_height_for(e.font_family, 0.78)
+                vitro_spike.host.draw_text(
+                    cx + (cw - clw) * 0.5, cy + (ch - clh) * 0.5,
+                    0.78, c_lbl, fg_r, fg_g, fg_b, det_t * rev_t,
+                )
+                if foc_v > 0.01 && e.focused_target == ERROR_TARGET_COPY {
+                    vitro_spike.solid_material.push_solid_focus_ring(cx, cy, cw, ch, 6.0, foc_v, false, env)
+                }
+            }
+        }
+    }
+
+    // 4. Action Row: Details Toggle, Opaque Dismiss, Primary Severity Retry Button
+    let (tx, ty, tw_d, th_d) = solid_error_state_details_toggle_rect(e)
+    if tw_d > 1.0 {
+        let d_lbl: str = if e.details_expanded { "Hide Details" } else { "Details" }
+        let d_hov = e.hovered_target == ERROR_TARGET_DETAILS
+        vitro_spike.host.draw_text(
+            tx + 4.0, ty + 8.0, 0.88, d_lbl,
+            if d_hov { fg_r } else { sec_r },
+            if d_hov { fg_g } else { sec_g },
+            if d_hov { fg_b } else { sec_b },
+            rev_t,
+        )
+        if foc_v > 0.01 && e.focused_target == ERROR_TARGET_DETAILS {
+            vitro_spike.solid_material.push_solid_focus_ring(tx, ty, tw_d, th_d, 6.0, foc_v, false, env)
+        }
+    }
+
+    let (dx, dy, dw, dh) = solid_error_state_dismiss_rect(e)
+    if dw > 1.0 {
+        let d_hov = e.hovered_target == ERROR_TARGET_DISMISS
+        let d_prs = e.pressed_target == ERROR_TARGET_DISMISS
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: dx, y: dy, w: dw, h: dh, radius: 7.0,
+            r: tok.secondary_bg_r, g: tok.secondary_bg_g, b: tok.secondary_bg_b, a: tok.secondary_bg_a * rev_t,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: tok.secondary_border_r, bg: tok.secondary_border_g, bb: tok.secondary_border_b, ba: tok.secondary_border_a * rev_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if d_prs || d_hov {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: dx, y: dy, w: dw, h: dh, radius: 7.0,
+                r: if d_prs { tok.press_r } else { tok.hover_r },
+                g: if d_prs { tok.press_g } else { tok.hover_g },
+                b: if d_prs { tok.press_b } else { tok.hover_b },
+                a: (if d_prs { tok.press_a } else { tok.hover_a }) * rev_t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let disp_dis = vitro_spike.font_metrics.truncate_text_for(e.font_family, 0.92, e.dismiss_label, max_er_f32(dw - 12.0, 24.0))
+        let lw = vitro_spike.font_metrics.measure_text_width_for(e.font_family, 0.92, disp_dis)
+        let lh = vitro_spike.font_metrics.text_cap_height_for(e.font_family, 0.92)
+        vitro_spike.host.draw_text(
+            dx + (dw - lw) * 0.5,
+            dy + (dh - lh) * 0.5 + vitro_spike.font_metrics.text_optical_y_offset_for(e.font_family, 0.92),
+            0.92, disp_dis, fg_r, fg_g, fg_b, rev_t,
+        )
+        if foc_v > 0.01 && e.focused_target == ERROR_TARGET_DISMISS {
+            vitro_spike.solid_material.push_solid_focus_ring(dx, dy, dw, dh, 7.0, foc_v, false, env)
+        }
+    }
+
+    let (rx, ry, rw, rh) = solid_error_state_retry_rect(e)
+    let r_hov = e.hovered_target == ERROR_TARGET_RETRY
+    let r_prs = e.pressed_target == ERROR_TARGET_RETRY
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: rx, y: ry, w: rw, h: rh, radius: 7.0,
+        r: sev_r, g: sev_g, b: sev_b, a: (if e.retrying { 0.80 } else { 1.0 }) * rev_t,
+        border_px: if env.increase_contrast { 1.5 } else { 0.8 },
+        br: 1.0, bg: 1.0, bb: 1.0, ba: (if env.increase_contrast { 0.72 } else { 0.20 }) * rev_t,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    if r_prs || r_hov {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: rx, y: ry, w: rw, h: rh, radius: 7.0,
+            r: if r_prs { tok.press_r } else { 1.0 },
+            g: if r_prs { tok.press_g } else { 1.0 },
+            b: if r_prs { tok.press_b } else { 1.0 },
+            a: (if r_prs { tok.press_a } else { 0.12 }) * rev_t,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    if e.retrying && !env.reduce_motion {
+        let ind_w = max_er_f32(rw * 0.32, 16.0)
+        let ind_x = rx + 6.0 + (rw - 12.0 - ind_w) * e.retry_phase
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: ind_x, y: ry + rh - 3.5, w: ind_w, h: 2.0, radius: 1.0,
+            r: 1.0, g: 1.0, b: 1.0, a: 0.88 * rev_t,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    let retry_txt: str = if e.retrying { "Retrying..." } else { e.retry_label.clone() }
+    let disp_retry = vitro_spike.font_metrics.truncate_text_for(e.font_family, 0.92, retry_txt, max_er_f32(rw - 12.0, 24.0))
+    let rlw = vitro_spike.font_metrics.measure_text_width_for(e.font_family, 0.92, disp_retry)
+    let rlh = vitro_spike.font_metrics.text_cap_height_for(e.font_family, 0.92)
+    vitro_spike.host.draw_text(
+        rx + (rw - rlw) * 0.5,
+        ry + (rh - rlh) * 0.5 + vitro_spike.font_metrics.text_optical_y_offset_for(e.font_family, 0.92),
+        0.92, disp_retry, 1.0, 1.0, 1.0, rev_t,
+    )
+    if foc_v > 0.01 && e.focused_target == ERROR_TARGET_RETRY {
+        vitro_spike.solid_material.push_solid_focus_ring(rx, ry, rw, rh, 7.0, foc_v, true, env)
+    }
+
+    if foc_v > 0.01 && e.focused_target == ERROR_TARGET_NONE {
+        vitro_spike.solid_material.push_solid_focus_ring_tinted(
+            ex, ey, ew, eh, rad, foc_v, tok.accent_r, tok.accent_g, tok.accent_b, is_prom, env,
+        )
+    }
+}
+
+// --- Unity-Style EditorProps Bridges (76 props, 11 groups) ---
+pub fn solid_error_state_to_editor_props(e: SolidErrorStateState) -> vitro_spike.meta.SolidErrorStateEditorProps {
+    let p = vitro_spike.meta.default_solid_error_state_editor_props()
+    p.width = e.cfg.width
+    p.height = e.cfg.height
+    p.corner_radius = e.cfg.corner_radius
+    p.severity = e.cfg.severity
+    p.style = e.cfg.style
+    p.show_error_code = e.cfg.show_error_code
+    p.show_dismiss_button = e.cfg.show_dismiss_button
+    p.show_details_toggle = e.cfg.show_details_toggle
+    p.details_expanded = e.details_expanded
+    p.title = e.title.clone()
+    p.message = e.message.clone()
+    p.error_code = e.error_code.clone()
+    p.technical_details = e.technical_details.clone()
+    p.retry_label = e.retry_label.clone()
+    p.dismiss_label = e.dismiss_label.clone()
+    p.solid_variant = e.cfg.solid_variant
+    p.solid_enabled = e.solid_enabled
+    p.border_width_px = e.cfg.border_width_px
+    p.border_opacity = e.cfg.border_opacity
+    p.top_highlight_alpha = e.cfg.top_highlight_alpha
+    p.use_custom_tint = e.use_custom_tint
+    p.custom_tint_r = e.tint_r
+    p.custom_tint_g = e.tint_g
+    p.custom_tint_b = e.tint_b
+    p.font_family = e.font_family
+    p.visible = e.visible
+    p.retrying = e.retrying
+    p.window_active = e.window_active
+    p.hovered = e.hovered
+    p.focused = e.focused
+    p.disabled = e.cfg.disabled
+    p.shadow_enabled = e.shadow_enabled
+    p.shadow_ambient_opacity = e.shadow_ambient_opacity
+    p.shadow_ambient_spread_px = e.shadow_ambient_spread_px
+    p.shadow_ambient_offset_y_px = e.shadow_ambient_offset_y_px
+    p.shadow_contact_opacity = e.shadow_contact_opacity
+    p.shadow_contact_offset_y_px = e.shadow_contact_offset_y_px
+    p.rtl = e.rtl
+    p.backdrop_luma = e.env.backdrop_luma
+    p.reduce_transparency = e.env.reduce_transparency
+    p.increase_contrast = e.env.increase_contrast
+    p.reduce_motion = e.env.reduce_motion
+    p.x = e.x
+    p.y = e.y
+    p.damage_pad_px = e.damage_pad_px
+    p
+}
+
+pub fn solid_error_state_apply_editor_props(mut e: SolidErrorStateState, p: vitro_spike.meta.SolidErrorStateEditorProps) {
+    e.cfg.width = clamp_er_f32(p.width, 220.0, 760.0)
+    e.cfg.height = clamp_er_f32(p.height, 44.0, 280.0)
+    e.cfg.corner_radius = clamp_er_f32(p.corner_radius, 8.0, 28.0)
+    set_solid_error_state_severity(mut e, p.severity)
+    set_solid_error_state_style(mut e, p.style)
+    e.cfg.show_error_code = p.show_error_code
+    e.cfg.show_dismiss_button = p.show_dismiss_button
+    e.cfg.show_details_toggle = p.show_details_toggle
+    e.details_expanded = p.details_expanded
+    e.title = p.title.clone()
+    e.message = p.message.clone()
+    set_solid_error_state_details(mut e, p.technical_details.clone())
+    e.retry_label = p.retry_label.clone()
+    e.dismiss_label = p.dismiss_label.clone()
+    set_solid_error_state_variant(mut e, p.solid_variant)
+    e.solid_enabled = p.solid_enabled
+    e.cfg.border_width_px = clamp_er_f32(p.border_width_px, 0.0, 4.0)
+    e.cfg.border_opacity = clamp_er_f32(p.border_opacity, 0.0, 1.0)
+    e.cfg.top_highlight_alpha = clamp_er_f32(p.top_highlight_alpha, 0.0, 0.35)
+    if p.use_custom_tint {
+        enable_solid_error_state_custom_tint(mut e, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+    } else {
+        clear_solid_error_state_custom_tint(mut e)
+    }
+    e.font_family = if p.font_family == 1 { 1 } else { 0 }
+    e.visible = p.visible
+    e.retrying = p.retrying
+    set_solid_error_state_window_active(mut e, p.window_active)
+    e.hovered = !p.disabled && p.hovered
+    e.focused = !p.disabled && p.focused
+    e.cfg.disabled = p.disabled
+    e.shadow_enabled = p.shadow_enabled
+    e.shadow_ambient_opacity = clamp_er_f32(p.shadow_ambient_opacity, 0.0, 0.40)
+    e.shadow_ambient_spread_px = clamp_er_f32(p.shadow_ambient_spread_px, 0.0, 12.0)
+    e.shadow_ambient_offset_y_px = clamp_er_f32(p.shadow_ambient_offset_y_px, 0.0, 16.0)
+    e.shadow_contact_opacity = clamp_er_f32(p.shadow_contact_opacity, 0.0, 0.45)
+    e.shadow_contact_offset_y_px = clamp_er_f32(p.shadow_contact_offset_y_px, 0.0, 6.0)
+    set_solid_error_state_layout_direction(mut e, if p.rtl { LAYOUT_DIR_RTL } else { LAYOUT_DIR_LTR })
+    set_solid_error_state_env(mut e, vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_er_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    })
+    e.x = p.x
+    e.y = p.y
+    e.damage_pad_px = clamp_er_f32(p.damage_pad_px, 4.0, 64.0)
+    vitro_spike.spring.retarget(mut e.reveal_spring, if e.visible { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut e.details_spring, if e.details_expanded { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut e.focus_spring, if e.focused { 1.0 } else { 0.0 })
+}
+
+pub fn solid_error_state_from_editor_props(
+    id: str,
+    p: vitro_spike.meta.SolidErrorStateEditorProps,
+) -> SolidErrorStateState {
+    let e = solid_error_state_new(id, p.x, p.y, p.title.clone(), p.message.clone(), p.error_code.clone())
+    solid_error_state_apply_editor_props(mut e, p)
+    e
+}
+
+pub fn solid_error_state_get_editor_prop(e: SolidErrorStateState, key: str) -> f32 {
+    vitro_spike.meta.get_solid_error_state_editor_prop(solid_error_state_to_editor_props(e), key)
+}
+
+pub fn solid_error_state_set_editor_prop(mut e: SolidErrorStateState, key: str, val: f32) -> bool {
+    let p = solid_error_state_to_editor_props(e)
+    if !vitro_spike.meta.set_solid_error_state_editor_prop(mut p, key, val) {
+        return false
+    }
+    solid_error_state_apply_editor_props(mut e, p)
+    true
+}
+
+pub fn solid_error_state_get_editor_str(e: SolidErrorStateState, key: str) -> str {
+    vitro_spike.meta.get_solid_error_state_editor_str(solid_error_state_to_editor_props(e), key)
+}
+
+pub fn solid_error_state_set_editor_str(mut e: SolidErrorStateState, key: str, val: str) -> bool {
+    let p = solid_error_state_to_editor_props(e)
+    if !vitro_spike.meta.set_solid_error_state_editor_str(mut p, key, val) {
+        return false
+    }
+    solid_error_state_apply_editor_props(mut e, p)
+    true
+}
+
+pub fn solid_error_state_editor_props_json(e: SolidErrorStateState) -> str {
+    vitro_spike.meta.dump_solid_error_state_editor_props_json(solid_error_state_to_editor_props(e))
+}
+
+pub fn solid_error_state_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_error_state_meta_json()
+}
+
+fn min_er_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}

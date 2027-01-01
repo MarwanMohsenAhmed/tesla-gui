@@ -1,0 +1,706 @@
+namespace vitro_spike.solid_app_scene
+
+// Catalog Round 8 Stage 4 — Component #6: SolidAppScene (Separate macOS Sequoia Solid Twin)
+// 100% opaque macOS Sequoia (macOS 15) Window & App Chrome foundation:
+// - Authentic macOS Sequoia 10px window corner radius (vs Tahoe 20px), opaque window body
+//   (#FDFDFE light / #1E1E20 dark) and opaque solid TitleBar (#F3F3F5 light / #2B2B2D dark)
+//   with crisp 1px bottom hairline divider, 1px dark-mode top rim highlight, and Sequoia
+//   traffic lights (#FF5F57 / #FEBC2E / #28C840 active; desaturated graphite when inactive).
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO Tahoe floating glass titlebar,
+//   ZERO specular rim or backdrop blur.
+// - Multi-window SolidAppState coordinator with ScenePhase lifecycle (Active / Inactive /
+//   Background), safe-area & content rect helpers, concentric inner radius, RTL traffic-light
+//   mirroring, SolidAppearanceEnv A11y, union damage rect, and full SolidAppSceneEditorProps + JSON bridges.
+
+pub const SOLID_SCENE_PHASE_ACTIVE: i32 = 0
+pub const SOLID_SCENE_PHASE_INACTIVE: i32 = 1
+pub const SOLID_SCENE_PHASE_BACKGROUND: i32 = 2
+
+pub const SOLID_WINDOW_STYLE_AUTOMATIC: i32 = 0
+pub const SOLID_WINDOW_STYLE_TITLE_BAR: i32 = 1
+pub const SOLID_WINDOW_STYLE_HIDDEN_TITLE_BAR: i32 = 2
+pub const SOLID_WINDOW_STYLE_PLAIN: i32 = 3
+
+pub const SOLID_WINDOW_ACTION_NONE: i32 = 0
+pub const SOLID_WINDOW_ACTION_CLOSE: i32 = 1
+pub const SOLID_WINDOW_ACTION_MINIMIZE: i32 = 2
+pub const SOLID_WINDOW_ACTION_ZOOM: i32 = 3
+
+pub const SOLID_WINDOW_MIN_WIDTH_DEFAULT: f32 = 320.0
+pub const SOLID_WINDOW_MIN_HEIGHT_DEFAULT: f32 = 240.0
+pub const SOLID_WINDOW_TITLEBAR_HEIGHT_PX: f32 = 36.0
+pub const SOLID_WINDOW_SEQUOIA_RADIUS_PX: f32 = 10.0
+
+pub struct SolidWindowState {
+    pub id: str,
+    pub title: str,
+    pub subtitle: str,
+    pub app_name: str,
+    pub bundle_id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub min_width: f32,
+    pub min_height: f32,
+    pub max_width: f32,
+    pub max_height: f32,
+    pub cfg: vitro_spike.meta.SolidAppSceneConfig,
+    pub scene_phase: i32,
+    pub prev_scene_phase: i32,
+    pub is_key: bool,
+    pub is_visible: bool,
+    pub is_minimized: bool,
+    pub is_zoomed: bool,
+    pub saved_x: f32,
+    pub saved_y: f32,
+    pub saved_w: f32,
+    pub saved_h: f32,
+    pub traffic_hovered: i32,
+    pub traffic_pressed: i32,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub font_family: i32,
+    pub title_scale: f32,
+    pub subtitle_scale: f32,
+    pub rtl: bool,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+    pub use_custom_springs: bool,
+    pub focus_spring_duration: f32,
+    pub focus_spring_bounce: f32,
+    pub present_spring_duration: f32,
+    pub present_spring_bounce: f32,
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub present_spring: vitro_spike.spring.Spring1D,
+}
+
+pub struct SolidAppState {
+    pub app_name: str,
+    pub bundle_id: str,
+    pub windows: Vec<SolidWindowState>,
+    pub active_window_index: i32,
+    pub global_phase: i32,
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+    pub frame_count: i32,
+    pub should_quit: bool,
+}
+
+fn clamp_sas_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_sas_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn min_sas_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+pub fn solid_scene_phase_name(phase: i32) -> str {
+    match phase {
+        0 => "active",
+        1 => "inactive",
+        2 => "background",
+        _ => "inactive",
+    }
+}
+
+pub fn solid_window_new(
+    id: str,
+    title: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    window_style: i32,
+) -> SolidWindowState {
+    let w = max_sas_f32(SOLID_WINDOW_MIN_WIDTH_DEFAULT, width)
+    let h = max_sas_f32(SOLID_WINDOW_MIN_HEIGHT_DEFAULT, height)
+    let cfg = vitro_spike.meta.default_solid_app_scene_config()
+    cfg.width = w
+    cfg.height = h
+    cfg.window_style = window_style
+    cfg.show_traffic_lights = window_style != SOLID_WINDOW_STYLE_PLAIN
+    SolidWindowState {
+        id: id.clone(),
+        title: title.clone(),
+        subtitle: "",
+        app_name: "Vitro Studio",
+        bundle_id: "dev.vitro.studio",
+        x: x,
+        y: y,
+        width: w,
+        height: h,
+        min_width: SOLID_WINDOW_MIN_WIDTH_DEFAULT,
+        min_height: SOLID_WINDOW_MIN_HEIGHT_DEFAULT,
+        max_width: 3840.0,
+        max_height: 2160.0,
+        cfg: cfg,
+        scene_phase: SOLID_SCENE_PHASE_ACTIVE,
+        prev_scene_phase: SOLID_SCENE_PHASE_ACTIVE,
+        is_key: true,
+        is_visible: true,
+        is_minimized: false,
+        is_zoomed: false,
+        saved_x: x,
+        saved_y: y,
+        saved_w: w,
+        saved_h: h,
+        traffic_hovered: 0,
+        traffic_pressed: 0,
+        use_custom_tint: false,
+        custom_tint_r: vitro_spike.solid_material.ACCENT_DARK_R,
+        custom_tint_g: vitro_spike.solid_material.ACCENT_DARK_G,
+        custom_tint_b: vitro_spike.solid_material.ACCENT_DARK_B,
+        font_family: 0,
+        title_scale: 0.94,
+        subtitle_scale: 0.78,
+        rtl: false,
+        shadow_enabled: true,
+        shadow_ambient_opacity: 0.14,
+        shadow_ambient_spread_px: 6.0,
+        shadow_ambient_offset_y_px: 6.0,
+        shadow_contact_opacity: 0.18,
+        shadow_contact_offset_y_px: 2.0,
+        damage_pad_px: 20.0,
+        use_custom_springs: false,
+        focus_spring_duration: 0.20,
+        focus_spring_bounce: 0.0,
+        present_spring_duration: 0.24,
+        present_spring_bounce: 0.10,
+        env: vitro_spike.solid_material.default_solid_env(),
+        focus_spring: vitro_spike.spring.preset_window_focus(1.0),
+        present_spring: vitro_spike.spring.preset_window_present(1.0),
+    }
+}
+
+pub fn solid_window_titlebar_height(win: SolidWindowState) -> f32 {
+    if win.cfg.window_style == SOLID_WINDOW_STYLE_PLAIN || win.cfg.window_style == SOLID_WINDOW_STYLE_HIDDEN_TITLE_BAR {
+        0.0
+    } else {
+        clamp_sas_f32(win.cfg.titlebar_height_px, 24.0, 52.0)
+    }
+}
+
+pub fn solid_window_safe_area(win: SolidWindowState) -> vitro_spike.layout.EdgeInsets {
+    vitro_spike.layout.EdgeInsets {
+        top: solid_window_titlebar_height(win),
+        leading: 0.0,
+        bottom: 0.0,
+        trailing: 0.0,
+    }
+}
+
+pub fn solid_window_content_rect(win: SolidWindowState) -> vitro_spike.layout.Rect {
+    let tb = solid_window_titlebar_height(win)
+    vitro_spike.layout.rect_make(win.x, win.y + tb, win.width, max_sas_f32(0.0, win.height - tb))
+}
+
+pub fn solid_window_concentric_inner_radius(win: SolidWindowState, inset_px: f32) -> f32 {
+    if win.cfg.window_style == SOLID_WINDOW_STYLE_PLAIN { return 0.0 }
+    let r = win.cfg.corner_radius - inset_px * 0.5
+    if r < 4.0 { 4.0 } else { r }
+}
+
+pub fn solid_window_resize(mut win: SolidWindowState, new_w: f32, new_h: f32) {
+    win.width = clamp_sas_f32(new_w, win.min_width, win.max_width)
+    win.height = clamp_sas_f32(new_h, win.min_height, win.max_height)
+    win.cfg.width = win.width
+    win.cfg.height = win.height
+}
+
+pub fn solid_window_set_phase(mut win: SolidWindowState, phase: i32) {
+    win.prev_scene_phase = win.scene_phase
+    win.scene_phase = phase
+    win.is_key = (phase == SOLID_SCENE_PHASE_ACTIVE)
+    vitro_spike.spring.retarget(mut win.focus_spring, if win.is_key { 1.0 } else { 0.0 })
+}
+
+pub fn solid_window_did_phase_change(win: SolidWindowState) -> bool {
+    win.scene_phase != win.prev_scene_phase
+}
+
+pub fn solid_window_is_animating(win: SolidWindowState) -> bool {
+    vitro_spike.spring.is_moving(win.focus_spring) || vitro_spike.spring.is_moving(win.present_spring)
+}
+
+pub fn solid_window_bounds(win: SolidWindowState) -> (f32, f32, f32, f32) {
+    (win.x, win.y, win.width, win.height)
+}
+
+pub fn solid_window_damage_rect(win: SolidWindowState) -> (f32, f32, f32, f32) {
+    let pad = max_sas_f32(10.0, win.damage_pad_px)
+    (win.x - pad, win.y - pad, win.width + pad * 2.0, win.height + pad * 2.0)
+}
+
+fn solid_traffic_light_center(win: SolidWindowState, idx: i32) -> (f32, f32) {
+    let tb_h = solid_window_titlebar_height(win)
+    let cy = win.y + if tb_h > 0.0 { tb_h * 0.5 } else { 18.0 }
+    let step: f32 = 20.0
+    if win.rtl {
+        (win.x + win.width - 18.0 - idx.to_f32() * step, cy)
+    } else {
+        (win.x + 18.0 + idx.to_f32() * step, cy)
+    }
+}
+
+pub fn update_solid_window(
+    mut win: SolidWindowState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) -> i32 {
+    win.env = env
+    win.prev_scene_phase = win.scene_phase
+    let action = SOLID_WINDOW_ACTION_NONE
+    if !win.is_visible || win.is_minimized {
+        return action
+    }
+
+    if win.cfg.show_traffic_lights {
+        let hit: i32 = 0
+        for i in 0..3 {
+            let (cx, cy) = solid_traffic_light_center(win, i.to_i32())
+            let dx = inp.mouse_x - cx
+            let dy = inp.mouse_y - cy
+            if dx * dx + dy * dy <= 64.0 {
+                hit = i.to_i32() + 1
+            }
+        }
+        win.traffic_hovered = hit
+        if inp.mouse_just_pressed != 0 && hit != 0 {
+            win.traffic_pressed = hit
+        }
+        if inp.mouse_just_released != 0 {
+            if win.traffic_pressed != 0 && win.traffic_pressed == hit {
+                if hit == 1 && win.cfg.closable {
+                    action = SOLID_WINDOW_ACTION_CLOSE
+                } else if hit == 2 && win.cfg.minimizable {
+                    action = SOLID_WINDOW_ACTION_MINIMIZE
+                    win.is_minimized = true
+                } else if hit == 3 && win.cfg.resizable {
+                    action = SOLID_WINDOW_ACTION_ZOOM
+                    if !win.is_zoomed {
+                        win.saved_x = win.x
+                        win.saved_y = win.y
+                        win.saved_w = win.width
+                        win.saved_h = win.height
+                        win.is_zoomed = true
+                    } else {
+                        win.x = win.saved_x
+                        win.y = win.saved_y
+                        win.width = win.saved_w
+                        win.height = win.saved_h
+                        win.is_zoomed = false
+                    }
+                    if !env.reduce_motion {
+                        win.present_spring.value = 0.95
+                        vitro_spike.spring.retarget(mut win.present_spring, 1.0)
+                    }
+                }
+            }
+            win.traffic_pressed = 0
+        }
+    }
+
+    let f_dur = if win.use_custom_springs { win.focus_spring_duration } else { 0.20 }
+    let f_bnc = if win.use_custom_springs { win.focus_spring_bounce } else { 0.0 }
+    let p_dur = if win.use_custom_springs { win.present_spring_duration } else { 0.24 }
+    let p_bnc = if win.use_custom_springs { win.present_spring_bounce } else { 0.10 }
+    vitro_spike.spring.retune_accessible(mut win.focus_spring, f_dur, f_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut win.present_spring, p_dur, p_bnc, env.reduce_motion)
+    vitro_spike.spring.retarget(mut win.focus_spring, if win.is_key { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut win.present_spring, if win.is_visible && !win.is_minimized { 1.0 } else { 0.0 })
+    vitro_spike.spring.step(mut win.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut win.present_spring, inp.dt_sec)
+    action
+}
+
+pub fn draw_solid_window_chrome(
+    win: SolidWindowState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    if !win.is_visible || win.is_minimized {
+        return
+    }
+    vitro_spike.meta.register_node(mut reg, win.id, "SolidWindow", win.x, win.y, win.width, win.height)
+
+    let tok = vitro_spike.solid_material.resolve_solid_app_scene_tokens(
+        win.cfg.solid_variant, win.use_custom_tint,
+        win.custom_tint_r, win.custom_tint_g, win.custom_tint_b,
+        win.is_key, env,
+    )
+    let rad = if win.cfg.window_style == SOLID_WINDOW_STYLE_PLAIN { 0.0 } else { win.cfg.corner_radius }
+    let fv = clamp_sas_f32(win.focus_spring.value, 0.0, 1.0)
+
+    if win.cfg.solid_enabled {
+        if win.shadow_enabled && tok.has_shadow {
+            let key_mult: f32 = 0.65 + 0.35 * fv
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                win.x, win.y, win.width, win.height, rad, 0.0, 0.0, false, env,
+                win.shadow_enabled,
+                win.shadow_ambient_opacity * key_mult, win.shadow_ambient_spread_px, win.shadow_ambient_offset_y_px,
+                win.shadow_contact_opacity * key_mult, win.shadow_contact_offset_y_px,
+            )
+        }
+
+        // 100% opaque macOS Sequoia window body
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: win.x, y: win.y, w: win.width, h: win.height, radius: rad,
+            r: tok.body_r, g: tok.body_g, b: tok.body_b, a: tok.body_a,
+            border_px: tok.border_px * win.cfg.border_width_px,
+            br: tok.border_r, bg: tok.border_g, bb: tok.border_b, ba: tok.border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 100% opaque macOS Sequoia TitleBar strip (vibrancy-free, zero push_pill)
+    let tb_h = solid_window_titlebar_height(win)
+    if tb_h > 0.0 {
+        if win.cfg.solid_enabled {
+            let tb_rad = min_sas_f32(rad, tb_h * 0.5)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: win.x + 1.0, y: win.y + 1.0, w: win.width - 2.0, h: tb_h, radius: tb_rad,
+                r: tok.titlebar_r, g: tok.titlebar_g, b: tok.titlebar_b, a: tok.titlebar_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            // Square off bottom edge of TitleBar strip so it joins cleanly with window body
+            if tb_h > tb_rad + 2.0 {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: win.x + 1.0, y: win.y + tb_h - tb_rad, w: win.width - 2.0, h: tb_rad + 1.0, radius: 0.0,
+                    r: tok.titlebar_r, g: tok.titlebar_g, b: tok.titlebar_b, a: tok.titlebar_a,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+            // Subtle 1px dark-mode Sequoia top highlight
+            let hi_a = min_sas_f32(tok.top_highlight_a, win.cfg.top_highlight_alpha)
+            if hi_a > 0.005 && win.width > rad * 2.0 + 4.0 {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: win.x + rad * 0.5, y: win.y + 1.0, w: win.width - rad, h: 1.0, radius: 0.5,
+                    r: 1.0, g: 1.0, b: 1.0, a: hi_a,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+        if win.cfg.show_titlebar_divider {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: win.x + 1.0, y: win.y + tb_h, w: win.width - 2.0, h: 1.0, radius: 0.0,
+                r: tok.divider_r, g: tok.divider_g, b: tok.divider_b, a: tok.divider_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+
+        vitro_spike.host.VitroHost.set_font_family(win.font_family)
+        let title_a = 0.60 + 0.36 * fv
+        let has_sub = win.subtitle.len() > 0
+        let tw = vitro_spike.font_metrics.measure_text_width_for(win.font_family, win.title_scale, win.title)
+        let tx = win.x + max_sas_f32(84.0, (win.width - tw) * 0.5)
+        let ty = if has_sub { win.y + 5.0 } else { win.y + (tb_h - 14.0) * 0.5 }
+        vitro_spike.host.draw_text(tx, ty, win.title_scale, win.title, tok.fg_r, tok.fg_g, tok.fg_b, title_a)
+        if has_sub {
+            let sw = vitro_spike.font_metrics.measure_text_width_for(win.font_family, win.subtitle_scale, win.subtitle)
+            let sx = win.x + max_sas_f32(84.0, (win.width - sw) * 0.5)
+            vitro_spike.host.draw_text(sx, win.y + 19.0, win.subtitle_scale, win.subtitle, tok.sub_r, tok.sub_g, tok.sub_b, title_a * 0.80)
+        }
+    }
+
+    // macOS Sequoia traffic lights (active RGB / inactive desaturated graphite)
+    if win.cfg.show_traffic_lights {
+        let dim_inactive = !win.is_key && win.traffic_hovered == 0
+        let light = vitro_spike.solid_material.is_light_appearance(env)
+        for i in 0..3 {
+            let idx = i.to_i32()
+            let (cx, cy) = solid_traffic_light_center(win, idx)
+            let is_pressed = win.traffic_pressed == idx + 1
+            let press_dark: f32 = if is_pressed { 0.78 } else { 1.0 }
+            let dim_c: f32 = if light { 0.76 } else { 0.34 }
+            let cr: f32 = (if dim_inactive { dim_c } else if i == 0 { 1.000 } else if i == 1 { 0.996 } else { 0.157 }) * press_dark
+            let cg: f32 = (if dim_inactive { dim_c } else if i == 0 { 0.373 } else if i == 1 { 0.737 } else { 0.784 }) * press_dark
+            let cb: f32 = (if dim_inactive { dim_c + 0.02 } else if i == 0 { 0.341 } else if i == 1 { 0.180 } else { 0.251 }) * press_dark
+            let d: f32 = 12.0
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cx - d * 0.5, y: cy - d * 0.5, w: d, h: d, radius: d * 0.5,
+                r: cr, g: cg, b: cb, a: 1.0,
+                border_px: 0.75, br: 0.0, bg: 0.0, bb: 0.0, ba: if dim_inactive { 0.14 } else { 0.22 },
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+}
+
+// --- SolidAppState Multi-Window Coordinator ---
+pub fn solid_app_new(app_name: str, bundle_id: str) -> SolidAppState {
+    let wins: Vec<SolidWindowState> = []
+    SolidAppState {
+        app_name: app_name.clone(),
+        bundle_id: bundle_id.clone(),
+        windows: wins,
+        active_window_index: -1,
+        global_phase: SOLID_SCENE_PHASE_ACTIVE,
+        env: vitro_spike.solid_material.default_solid_env(),
+        frame_count: 0,
+        should_quit: false,
+    }
+}
+
+pub fn solid_app_add_window(mut app: SolidAppState, win: SolidWindowState) -> i32 {
+    let idx = app.windows.len().to_i32()
+    app.windows.push(win.clone())
+    app.active_window_index = idx
+    idx
+}
+
+pub fn solid_app_focus_window(mut app: SolidAppState, index: i32) {
+    let n = app.windows.len().to_i32()
+    if index < 0 || index >= n { return }
+    app.active_window_index = index
+    for i in 0..n {
+        let w = app.windows[i.to_u64()].clone()
+        solid_window_set_phase(mut w, if i == index { SOLID_SCENE_PHASE_ACTIVE } else { SOLID_SCENE_PHASE_INACTIVE })
+        app.windows[i.to_u64()] = w
+    }
+}
+
+pub fn solid_app_set_global_phase(mut app: SolidAppState, phase: i32) {
+    app.global_phase = phase
+    let n = app.windows.len().to_i32()
+    for i in 0..n {
+        let w = app.windows[i.to_u64()].clone()
+        let wp = if phase == SOLID_SCENE_PHASE_ACTIVE {
+            if i == app.active_window_index { SOLID_SCENE_PHASE_ACTIVE } else { SOLID_SCENE_PHASE_INACTIVE }
+        } else { phase }
+        solid_window_set_phase(mut w, wp)
+        app.windows[i.to_u64()] = w
+    }
+}
+
+pub fn solid_app_set_env(mut app: SolidAppState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    app.env = env
+}
+
+pub fn solid_app_update(mut app: SolidAppState, inp: vitro_spike.host.VitroInput) {
+    app.frame_count += 1
+    if inp.should_close != 0 {
+        app.should_quit = true
+    }
+    let n = app.windows.len().to_i32()
+    for i in 0..n {
+        let w = app.windows[i.to_u64()].clone()
+        let act = update_solid_window(mut w, inp, app.env)
+        if act == SOLID_WINDOW_ACTION_CLOSE {
+            w.is_visible = false
+        }
+        app.windows[i.to_u64()] = w
+    }
+}
+
+pub fn solid_app_is_animating(app: SolidAppState) -> bool {
+    let n = app.windows.len().to_i32()
+    for i in 0..n {
+        if solid_window_is_animating(app.windows[i.to_u64()]) { return true }
+    }
+    false
+}
+
+pub fn solid_app_damage_rect(app: SolidAppState) -> (f32, f32, f32, f32) {
+    let has_any = false
+    let acc = vitro_spike.layout.rect_make(0.0, 0.0, 0.0, 0.0)
+    let n = app.windows.len().to_i32()
+    for i in 0..n {
+        let w = app.windows[i.to_u64()].clone()
+        if w.is_visible && !w.is_minimized {
+            let (dx, dy, dw, dh) = solid_window_damage_rect(w)
+            let r = vitro_spike.layout.rect_make(dx, dy, dw, dh)
+            acc = if !has_any { r } else { vitro_spike.layout.rect_union(acc, r) }
+            has_any = true
+        }
+    }
+    (acc.x, acc.y, acc.width, acc.height)
+}
+
+pub fn solid_app_a11y_role() -> str {
+    "window"
+}
+
+pub fn solid_app_a11y_summary(app: SolidAppState) -> str {
+    let phase = solid_scene_phase_name(app.global_phase)
+    let cnt = app.windows.len().to_i32()
+    "${app.app_name} (${phase}, ${cnt} windows)"
+}
+
+// --- Unity-Style EditorProps & JSON Bridges ---
+pub fn solid_app_scene_to_editor_props(win: SolidWindowState) -> vitro_spike.meta.SolidAppSceneEditorProps {
+    vitro_spike.meta.SolidAppSceneEditorProps {
+        width: win.width,
+        height: win.height,
+        min_width: win.min_width,
+        min_height: win.min_height,
+        max_width: win.max_width,
+        max_height: win.max_height,
+        corner_radius: win.cfg.corner_radius,
+        titlebar_height_px: win.cfg.titlebar_height_px,
+        window_style: win.cfg.window_style,
+        scene_phase: win.scene_phase,
+        resizable: win.cfg.resizable,
+        closable: win.cfg.closable,
+        minimizable: win.cfg.minimizable,
+        show_traffic_lights: win.cfg.show_traffic_lights,
+        show_titlebar_divider: win.cfg.show_titlebar_divider,
+        title: win.title.clone(),
+        subtitle: win.subtitle.clone(),
+        app_name: win.app_name.clone(),
+        bundle_id: win.bundle_id.clone(),
+        solid_variant: win.cfg.solid_variant,
+        solid_enabled: win.cfg.solid_enabled,
+        border_width_px: win.cfg.border_width_px,
+        border_opacity: win.cfg.border_opacity,
+        top_highlight_alpha: win.cfg.top_highlight_alpha,
+        use_custom_tint: win.use_custom_tint,
+        custom_tint_r: win.custom_tint_r,
+        custom_tint_g: win.custom_tint_g,
+        custom_tint_b: win.custom_tint_b,
+        font_family: win.font_family,
+        title_scale: win.title_scale,
+        subtitle_scale: win.subtitle_scale,
+        is_key: win.is_key,
+        is_visible: win.is_visible,
+        is_minimized: win.is_minimized,
+        is_zoomed: win.is_zoomed,
+        traffic_hovered: win.traffic_hovered,
+        traffic_pressed: win.traffic_pressed,
+        should_quit: false,
+        use_custom_springs: win.use_custom_springs,
+        focus_spring_duration: win.focus_spring_duration,
+        focus_spring_bounce: win.focus_spring_bounce,
+        present_spring_duration: win.present_spring_duration,
+        present_spring_bounce: win.present_spring_bounce,
+        shadow_enabled: win.shadow_enabled,
+        shadow_ambient_opacity: win.shadow_ambient_opacity,
+        shadow_ambient_spread_px: win.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: win.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: win.shadow_contact_opacity,
+        shadow_contact_offset_y_px: win.shadow_contact_offset_y_px,
+        rtl: win.rtl,
+        backdrop_luma: win.env.backdrop_luma,
+        reduce_transparency: win.env.reduce_transparency,
+        increase_contrast: win.env.increase_contrast,
+        reduce_motion: win.env.reduce_motion,
+        x: win.x,
+        y: win.y,
+        damage_pad_px: win.damage_pad_px,
+    }
+}
+
+pub fn solid_app_scene_apply_editor_props(
+    mut win: SolidWindowState,
+    p: vitro_spike.meta.SolidAppSceneEditorProps,
+) {
+    win.width = clamp_sas_f32(p.width, p.min_width, p.max_width)
+    win.height = clamp_sas_f32(p.height, p.min_height, p.max_height)
+    win.min_width = p.min_width
+    win.min_height = p.min_height
+    win.max_width = p.max_width
+    win.max_height = p.max_height
+    win.cfg.width = win.width
+    win.cfg.height = win.height
+    win.cfg.corner_radius = p.corner_radius
+    win.cfg.titlebar_height_px = p.titlebar_height_px
+    win.cfg.window_style = p.window_style
+    win.scene_phase = p.scene_phase
+    win.cfg.resizable = p.resizable
+    win.cfg.closable = p.closable
+    win.cfg.minimizable = p.minimizable
+    win.cfg.show_traffic_lights = p.show_traffic_lights
+    win.cfg.show_titlebar_divider = p.show_titlebar_divider
+    win.title = p.title.clone()
+    win.subtitle = p.subtitle.clone()
+    win.app_name = p.app_name.clone()
+    win.bundle_id = p.bundle_id.clone()
+    win.cfg.solid_variant = p.solid_variant
+    win.cfg.solid_enabled = p.solid_enabled
+    win.cfg.border_width_px = p.border_width_px
+    win.cfg.border_opacity = p.border_opacity
+    win.cfg.top_highlight_alpha = p.top_highlight_alpha
+    win.use_custom_tint = p.use_custom_tint
+    win.custom_tint_r = p.custom_tint_r
+    win.custom_tint_g = p.custom_tint_g
+    win.custom_tint_b = p.custom_tint_b
+    win.font_family = p.font_family
+    win.title_scale = p.title_scale
+    win.subtitle_scale = p.subtitle_scale
+    win.is_key = p.is_key
+    win.is_visible = p.is_visible
+    win.is_minimized = p.is_minimized
+    win.is_zoomed = p.is_zoomed
+    win.traffic_hovered = p.traffic_hovered
+    win.traffic_pressed = p.traffic_pressed
+    win.use_custom_springs = p.use_custom_springs
+    win.focus_spring_duration = p.focus_spring_duration
+    win.focus_spring_bounce = p.focus_spring_bounce
+    win.present_spring_duration = p.present_spring_duration
+    win.present_spring_bounce = p.present_spring_bounce
+    win.shadow_enabled = p.shadow_enabled
+    win.shadow_ambient_opacity = p.shadow_ambient_opacity
+    win.shadow_ambient_spread_px = p.shadow_ambient_spread_px
+    win.shadow_ambient_offset_y_px = p.shadow_ambient_offset_y_px
+    win.shadow_contact_opacity = p.shadow_contact_opacity
+    win.shadow_contact_offset_y_px = p.shadow_contact_offset_y_px
+    win.rtl = p.rtl
+    win.env.backdrop_luma = p.backdrop_luma
+    win.env.reduce_transparency = p.reduce_transparency
+    win.env.increase_contrast = p.increase_contrast
+    win.env.reduce_motion = p.reduce_motion
+    win.x = p.x
+    win.y = p.y
+    win.damage_pad_px = p.damage_pad_px
+}
+
+pub fn solid_app_scene_from_editor_props(id: str, p: vitro_spike.meta.SolidAppSceneEditorProps) -> SolidWindowState {
+    let win = solid_window_new(id, p.title, p.x, p.y, p.width, p.height, p.window_style)
+    solid_app_scene_apply_editor_props(mut win, p)
+    win
+}
+
+pub fn solid_app_scene_get_editor_prop(win: SolidWindowState, key: str) -> f32 {
+    vitro_spike.meta.get_solid_app_scene_editor_prop(solid_app_scene_to_editor_props(win), key)
+}
+
+pub fn solid_app_scene_set_editor_prop(mut win: SolidWindowState, key: str, val: f32) -> bool {
+    let p = solid_app_scene_to_editor_props(win)
+    let ok = vitro_spike.meta.set_solid_app_scene_editor_prop(mut p, key, val)
+    if ok { solid_app_scene_apply_editor_props(mut win, p) }
+    ok
+}
+
+pub fn solid_app_scene_get_editor_str(win: SolidWindowState, key: str) -> str {
+    vitro_spike.meta.get_solid_app_scene_editor_str(solid_app_scene_to_editor_props(win), key)
+}
+
+pub fn solid_app_scene_set_editor_str(mut win: SolidWindowState, key: str, val: str) -> bool {
+    let p = solid_app_scene_to_editor_props(win)
+    let ok = vitro_spike.meta.set_solid_app_scene_editor_str(mut p, key, val)
+    if ok { solid_app_scene_apply_editor_props(mut win, p) }
+    ok
+}
+
+pub fn solid_app_scene_editor_props_json(win: SolidWindowState) -> str {
+    vitro_spike.meta.dump_solid_app_scene_editor_props_json(solid_app_scene_to_editor_props(win))
+}
+
+pub fn solid_app_scene_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_app_scene_meta_json()
+}

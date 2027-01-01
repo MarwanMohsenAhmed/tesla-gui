@@ -1,0 +1,773 @@
+namespace vitro_spike.solid_scroll_view
+
+// Catalog Round 8 Stage 4 — Component #5: SolidScrollView (Separate macOS Sequoia Solid Twin)
+// 100% opaque macOS Sequoia (macOS 15) / iOS 18 scrollable viewport:
+// - 4 semantic variants: Default, Elevated, Prominent, Plain.
+// - Axes: Vertical (0), Horizontal (1), Both (2) with drag-to-scroll, momentum throw,
+//   rubber-band overdrag, paging/viewAligned snapping, and keyboard navigation.
+// - Vibrancy-free: ZERO VitroHost.push_pill passes, ZERO Tahoe refractive ScrollEdgeEffect blur
+//   veils, ZERO GlassEffectContainer smooth-min. Replaces refractive edge blur with authentic
+//   macOS Sequoia crisp 1px scroll-edge separator hairlines + subtle 3px opaque depth cue.
+// - Sequoia overlay scroller thumb & optional opaque track (RTL-aware, hover expand, draggable),
+//   inactive-window desaturation, SolidAppearanceEnv A11y, tight damage rect, and full
+//   SolidScrollViewEditorProps + JSON bridges.
+
+pub const SOLID_SCROLL_AXIS_VERTICAL: i32 = 0
+pub const SOLID_SCROLL_AXIS_HORIZONTAL: i32 = 1
+pub const SOLID_SCROLL_AXIS_BOTH: i32 = 2
+
+pub const SOLID_INDICATOR_AUTOMATIC: i32 = 0
+pub const SOLID_INDICATOR_VISIBLE: i32 = 1
+pub const SOLID_INDICATOR_HIDDEN: i32 = 2
+
+pub const SOLID_SCROLL_MIN_DIM: f32 = 48.0
+pub const SOLID_SCROLL_INDICATOR_FADE_DELAY_SEC: f32 = 1.15
+pub const SOLID_SCROLL_KEYBOARD_STEP_PX: f32 = 36.0
+
+pub struct SolidScrollViewState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub content_width: f32,
+    pub content_height: f32,
+    pub cfg: vitro_spike.meta.SolidScrollViewConfig,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub vel_x: f32,
+    pub vel_y: f32,
+    pub dragging_content: bool,
+    pub dragging_v_thumb: bool,
+    pub dragging_h_thumb: bool,
+    pub drag_last_x: f32,
+    pub drag_last_y: f32,
+    pub hovered: bool,
+    pub v_thumb_hovered: bool,
+    pub h_thumb_hovered: bool,
+    pub focused: bool,
+    pub window_active: bool,
+    pub rtl: bool,
+    pub indicator_idle_sec: f32,
+    pub paging_step_x: f32,
+    pub paging_step_y: f32,
+    pub keyboard_step_px: f32,
+    pub wheel_multiplier: f32,
+    pub clips_to_bounds: bool,
+    pub edge_shadow_enabled: bool,
+    pub top_edge_hidden: bool,
+    pub bottom_edge_hidden: bool,
+    pub edge_ramp_distance_px: f32,
+    pub thumb_width_px: f32,
+    pub thumb_hover_width_px: f32,
+    pub indicator_inset_px: f32,
+    pub indicator_fade_delay_sec: f32,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub damage_pad_px: f32,
+    pub use_custom_springs: bool,
+    pub bounce_spring_duration: f32,
+    pub bounce_spring_bounce: f32,
+    pub indicator_spring_duration: f32,
+    pub indicator_spring_bounce: f32,
+    pub focus_spring_duration: f32,
+    pub focus_spring_bounce: f32,
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+    pub scroll_x_spring: vitro_spike.spring.Spring1D,
+    pub scroll_y_spring: vitro_spike.spring.Spring1D,
+    pub indicator_alpha_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+}
+
+fn clamp_ssv_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_ssv_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn min_ssv_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn abs_ssv_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+pub fn solid_scroll_view_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    content_width: f32,
+    content_height: f32,
+    axes: i32,
+) -> SolidScrollViewState {
+    let w = max_ssv_f32(SOLID_SCROLL_MIN_DIM, width)
+    let h = max_ssv_f32(SOLID_SCROLL_MIN_DIM, height)
+    let cfg = vitro_spike.meta.default_solid_scroll_view_config()
+    cfg.width = w
+    cfg.height = h
+    cfg.axes = axes
+    SolidScrollViewState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: w,
+        height: h,
+        content_width: max_ssv_f32(w, content_width),
+        content_height: max_ssv_f32(h, content_height),
+        cfg: cfg,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        vel_x: 0.0,
+        vel_y: 0.0,
+        dragging_content: false,
+        dragging_v_thumb: false,
+        dragging_h_thumb: false,
+        drag_last_x: 0.0,
+        drag_last_y: 0.0,
+        hovered: false,
+        v_thumb_hovered: false,
+        h_thumb_hovered: false,
+        focused: false,
+        window_active: true,
+        rtl: false,
+        indicator_idle_sec: SOLID_SCROLL_INDICATOR_FADE_DELAY_SEC,
+        paging_step_x: 0.0,
+        paging_step_y: 0.0,
+        keyboard_step_px: SOLID_SCROLL_KEYBOARD_STEP_PX,
+        wheel_multiplier: 1.0,
+        clips_to_bounds: true,
+        edge_shadow_enabled: true,
+        top_edge_hidden: false,
+        bottom_edge_hidden: false,
+        edge_ramp_distance_px: 24.0,
+        thumb_width_px: 6.0,
+        thumb_hover_width_px: 8.5,
+        indicator_inset_px: 3.0,
+        indicator_fade_delay_sec: SOLID_SCROLL_INDICATOR_FADE_DELAY_SEC,
+        use_custom_tint: false,
+        custom_tint_r: vitro_spike.solid_material.ACCENT_DARK_R,
+        custom_tint_g: vitro_spike.solid_material.ACCENT_DARK_G,
+        custom_tint_b: vitro_spike.solid_material.ACCENT_DARK_B,
+        damage_pad_px: 12.0,
+        use_custom_springs: false,
+        bounce_spring_duration: 0.34,
+        bounce_spring_bounce: 0.08,
+        indicator_spring_duration: 0.22,
+        indicator_spring_bounce: 0.0,
+        focus_spring_duration: 0.18,
+        focus_spring_bounce: 0.0,
+        env: vitro_spike.solid_material.default_solid_env(),
+        scroll_x_spring: vitro_spike.spring.preset_scroll_bounce(0.0),
+        scroll_y_spring: vitro_spike.spring.preset_scroll_bounce(0.0),
+        indicator_alpha_spring: vitro_spike.spring.preset_scroll_indicator(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+    }
+}
+
+pub fn solid_scroll_max_x(sv: SolidScrollViewState) -> f32 {
+    if sv.cfg.axes == SOLID_SCROLL_AXIS_VERTICAL { return 0.0 }
+    max_ssv_f32(0.0, sv.content_width - sv.width)
+}
+
+pub fn solid_scroll_max_y(sv: SolidScrollViewState) -> f32 {
+    if sv.cfg.axes == SOLID_SCROLL_AXIS_HORIZONTAL { return 0.0 }
+    max_ssv_f32(0.0, sv.content_height - sv.height)
+}
+
+pub fn solid_rubber_band_offset(overdrag: f32, dim: f32) -> f32 {
+    let d = max_ssv_f32(1.0, dim)
+    let a = abs_ssv_f32(overdrag)
+    let c: f32 = 0.55
+    let res = (a * d * c) / (d + c * a)
+    if overdrag < 0.0 { 0.0 - res } else { res }
+}
+
+pub fn solid_scroll_to_offset(mut sv: SolidScrollViewState, target_x: f32, target_y: f32, animated: bool) {
+    let cx = clamp_ssv_f32(target_x, 0.0, solid_scroll_max_x(sv))
+    let cy = clamp_ssv_f32(target_y, 0.0, solid_scroll_max_y(sv))
+    if animated {
+        vitro_spike.spring.retarget(mut sv.scroll_x_spring, cx)
+        vitro_spike.spring.retarget(mut sv.scroll_y_spring, cy)
+    } else {
+        sv.offset_x = cx
+        sv.offset_y = cy
+        sv.scroll_x_spring.value = cx
+        sv.scroll_x_spring.target = cx
+        sv.scroll_x_spring.velocity = 0.0
+        sv.scroll_y_spring.value = cy
+        sv.scroll_y_spring.target = cy
+        sv.scroll_y_spring.velocity = 0.0
+    }
+    sv.indicator_idle_sec = 0.0
+}
+
+pub fn solid_scroll_ensure_visible(mut sv: SolidScrollViewState, rx: f32, ry: f32, rw: f32, rh: f32, pad: f32) {
+    let nx = sv.offset_x
+    let ny = sv.offset_y
+    if sv.cfg.axes != SOLID_SCROLL_AXIS_VERTICAL {
+        if rx - pad < nx { nx = rx - pad }
+        else if rx + rw + pad > nx + sv.width { nx = rx + rw + pad - sv.width }
+    }
+    if sv.cfg.axes != SOLID_SCROLL_AXIS_HORIZONTAL {
+        if ry - pad < ny { ny = ry - pad }
+        else if ry + rh + pad > ny + sv.height { ny = ry + rh + pad - sv.height }
+    }
+    solid_scroll_to_offset(mut sv, nx, ny, true)
+}
+
+pub fn solid_scroll_v_thumb_rect(sv: SolidScrollViewState) -> (f32, f32, f32, f32) {
+    let max_y = solid_scroll_max_y(sv)
+    if max_y <= 0.5 { return (0.0, 0.0, 0.0, 0.0) }
+    let track_pad: f32 = 4.0
+    let track_h = max_ssv_f32(16.0, sv.height - track_pad * 2.0)
+    let ratio = clamp_ssv_f32(sv.height / max_ssv_f32(sv.height, sv.content_height), 0.12, 1.0)
+    let over_y: f32 = if sv.offset_y < 0.0 { 0.0 - sv.offset_y } else if sv.offset_y > max_y { sv.offset_y - max_y } else { 0.0 }
+    let shrink = clamp_ssv_f32(1.0 - (over_y / max_ssv_f32(sv.height, 1.0)) * 0.65, 0.45, 1.0)
+    let thumb_h = max_ssv_f32(18.0, track_h * ratio * shrink)
+    let t = clamp_ssv_f32(sv.offset_y / max_y, 0.0, 1.0)
+    let thumb_w: f32 = if sv.v_thumb_hovered || sv.dragging_v_thumb { sv.thumb_hover_width_px } else { sv.thumb_width_px }
+    let tx = if sv.rtl { sv.x + sv.indicator_inset_px } else { sv.x + sv.width - thumb_w - sv.indicator_inset_px }
+    let ty = sv.y + track_pad + t * (track_h - thumb_h)
+    (tx, ty, thumb_w, thumb_h)
+}
+
+pub fn solid_scroll_h_thumb_rect(sv: SolidScrollViewState) -> (f32, f32, f32, f32) {
+    let max_x = solid_scroll_max_x(sv)
+    if max_x <= 0.5 { return (0.0, 0.0, 0.0, 0.0) }
+    let track_pad: f32 = 4.0
+    let track_w = max_ssv_f32(16.0, sv.width - track_pad * 2.0)
+    let ratio = clamp_ssv_f32(sv.width / max_ssv_f32(sv.width, sv.content_width), 0.12, 1.0)
+    let over_x: f32 = if sv.offset_x < 0.0 { 0.0 - sv.offset_x } else if sv.offset_x > max_x { sv.offset_x - max_x } else { 0.0 }
+    let shrink = clamp_ssv_f32(1.0 - (over_x / max_ssv_f32(sv.width, 1.0)) * 0.65, 0.45, 1.0)
+    let thumb_w = max_ssv_f32(18.0, track_w * ratio * shrink)
+    let t = clamp_ssv_f32(sv.offset_x / max_x, 0.0, 1.0)
+    let thumb_h: f32 = if sv.h_thumb_hovered || sv.dragging_h_thumb { sv.thumb_hover_width_px } else { sv.thumb_width_px }
+    let tx = sv.x + track_pad + t * (track_w - thumb_w)
+    let ty = sv.y + sv.height - thumb_h - sv.indicator_inset_px
+    (tx, ty, thumb_w, thumb_h)
+}
+
+pub fn solid_scroll_view_bounds(sv: SolidScrollViewState) -> (f32, f32, f32, f32) {
+    (sv.x, sv.y, sv.width, sv.height)
+}
+
+pub fn solid_scroll_view_is_animating(sv: SolidScrollViewState) -> bool {
+    sv.dragging_content
+        || sv.dragging_v_thumb
+        || sv.dragging_h_thumb
+        || abs_ssv_f32(sv.vel_x) > 1.0
+        || abs_ssv_f32(sv.vel_y) > 1.0
+        || vitro_spike.spring.is_moving(sv.scroll_x_spring)
+        || vitro_spike.spring.is_moving(sv.scroll_y_spring)
+        || vitro_spike.spring.is_moving(sv.indicator_alpha_spring)
+        || vitro_spike.spring.is_moving(sv.focus_spring)
+}
+
+pub fn solid_scroll_view_damage_rect(sv: SolidScrollViewState) -> (f32, f32, f32, f32) {
+    let pad = max_ssv_f32(8.0, sv.damage_pad_px) + if sv.focus_spring.value > 0.01 { 6.0 } else { 0.0 }
+    (sv.x - pad, sv.y - pad, sv.width + pad * 2.0, sv.height + pad * 2.0)
+}
+
+pub fn solid_scroll_edge_intensity(sv: SolidScrollViewState, edge: i32) -> f32 {
+    let ramp = max_ssv_f32(8.0, sv.edge_ramp_distance_px)
+    let max_x = solid_scroll_max_x(sv)
+    let max_y = solid_scroll_max_y(sv)
+    if edge == 0 {
+        if max_y <= 0.5 || sv.offset_y <= 0.5 { 0.0 } else { clamp_ssv_f32(sv.offset_y / ramp, 0.0, 1.0) }
+    } else if edge == 1 {
+        let rem = max_y - sv.offset_y
+        if max_y <= 0.5 || rem <= 0.5 { 0.0 } else { clamp_ssv_f32(rem / ramp, 0.0, 1.0) }
+    } else if edge == 2 {
+        if max_x <= 0.5 || sv.offset_x <= 0.5 { 0.0 } else { clamp_ssv_f32(sv.offset_x / ramp, 0.0, 1.0) }
+    } else {
+        let rem = max_x - sv.offset_x
+        if max_x <= 0.5 || rem <= 0.5 { 0.0 } else { clamp_ssv_f32(rem / ramp, 0.0, 1.0) }
+    }
+}
+
+pub fn update_solid_scroll_view(
+    mut sv: SolidScrollViewState,
+    inp: vitro_spike.host.VitroInput,
+    wheel_dx: f32,
+    wheel_dy: f32,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) {
+    sv.env = env
+    let dt = clamp_ssv_f32(inp.dt_sec, 0.001, 0.05)
+    let max_x = solid_scroll_max_x(sv)
+    let max_y = solid_scroll_max_y(sv)
+    let inside = inp.mouse_x >= sv.x && inp.mouse_x <= sv.x + sv.width && inp.mouse_y >= sv.y && inp.mouse_y <= sv.y + sv.height
+    sv.hovered = inside && !sv.cfg.disabled
+
+    let (vx, vy, vw, vh) = solid_scroll_v_thumb_rect(sv)
+    let (hx, hy, hw, hh) = solid_scroll_h_thumb_rect(sv)
+    sv.v_thumb_hovered = vw > 0.0 && inp.mouse_x >= vx - 4.0 && inp.mouse_x <= vx + vw + 4.0 && inp.mouse_y >= vy - 2.0 && inp.mouse_y <= vy + vh + 2.0
+    sv.h_thumb_hovered = hw > 0.0 && inp.mouse_x >= hx - 2.0 && inp.mouse_x <= hx + hw + 2.0 && inp.mouse_y >= hy - 4.0 && inp.mouse_y <= hy + hh + 4.0
+
+    let scrolled_now = false
+    let wdx = wheel_dx * sv.wheel_multiplier
+    let wdy = wheel_dy * sv.wheel_multiplier
+
+    if !sv.cfg.disabled {
+        if inside && (abs_ssv_f32(wdx) > 0.01 || abs_ssv_f32(wdy) > 0.01) {
+            if sv.cfg.axes != SOLID_SCROLL_AXIS_VERTICAL {
+                let nx = clamp_ssv_f32(sv.scroll_x_spring.target + wdx, 0.0, max_x)
+                vitro_spike.spring.retarget(mut sv.scroll_x_spring, nx)
+            }
+            if sv.cfg.axes != SOLID_SCROLL_AXIS_HORIZONTAL {
+                let ny = clamp_ssv_f32(sv.scroll_y_spring.target + wdy, 0.0, max_y)
+                vitro_spike.spring.retarget(mut sv.scroll_y_spring, ny)
+            }
+            scrolled_now = true
+        }
+
+        if inp.mouse_just_pressed != 0 {
+            if sv.v_thumb_hovered {
+                sv.dragging_v_thumb = true
+                sv.drag_last_y = inp.mouse_y
+                sv.focused = true
+            } else if sv.h_thumb_hovered {
+                sv.dragging_h_thumb = true
+                sv.drag_last_x = inp.mouse_x
+                sv.focused = true
+            } else if inside {
+                sv.dragging_content = true
+                sv.drag_last_x = inp.mouse_x
+                sv.drag_last_y = inp.mouse_y
+                sv.vel_x = 0.0
+                sv.vel_y = 0.0
+                sv.focused = true
+            } else {
+                sv.focused = false
+            }
+        }
+
+        if inp.mouse_down != 0 {
+            if sv.dragging_v_thumb && max_y > 0.0 {
+                let dy = inp.mouse_y - sv.drag_last_y
+                sv.drag_last_y = inp.mouse_y
+                let track_span = max_ssv_f32(1.0, sv.height - 8.0 - vh)
+                let ny = clamp_ssv_f32(sv.offset_y + (dy / track_span) * max_y, 0.0, max_y)
+                solid_scroll_to_offset(mut sv, sv.offset_x, ny, false)
+                scrolled_now = true
+            } else if sv.dragging_h_thumb && max_x > 0.0 {
+                let dx = inp.mouse_x - sv.drag_last_x
+                sv.drag_last_x = inp.mouse_x
+                let track_span = max_ssv_f32(1.0, sv.width - 8.0 - hw)
+                let nx = clamp_ssv_f32(sv.offset_x + (dx / track_span) * max_x, 0.0, max_x)
+                solid_scroll_to_offset(mut sv, nx, sv.offset_y, false)
+                scrolled_now = true
+            } else if sv.dragging_content {
+                let dx = sv.drag_last_x - inp.mouse_x
+                let dy = sv.drag_last_y - inp.mouse_y
+                sv.drag_last_x = inp.mouse_x
+                sv.drag_last_y = inp.mouse_y
+                if sv.cfg.axes != SOLID_SCROLL_AXIS_VERTICAL {
+                    let raw_x = sv.offset_x + dx
+                    if sv.cfg.bounce_enabled && !env.reduce_motion {
+                        if raw_x < 0.0 { sv.offset_x = solid_rubber_band_offset(raw_x, sv.width) }
+                        else if raw_x > max_x { sv.offset_x = max_x + solid_rubber_band_offset(raw_x - max_x, sv.width) }
+                        else { sv.offset_x = raw_x }
+                    } else {
+                        sv.offset_x = clamp_ssv_f32(raw_x, 0.0, max_x)
+                    }
+                    sv.vel_x = dx / dt
+                    sv.scroll_x_spring.value = sv.offset_x
+                    sv.scroll_x_spring.target = clamp_ssv_f32(sv.offset_x, 0.0, max_x)
+                }
+                if sv.cfg.axes != SOLID_SCROLL_AXIS_HORIZONTAL {
+                    let raw_y = sv.offset_y + dy
+                    if sv.cfg.bounce_enabled && !env.reduce_motion {
+                        if raw_y < 0.0 { sv.offset_y = solid_rubber_band_offset(raw_y, sv.height) }
+                        else if raw_y > max_y { sv.offset_y = max_y + solid_rubber_band_offset(raw_y - max_y, sv.height) }
+                        else { sv.offset_y = raw_y }
+                    } else {
+                        sv.offset_y = clamp_ssv_f32(raw_y, 0.0, max_y)
+                    }
+                    sv.vel_y = dy / dt
+                    sv.scroll_y_spring.value = sv.offset_y
+                    sv.scroll_y_spring.target = clamp_ssv_f32(sv.offset_y, 0.0, max_y)
+                }
+                scrolled_now = true
+            }
+        }
+
+        if inp.mouse_just_released != 0 {
+            if sv.dragging_content {
+                let throw_mult: f32 = if env.reduce_motion { 0.0 } else { 0.16 }
+                let raw_tx = sv.offset_x + sv.vel_x * throw_mult
+                let raw_ty = sv.offset_y + sv.vel_y * throw_mult
+                let snap_tx = if sv.paging_step_x > 1.0 {
+                    (((raw_tx / sv.paging_step_x) + 0.5).to_i64().to_f32()) * sv.paging_step_x
+                } else { raw_tx }
+                let snap_ty = if sv.paging_step_y > 1.0 {
+                    (((raw_ty / sv.paging_step_y) + 0.5).to_i64().to_f32()) * sv.paging_step_y
+                } else { raw_ty }
+                vitro_spike.spring.retarget(mut sv.scroll_x_spring, clamp_ssv_f32(snap_tx, 0.0, max_x))
+                vitro_spike.spring.retarget(mut sv.scroll_y_spring, clamp_ssv_f32(snap_ty, 0.0, max_y))
+                sv.vel_x = 0.0
+                sv.vel_y = 0.0
+            }
+            sv.dragging_content = false
+            sv.dragging_v_thumb = false
+            sv.dragging_h_thumb = false
+        }
+
+        if sv.focused {
+            let step = if inp.key_shift != 0 { sv.height * 0.8 } else { sv.keyboard_step_px }
+            if inp.key_down != 0 && sv.cfg.axes != SOLID_SCROLL_AXIS_HORIZONTAL {
+                solid_scroll_to_offset(mut sv, sv.scroll_x_spring.target, sv.scroll_y_spring.target + step, true)
+                scrolled_now = true
+            }
+            if inp.key_up != 0 && sv.cfg.axes != SOLID_SCROLL_AXIS_HORIZONTAL {
+                solid_scroll_to_offset(mut sv, sv.scroll_x_spring.target, sv.scroll_y_spring.target - step, true)
+                scrolled_now = true
+            }
+            if inp.key_right != 0 && sv.cfg.axes != SOLID_SCROLL_AXIS_VERTICAL {
+                solid_scroll_to_offset(mut sv, sv.scroll_x_spring.target + step, sv.scroll_y_spring.target, true)
+                scrolled_now = true
+            }
+            if inp.key_left != 0 && sv.cfg.axes != SOLID_SCROLL_AXIS_VERTICAL {
+                solid_scroll_to_offset(mut sv, sv.scroll_x_spring.target - step, sv.scroll_y_spring.target, true)
+                scrolled_now = true
+            }
+            if inp.key_home != 0 {
+                solid_scroll_to_offset(mut sv, 0.0, 0.0, true)
+                scrolled_now = true
+            }
+            if inp.key_end != 0 {
+                solid_scroll_to_offset(mut sv, max_x, max_y, true)
+                scrolled_now = true
+            }
+        }
+    }
+
+    if !sv.dragging_content && !sv.dragging_v_thumb && !sv.dragging_h_thumb {
+        let b_dur = if sv.use_custom_springs { sv.bounce_spring_duration } else { 0.34 }
+        let b_bnc = if sv.use_custom_springs { sv.bounce_spring_bounce } else { 0.08 }
+        vitro_spike.spring.retune_accessible(mut sv.scroll_x_spring, b_dur, b_bnc, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut sv.scroll_y_spring, b_dur, b_bnc, env.reduce_motion)
+        vitro_spike.spring.step(mut sv.scroll_x_spring, dt)
+        vitro_spike.spring.step(mut sv.scroll_y_spring, dt)
+        sv.offset_x = sv.scroll_x_spring.value
+        sv.offset_y = sv.scroll_y_spring.value
+    }
+
+    if scrolled_now || sv.v_thumb_hovered || sv.h_thumb_hovered || sv.dragging_v_thumb || sv.dragging_h_thumb {
+        sv.indicator_idle_sec = 0.0
+    } else {
+        sv.indicator_idle_sec += dt
+    }
+
+    let ind_target: f32 = if sv.cfg.indicator_visibility == SOLID_INDICATOR_HIDDEN {
+        0.0
+    } else if sv.cfg.indicator_visibility == SOLID_INDICATOR_VISIBLE {
+        1.0
+    } else if sv.indicator_idle_sec < sv.indicator_fade_delay_sec {
+        1.0
+    } else {
+        0.0
+    }
+    let i_dur = if sv.use_custom_springs { sv.indicator_spring_duration } else { 0.22 }
+    let i_bnc = if sv.use_custom_springs { sv.indicator_spring_bounce } else { 0.0 }
+    let f_dur = if sv.use_custom_springs { sv.focus_spring_duration } else { 0.18 }
+    let f_bnc = if sv.use_custom_springs { sv.focus_spring_bounce } else { 0.0 }
+    vitro_spike.spring.retune_accessible(mut sv.indicator_alpha_spring, i_dur, i_bnc, env.reduce_motion)
+    vitro_spike.spring.retarget(mut sv.indicator_alpha_spring, ind_target)
+    vitro_spike.spring.step(mut sv.indicator_alpha_spring, dt)
+
+    vitro_spike.spring.retune_accessible(mut sv.focus_spring, f_dur, f_bnc, env.reduce_motion)
+    vitro_spike.spring.retarget(mut sv.focus_spring, if sv.focused { 1.0 } else { 0.0 })
+    vitro_spike.spring.step(mut sv.focus_spring, dt)
+}
+
+// Draw 100% opaque Sequoia viewport surface and begin clipped content region.
+pub fn solid_scroll_view_begin_content(
+    sv: SolidScrollViewState,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    if sv.cfg.solid_enabled {
+        let tok = vitro_spike.solid_material.resolve_solid_scroll_view_tokens(
+            sv.cfg.solid_variant, sv.use_custom_tint,
+            sv.custom_tint_r, sv.custom_tint_g, sv.custom_tint_b,
+            sv.window_active, sv.cfg.disabled, env,
+        )
+        let rad = clamp_ssv_f32(sv.cfg.corner_radius, 0.0, min_ssv_f32(sv.width, sv.height) * 0.5)
+        if tok.has_shadow {
+            vitro_spike.solid_material.push_solid_shadow(sv.x, sv.y, sv.width, sv.height, rad, 0.0, 0.0, sv.cfg.disabled, env)
+        }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: sv.x, y: sv.y, w: sv.width, h: sv.height, radius: rad,
+            r: tok.fill_r, g: tok.fill_g, b: tok.fill_b, a: tok.fill_a,
+            border_px: tok.border_px * sv.cfg.border_width_px,
+            br: tok.border_r, bg: tok.border_g, bb: tok.border_b, ba: tok.border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    if sv.clips_to_bounds {
+        vitro_spike.host.VitroHost.set_ui_clip(sv.x + 1.0, sv.y + 1.0, max_ssv_f32(1.0, sv.width - 2.0), max_ssv_f32(1.0, sv.height - 2.0))
+    }
+}
+
+// End clipped region and draw Sequoia 1px scroll-edge hairlines + opaque scroller track/thumb + focus ring.
+pub fn solid_scroll_view_end_content(
+    sv: SolidScrollViewState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    if sv.clips_to_bounds {
+        vitro_spike.host.VitroHost.clear_ui_clip()
+    }
+    vitro_spike.meta.register_node(mut reg, sv.id, "SolidScrollView", sv.x, sv.y, sv.width, sv.height)
+
+    let tok = vitro_spike.solid_material.resolve_solid_scroll_view_tokens(
+        sv.cfg.solid_variant, sv.use_custom_tint,
+        sv.custom_tint_r, sv.custom_tint_g, sv.custom_tint_b,
+        sv.window_active, sv.cfg.disabled, env,
+    )
+
+    // macOS Sequoia crisp 1px scroll-edge separator hairlines + subtle opaque depth cue (zero blur)
+    if sv.cfg.edge_hairline_enabled {
+        let top_i = if sv.top_edge_hidden { 0.0 } else { solid_scroll_edge_intensity(sv, 0) }
+        let bot_i = if sv.bottom_edge_hidden { 0.0 } else { solid_scroll_edge_intensity(sv, 1) }
+        if top_i > 0.01 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: sv.x + 1.0, y: sv.y + 1.0, w: sv.width - 2.0, h: 1.0, radius: 0.0,
+                r: tok.edge_hairline_r, g: tok.edge_hairline_g, b: tok.edge_hairline_b, a: tok.edge_hairline_a * top_i,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            if sv.edge_shadow_enabled {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: sv.x + 1.0, y: sv.y + 2.0, w: sv.width - 2.0, h: 3.0, radius: 0.0,
+                    r: 0.0, g: 0.0, b: 0.0, a: tok.edge_shadow_a * top_i,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+        if bot_i > 0.01 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: sv.x + 1.0, y: sv.y + sv.height - 2.0, w: sv.width - 2.0, h: 1.0, radius: 0.0,
+                r: tok.edge_hairline_r, g: tok.edge_hairline_g, b: tok.edge_hairline_b, a: tok.edge_hairline_a * bot_i,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            if sv.edge_shadow_enabled {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: sv.x + 1.0, y: sv.y + sv.height - 5.0, w: sv.width - 2.0, h: 3.0, radius: 0.0,
+                    r: 0.0, g: 0.0, b: 0.0, a: tok.edge_shadow_a * bot_i,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+    }
+
+    // macOS Sequoia scroller track & thumb
+    let ind_a = clamp_ssv_f32(sv.indicator_alpha_spring.value, 0.0, 1.0)
+    if ind_a > 0.02 {
+        let (vx, vy, vw, vh) = solid_scroll_v_thumb_rect(sv)
+        if vw > 0.0 {
+            if sv.cfg.show_track || sv.v_thumb_hovered || sv.dragging_v_thumb {
+                let track_w = sv.thumb_hover_width_px + 4.0
+                let track_x = if sv.rtl { sv.x + 1.0 } else { sv.x + sv.width - track_w - 1.0 }
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: track_x, y: sv.y + 1.0, w: track_w, h: sv.height - 2.0, radius: 0.0,
+                    r: tok.track_r, g: tok.track_g, b: tok.track_b, a: tok.track_a * ind_a,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+            let ta = if sv.v_thumb_hovered || sv.dragging_v_thumb { tok.thumb_hover_a } else { tok.thumb_a }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: vx, y: vy, w: vw, h: vh, radius: vw * 0.5,
+                r: tok.thumb_r, g: tok.thumb_g, b: tok.thumb_b, a: ta * ind_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let (hx, hy, hw, hh) = solid_scroll_h_thumb_rect(sv)
+        if hw > 0.0 {
+            let ta = if sv.h_thumb_hovered || sv.dragging_h_thumb { tok.thumb_hover_a } else { tok.thumb_a }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: hx, y: hy, w: hw, h: hh, radius: hh * 0.5,
+                r: tok.thumb_r, g: tok.thumb_g, b: tok.thumb_b, a: ta * ind_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    if sv.focus_spring.value > 0.01 {
+        vitro_spike.solid_material.push_solid_focus_ring(sv.x, sv.y, sv.width, sv.height, sv.cfg.corner_radius, sv.focus_spring.value, false, env)
+    }
+}
+
+pub fn solid_scroll_view_a11y_role() -> str {
+    "scrollarea"
+}
+
+pub fn solid_scroll_view_a11y_value(sv: SolidScrollViewState) -> str {
+    let max_y = solid_scroll_max_y(sv)
+    let pct_y = if max_y > 0.5 { ((clamp_ssv_f32(sv.offset_y / max_y, 0.0, 1.0)) * 100.0).to_i64().to_i32() } else { 0 }
+    "scroll ${pct_y}%"
+}
+
+// --- Unity-Style EditorProps & JSON Bridges ---
+pub fn solid_scroll_view_to_editor_props(sv: SolidScrollViewState) -> vitro_spike.meta.SolidScrollViewEditorProps {
+    vitro_spike.meta.SolidScrollViewEditorProps {
+        width: sv.width,
+        height: sv.height,
+        corner_radius: sv.cfg.corner_radius,
+        content_width: sv.content_width,
+        content_height: sv.content_height,
+        offset_x: sv.offset_x,
+        offset_y: sv.offset_y,
+        axes: sv.cfg.axes,
+        bounce_enabled: sv.cfg.bounce_enabled,
+        paging_step_x: sv.paging_step_x,
+        paging_step_y: sv.paging_step_y,
+        keyboard_step_px: sv.keyboard_step_px,
+        wheel_multiplier: sv.wheel_multiplier,
+        clips_to_bounds: sv.clips_to_bounds,
+        edge_hairline_enabled: sv.cfg.edge_hairline_enabled,
+        edge_shadow_enabled: sv.edge_shadow_enabled,
+        top_edge_hidden: sv.top_edge_hidden,
+        bottom_edge_hidden: sv.bottom_edge_hidden,
+        edge_ramp_distance_px: sv.edge_ramp_distance_px,
+        indicator_visibility: sv.cfg.indicator_visibility,
+        show_track: sv.cfg.show_track,
+        thumb_width_px: sv.thumb_width_px,
+        thumb_hover_width_px: sv.thumb_hover_width_px,
+        indicator_inset_px: sv.indicator_inset_px,
+        indicator_fade_delay_sec: sv.indicator_fade_delay_sec,
+        solid_variant: sv.cfg.solid_variant,
+        solid_enabled: sv.cfg.solid_enabled,
+        border_width_px: sv.cfg.border_width_px,
+        border_opacity: sv.cfg.border_opacity,
+        top_highlight_alpha: sv.cfg.top_highlight_alpha,
+        use_custom_tint: sv.use_custom_tint,
+        custom_tint_r: sv.custom_tint_r,
+        custom_tint_g: sv.custom_tint_g,
+        custom_tint_b: sv.custom_tint_b,
+        disabled: sv.cfg.disabled,
+        window_active: sv.window_active,
+        hovered: sv.hovered,
+        focused: sv.focused,
+        dragging_content: sv.dragging_content,
+        v_thumb_hovered: sv.v_thumb_hovered,
+        h_thumb_hovered: sv.h_thumb_hovered,
+        use_custom_springs: sv.use_custom_springs,
+        bounce_spring_duration: sv.bounce_spring_duration,
+        bounce_spring_bounce: sv.bounce_spring_bounce,
+        indicator_spring_duration: sv.indicator_spring_duration,
+        indicator_spring_bounce: sv.indicator_spring_bounce,
+        focus_spring_duration: sv.focus_spring_duration,
+        focus_spring_bounce: sv.focus_spring_bounce,
+        rtl: sv.rtl,
+        backdrop_luma: sv.env.backdrop_luma,
+        reduce_transparency: sv.env.reduce_transparency,
+        increase_contrast: sv.env.increase_contrast,
+        reduce_motion: sv.env.reduce_motion,
+        x: sv.x,
+        y: sv.y,
+        damage_pad_px: sv.damage_pad_px,
+    }
+}
+
+pub fn solid_scroll_view_apply_editor_props(
+    mut sv: SolidScrollViewState,
+    p: vitro_spike.meta.SolidScrollViewEditorProps,
+) {
+    sv.width = max_ssv_f32(SOLID_SCROLL_MIN_DIM, p.width)
+    sv.height = max_ssv_f32(SOLID_SCROLL_MIN_DIM, p.height)
+    sv.cfg.width = sv.width
+    sv.cfg.height = sv.height
+    sv.cfg.corner_radius = p.corner_radius
+    sv.content_width = max_ssv_f32(sv.width, p.content_width)
+    sv.content_height = max_ssv_f32(sv.height, p.content_height)
+    sv.offset_x = p.offset_x
+    sv.offset_y = p.offset_y
+    sv.cfg.axes = p.axes
+    sv.cfg.bounce_enabled = p.bounce_enabled
+    sv.paging_step_x = p.paging_step_x
+    sv.paging_step_y = p.paging_step_y
+    sv.keyboard_step_px = p.keyboard_step_px
+    sv.wheel_multiplier = p.wheel_multiplier
+    sv.clips_to_bounds = p.clips_to_bounds
+    sv.cfg.edge_hairline_enabled = p.edge_hairline_enabled
+    sv.edge_shadow_enabled = p.edge_shadow_enabled
+    sv.top_edge_hidden = p.top_edge_hidden
+    sv.bottom_edge_hidden = p.bottom_edge_hidden
+    sv.edge_ramp_distance_px = p.edge_ramp_distance_px
+    sv.cfg.indicator_visibility = p.indicator_visibility
+    sv.cfg.show_track = p.show_track
+    sv.thumb_width_px = p.thumb_width_px
+    sv.thumb_hover_width_px = p.thumb_hover_width_px
+    sv.indicator_inset_px = p.indicator_inset_px
+    sv.indicator_fade_delay_sec = p.indicator_fade_delay_sec
+    sv.cfg.solid_variant = p.solid_variant
+    sv.cfg.solid_enabled = p.solid_enabled
+    sv.cfg.border_width_px = p.border_width_px
+    sv.cfg.border_opacity = p.border_opacity
+    sv.cfg.top_highlight_alpha = p.top_highlight_alpha
+    sv.use_custom_tint = p.use_custom_tint
+    sv.custom_tint_r = p.custom_tint_r
+    sv.custom_tint_g = p.custom_tint_g
+    sv.custom_tint_b = p.custom_tint_b
+    sv.cfg.disabled = p.disabled
+    sv.window_active = p.window_active
+    sv.hovered = p.hovered
+    sv.focused = p.focused
+    sv.dragging_content = p.dragging_content
+    sv.v_thumb_hovered = p.v_thumb_hovered
+    sv.h_thumb_hovered = p.h_thumb_hovered
+    sv.use_custom_springs = p.use_custom_springs
+    sv.bounce_spring_duration = p.bounce_spring_duration
+    sv.bounce_spring_bounce = p.bounce_spring_bounce
+    sv.indicator_spring_duration = p.indicator_spring_duration
+    sv.indicator_spring_bounce = p.indicator_spring_bounce
+    sv.focus_spring_duration = p.focus_spring_duration
+    sv.focus_spring_bounce = p.focus_spring_bounce
+    sv.rtl = p.rtl
+    sv.env.backdrop_luma = p.backdrop_luma
+    sv.env.reduce_transparency = p.reduce_transparency
+    sv.env.increase_contrast = p.increase_contrast
+    sv.env.reduce_motion = p.reduce_motion
+    sv.x = p.x
+    sv.y = p.y
+    sv.damage_pad_px = p.damage_pad_px
+}
+
+pub fn solid_scroll_view_from_editor_props(id: str, p: vitro_spike.meta.SolidScrollViewEditorProps) -> SolidScrollViewState {
+    let sv = solid_scroll_view_new(id, p.x, p.y, p.width, p.height, p.content_width, p.content_height, p.axes)
+    solid_scroll_view_apply_editor_props(mut sv, p)
+    sv
+}
+
+pub fn solid_scroll_view_get_editor_prop(sv: SolidScrollViewState, key: str) -> f32 {
+    vitro_spike.meta.get_solid_scroll_view_editor_prop(solid_scroll_view_to_editor_props(sv), key)
+}
+
+pub fn solid_scroll_view_set_editor_prop(mut sv: SolidScrollViewState, key: str, val: f32) -> bool {
+    let p = solid_scroll_view_to_editor_props(sv)
+    let ok = vitro_spike.meta.set_solid_scroll_view_editor_prop(mut p, key, val)
+    if ok { solid_scroll_view_apply_editor_props(mut sv, p) }
+    ok
+}
+
+pub fn solid_scroll_view_editor_props_json(sv: SolidScrollViewState) -> str {
+    vitro_spike.meta.dump_solid_scroll_view_editor_props_json(solid_scroll_view_to_editor_props(sv))
+}
+
+pub fn solid_scroll_view_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_scroll_view_meta_json()
+}

@@ -1,0 +1,717 @@
+namespace vitro_spike.surface_card
+
+// Catalog Round 8 Stage 1 — Foundation #4: SurfaceCard + ImageView (Image / AsyncImage)
+// macOS 26 Tahoe / iOS 26 Liquid Glass HIG card container & media image primitive:
+// - ImageView: Fit / Fill / Stretch / Center content modes; RoundedRect / Capsule / Circle /
+//   Rectangle clip shapes; AsyncImage states (Empty / Loading / Loaded / Failed); concentric
+//   radius clipping; optional caption scrim; RTL mirroring; decorative vs labeled A11y.
+// - SurfaceCard: Liquid Glass shell (Regular / Clear / Prominent / Chrome / Identity),
+//   optional top or leading ImageView banner with concentric inner corner radius, eyebrow,
+//   title, subtitle, semantic badge pill, footer action pill, hover/press/focus springs with
+//   Reduce Motion critical damping, GlassEffectContainer participation, keyboard activation,
+//   tight damage rect, and full GlassAppearanceEnv A11y.
+
+// --- Image Content Modes (SwiftUI ContentMode) ---
+pub const IMAGE_MODE_FIT: i32 = 0
+pub const IMAGE_MODE_FILL: i32 = 1
+pub const IMAGE_MODE_STRETCH: i32 = 2
+pub const IMAGE_MODE_CENTER: i32 = 3
+
+// --- Image Clip Shapes ---
+pub const IMAGE_CLIP_ROUNDED_RECT: i32 = 0
+pub const IMAGE_CLIP_CAPSULE: i32 = 1
+pub const IMAGE_CLIP_CIRCLE: i32 = 2
+pub const IMAGE_CLIP_RECTANGLE: i32 = 3
+pub const IMAGE_CLIP_CONCENTRIC: i32 = 4
+
+// --- AsyncImage Load States ---
+pub const IMAGE_PHASE_EMPTY: i32 = 0
+pub const IMAGE_PHASE_LOADING: i32 = 1
+pub const IMAGE_PHASE_LOADED: i32 = 2
+pub const IMAGE_PHASE_FAILED: i32 = 3
+
+// --- SurfaceCard Layout & Elevation ---
+pub const CARD_MEDIA_NONE: i32 = 0
+pub const CARD_MEDIA_TOP: i32 = 1
+pub const CARD_MEDIA_LEADING: i32 = 2
+
+pub const CARD_MIN_WIDTH: f32 = 180.0
+pub const CARD_MIN_HEIGHT: f32 = 96.0
+
+pub struct ImageViewState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub source_w: f32,
+    pub source_h: f32,
+    pub content_mode: i32,
+    pub clip_shape: i32,
+    pub corner_radius: f32,
+    pub phase: i32,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub show_border: bool,
+    pub caption: str,
+    pub a11y_label: str,
+    pub is_decorative: bool,
+    pub flips_for_rtl: bool,
+    pub rtl: bool,
+    pub background_extension: bool, // macOS 26 / iOS 26 .backgroundExtensionEffect()
+    pub loading_phase: f32,
+    pub fade_spring: vitro_spike.spring.Spring1D,
+}
+
+pub struct SurfaceCardState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub corner_radius: f32,
+    pub padding_px: f32,
+    pub elevation: i32,
+    pub media_placement: i32,
+    pub media_height: f32,
+    pub eyebrow: str,
+    pub title: str,
+    pub subtitle: str,
+    pub badge_text: str,
+    pub action_label: str,
+    pub has_media: bool,
+    pub media: ImageViewState,
+    pub cfg: vitro_spike.meta.GlassSurfaceConfig,
+    pub glass_enabled: bool,
+    pub interactive: bool,
+    pub disabled: bool,
+    pub selected: bool,
+    pub focused: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub action_hovered: bool,
+    pub action_pressed: bool,
+    pub pointer_x: f32,
+    pub pointer_y: f32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub font_family: i32,
+    pub rtl: bool,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub glass_effect_id: str,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub action_press_spring: vitro_spike.spring.Spring1D,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+}
+
+fn clamp_sc_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_sc_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn min_sc_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+// --- ImageView Construction & Geometry ---
+pub fn image_view_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    source_w: f32,
+    source_h: f32,
+    a11y_label: str,
+) -> ImageViewState {
+    ImageViewState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: max_sc_f32(16.0, width),
+        height: max_sc_f32(16.0, height),
+        source_w: max_sc_f32(1.0, source_w),
+        source_h: max_sc_f32(1.0, source_h),
+        content_mode: IMAGE_MODE_FILL,
+        clip_shape: IMAGE_CLIP_ROUNDED_RECT,
+        corner_radius: 12.0,
+        phase: IMAGE_PHASE_LOADED,
+        tint_r: 0.16,
+        tint_g: 0.48,
+        tint_b: 0.88,
+        show_border: true,
+        caption: "",
+        a11y_label: a11y_label.clone(),
+        is_decorative: false,
+        flips_for_rtl: false,
+        rtl: false,
+        background_extension: false,
+        loading_phase: 0.0,
+        fade_spring: vitro_spike.spring.preset_image_fade(1.0),
+    }
+}
+
+pub fn image_resolve_radius(img: ImageViewState) -> f32 {
+    let min_d = min_sc_f32(img.width, img.height)
+    if img.clip_shape == IMAGE_CLIP_RECTANGLE {
+        0.0
+    } else if img.clip_shape == IMAGE_CLIP_CAPSULE || img.clip_shape == IMAGE_CLIP_CIRCLE {
+        min_d * 0.5
+    } else if img.clip_shape == IMAGE_CLIP_CONCENTRIC {
+        let cr = vitro_spike.material.concentric_inner_radius(img.corner_radius, 6.0, 4.0)
+        clamp_sc_f32(cr, 0.0, min_d * 0.5)
+    } else {
+        clamp_sc_f32(img.corner_radius, 0.0, min_d * 0.5)
+    }
+}
+
+// Compute inner content rect for Fit / Fill / Stretch / Center aspect ratio placement.
+pub fn image_content_rect(img: ImageViewState) -> (f32, f32, f32, f32) {
+    let bw = max_sc_f32(1.0, img.width)
+    let bh = max_sc_f32(1.0, img.height)
+    let sw = max_sc_f32(1.0, img.source_w)
+    let sh = max_sc_f32(1.0, img.source_h)
+    if img.content_mode == IMAGE_MODE_STRETCH {
+        return (img.x, img.y, bw, bh)
+    }
+    if img.content_mode == IMAGE_MODE_CENTER {
+        let dw = min_sc_f32(sw, bw)
+        let dh = min_sc_f32(sh, bh)
+        return (img.x + (bw - dw) * 0.5, img.y + (bh - dh) * 0.5, dw, dh)
+    }
+    let sx = bw / sw
+    let sy = bh / sh
+    let scale = if img.content_mode == IMAGE_MODE_FIT {
+        min_sc_f32(sx, sy)
+    } else {
+        max_sc_f32(sx, sy)
+    }
+    let dw = sw * scale
+    let dh = sh * scale
+    (img.x + (bw - dw) * 0.5, img.y + (bh - dh) * 0.5, dw, dh)
+}
+
+pub fn image_set_phase(mut img: ImageViewState, new_phase: i32) {
+    img.phase = new_phase
+    if new_phase == IMAGE_PHASE_LOADED {
+        vitro_spike.spring.retarget(mut img.fade_spring, 1.0)
+    } else {
+        vitro_spike.spring.retarget(mut img.fade_spring, 0.0)
+    }
+}
+
+pub fn image_is_animating(img: ImageViewState) -> bool {
+    img.phase == IMAGE_PHASE_LOADING || vitro_spike.spring.is_moving(img.fade_spring)
+}
+
+pub fn update_image_view(
+    mut img: ImageViewState,
+    dt_sec: f32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) {
+    let dt = clamp_sc_f32(dt_sec, 0.0, 0.1)
+    if img.phase == IMAGE_PHASE_LOADING && !env.reduce_motion {
+        img.loading_phase += dt * 1.4
+        if img.loading_phase >= 1.0 {
+            img.loading_phase -= 1.0
+        }
+    }
+    vitro_spike.spring.retune_accessible(mut img.fade_spring, 0.24, 0.0, env.reduce_motion)
+    vitro_spike.spring.step(mut img.fade_spring, dt)
+}
+
+pub fn draw_image_view(
+    img: ImageViewState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.meta.register_node(mut reg, img.id, "ImageView", img.x, img.y, img.width, img.height)
+    let r = image_resolve_radius(img)
+    let light = vitro_spike.material.is_light_backdrop(env)
+    let bg_r: f32 = if light { 0.88 } else { 0.14 }
+    let bg_g: f32 = if light { 0.90 } else { 0.16 }
+    let bg_b: f32 = if light { 0.94 } else { 0.21 }
+
+    // Clipped frame container
+    vitro_spike.host.VitroHost.set_ui_clip(img.x, img.y, img.width, img.height)
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: img.x, y: img.y, w: img.width, h: img.height, radius: r,
+        r: bg_r, g: bg_g, b: bg_b, a: if env.reduce_transparency { 0.96 } else { 0.78 },
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    if img.phase == IMAGE_PHASE_LOADED {
+        let fade = clamp_sc_f32(img.fade_spring.value, 0.0, 1.0)
+        let (cx, cy, cw, ch) = image_content_rect(img)
+        // Rich procedural gradient preview backing
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx, y: cy, w: cw, h: ch, radius: r,
+            r: img.tint_r, g: img.tint_g, b: img.tint_b, a: 0.76 * fade,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        // Soft top-leading atmospheric highlight band
+        let hx = if img.rtl && img.flips_for_rtl { cx + cw * 0.35 } else { cx }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: hx, y: cy, w: cw * 0.65, h: ch * 0.52, radius: r,
+            r: 1.0, g: 1.0, b: 1.0, a: 0.14 * fade,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        // Stage 2: SwiftUI .backgroundExtensionEffect() soft edge-bleed veil behind adjacent glass chrome
+        if img.background_extension && !env.reduce_transparency {
+            let ext_h = min_sc_f32(32.0, img.height * 0.32)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: img.x, y: img.y + img.height - ext_h, w: img.width, h: ext_h, radius: 0.0,
+                r: img.tint_r, g: img.tint_g, b: img.tint_b, a: 0.28 * fade,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    } else if img.phase == IMAGE_PHASE_LOADING {
+        let band_w = img.width * 0.35
+        let travel = img.width + band_w
+        let sx = if env.reduce_motion { img.x + img.width * 0.32 } else { img.x - band_w + img.loading_phase * travel }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: sx, y: img.y, w: band_w, h: img.height, radius: 0.0,
+            r: 1.0, g: 1.0, b: 1.0, a: if light { 0.32 } else { 0.14 },
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if img.phase == IMAGE_PHASE_FAILED {
+        let (er, eg, eb) = vitro_spike.material.adaptive_destructive_rgb(env)
+        let icon = vitro_spike.typography.default_icon_spec(vitro_spike.typography.ICON_WARNING_TRIANGLE, min_sc_f32(28.0, min_sc_f32(img.width, img.height) * 0.4))
+        icon.primary_r = er
+        icon.primary_g = eg
+        icon.primary_b = eb
+        icon.primary_a = 0.92
+        vitro_spike.typography.draw_icon(img.x + img.width * 0.5, img.y + img.height * 0.5, icon, env)
+    }
+
+    if img.caption.len() > 0 && img.height >= 48.0 {
+        let scrim_h: f32 = 24.0
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: img.x, y: img.y + img.height - scrim_h, w: img.width, h: scrim_h, radius: 0.0,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.46,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let spec = vitro_spike.typography.default_text_style_spec()
+        spec.style = vitro_spike.typography.TEXT_STYLE_CAPTION
+        spec.line_limit = 1
+        spec.rtl = img.rtl
+        spec.clear_legibility_shadow = true
+        vitro_spike.typography.draw_styled_text(
+            img.x + 8.0, img.y + img.height - scrim_h + 4.0, img.width - 16.0,
+            img.caption, spec, 1.0, 1.0, 1.0, 0.95,
+        )
+    }
+    vitro_spike.host.VitroHost.clear_ui_clip()
+
+    if img.show_border {
+        let (dr, dg, db, da) = vitro_spike.material.adaptive_divider_rgba(env)
+        let bw: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: img.x, y: img.y, w: img.width, h: img.height, radius: r,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: bw, br: dr, bg: dg, bb: db, ba: da,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+pub fn image_a11y_role(img: ImageViewState) -> str {
+    if img.is_decorative { "decorative" } else { "image" }
+}
+
+pub fn image_a11y_value(img: ImageViewState) -> str {
+    if img.is_decorative { return "" }
+    let phase_s = match img.phase {
+        0 => "empty",
+        1 => "loading",
+        2 => "loaded",
+        _ => "failed",
+    }
+    "${img.a11y_label} (${phase_s})"
+}
+
+// --- SurfaceCard Construction, Update & Draw ---
+pub fn surface_card_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    title: str,
+    subtitle: str,
+) -> SurfaceCardState {
+    let w = max_sc_f32(CARD_MIN_WIDTH, width)
+    let h = max_sc_f32(CARD_MIN_HEIGHT, height)
+    let pad: f32 = 14.0
+    let media_h: f32 = clamp_sc_f32(h * 0.44, 64.0, 180.0)
+    let media = image_view_new(
+        "${id}_media", x + pad, y + pad, w - pad * 2.0, media_h, 16.0, 9.0, title,
+    )
+    media.corner_radius = vitro_spike.material.concentric_inner_radius(20.0, pad, 8.0)
+    SurfaceCardState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: w,
+        height: h,
+        corner_radius: 20.0,
+        padding_px: pad,
+        elevation: vitro_spike.tokens.ELEVATION_CARD,
+        media_placement: CARD_MEDIA_TOP,
+        media_height: media_h,
+        eyebrow: "",
+        title: title.clone(),
+        subtitle: subtitle.clone(),
+        badge_text: "",
+        action_label: "",
+        has_media: false,
+        media: media,
+        cfg: vitro_spike.meta.default_glass_config(),
+        glass_enabled: true,
+        interactive: true,
+        disabled: false,
+        selected: false,
+        focused: false,
+        hovered: false,
+        pressed: false,
+        action_hovered: false,
+        action_pressed: false,
+        pointer_x: x + w * 0.5,
+        pointer_y: y + h * 0.5,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.52,
+        tint_b: 1.00,
+        font_family: 0,
+        rtl: false,
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        glass_effect_id: id.clone(),
+        hover_spring: vitro_spike.spring.preset_card_hover(0.0),
+        press_spring: vitro_spike.spring.preset_card_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        action_press_spring: vitro_spike.spring.preset_card_press(0.0),
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+    }
+}
+
+pub fn surface_card_action_rect(c: SurfaceCardState) -> (f32, f32, f32, f32) {
+    if c.action_label.len() == 0 {
+        return (0.0, 0.0, 0.0, 0.0)
+    }
+    let ah: f32 = 28.0
+    let tw = vitro_spike.font_metrics.measure_text_width_for(c.font_family, 0.92, c.action_label)
+    let aw = clamp_sc_f32(tw + 24.0, 64.0, c.width - c.padding_px * 2.0)
+    let ax = if c.rtl { c.x + c.padding_px } else { c.x + c.width - c.padding_px - aw }
+    let ay = c.y + c.height - c.padding_px - ah
+    (ax, ay, aw, ah)
+}
+
+pub fn surface_card_hit_test(c: SurfaceCardState, px: f32, py: f32) -> bool {
+    px >= c.x && px <= c.x + c.width && py >= c.y && py <= c.y + c.height
+}
+
+pub fn surface_card_bounds(c: SurfaceCardState) -> (f32, f32, f32, f32) {
+    (c.x, c.y, max_sc_f32(CARD_MIN_WIDTH, c.width), max_sc_f32(CARD_MIN_HEIGHT, c.height))
+}
+
+pub fn surface_card_is_animating(c: SurfaceCardState) -> bool {
+    let media_anim = c.has_media && image_is_animating(c.media)
+    media_anim
+        || vitro_spike.spring.is_moving(c.hover_spring)
+        || vitro_spike.spring.is_moving(c.press_spring)
+        || vitro_spike.spring.is_moving(c.focus_spring)
+        || vitro_spike.spring.is_moving(c.action_press_spring)
+        || vitro_spike.spring.is_moving(c.merge_spring)
+}
+
+pub fn surface_card_damage_rect(c: SurfaceCardState) -> (f32, f32, f32, f32) {
+    let sh_pad: f32 = if c.elevation >= 4 { 26.0 } else if c.elevation >= 2 { 18.0 } else { 12.0 }
+    let focus_pad: f32 = if c.focus_spring.value > 0.01 { 6.0 } else { 0.0 }
+    let pad = sh_pad + focus_pad
+    (c.x - pad, c.y - pad, c.width + pad * 2.0, c.height + pad * 2.0)
+}
+
+// Returns: 0 = no event, 1 = card activated, 2 = action pill activated
+pub fn update_surface_card(
+    mut c: SurfaceCardState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> i32 {
+    let activated: i32 = 0
+    c.pointer_x = inp.mouse_x
+    c.pointer_y = inp.mouse_y
+
+    if c.disabled || !c.interactive {
+        c.hovered = false
+        c.pressed = false
+        c.action_hovered = false
+        c.action_pressed = false
+        c.focused = false
+    } else {
+        let inside = surface_card_hit_test(c, inp.mouse_x, inp.mouse_y)
+        let (ax, ay, aw, ah) = surface_card_action_rect(c)
+        let in_action = aw > 0.0 && inp.mouse_x >= ax && inp.mouse_x <= ax + aw && inp.mouse_y >= ay && inp.mouse_y <= ay + ah
+        c.hovered = inside
+        c.action_hovered = in_action
+
+        if inp.mouse_just_pressed != 0 {
+            if in_action {
+                c.action_pressed = true
+                c.focused = true
+            } else if inside {
+                c.pressed = true
+                c.focused = true
+            } else {
+                c.focused = false
+            }
+        }
+        if inp.mouse_just_released != 0 {
+            if c.action_pressed && in_action {
+                activated = 2
+            } else if c.pressed && inside {
+                activated = 1
+            }
+            c.pressed = false
+            c.action_pressed = false
+        }
+        if c.focused && (inp.key_activate != 0 || inp.key_enter != 0) {
+            activated = 1
+        }
+    }
+
+    vitro_spike.spring.retune_accessible(mut c.hover_spring, 0.22, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut c.press_spring, 0.20, 0.16, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut c.focus_spring, 0.18, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut c.action_press_spring, 0.18, 0.15, env.reduce_motion)
+
+    vitro_spike.spring.retarget(mut c.hover_spring, if c.hovered { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut c.press_spring, if c.pressed { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut c.focus_spring, if c.focused { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut c.action_press_spring, if c.action_pressed { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut c.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut c.press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut c.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut c.action_press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut c.merge_spring, inp.dt_sec)
+
+    if c.has_media {
+        update_image_view(mut c.media, inp.dt_sec, env)
+    }
+    activated
+}
+
+pub fn draw_surface_card(
+    c: SurfaceCardState,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let w = max_sc_f32(CARD_MIN_WIDTH, c.width)
+    let h = max_sc_f32(CARD_MIN_HEIGHT, c.height)
+    vitro_spike.meta.register_node(mut reg, c.id, "SurfaceCard", c.x, c.y, w, h)
+
+    let motion_mult: f32 = if env.reduce_motion { 0.0 } else { 1.0 }
+    let hv = c.hover_spring.value
+    let pv = c.press_spring.value
+    let fv = c.focus_spring.value
+    let lift_y = (0.0 - hv * 1.6 + pv * 1.0) * motion_mult
+    let sx = 1.0 + pv * 0.008 * motion_mult
+    let sy = 1.0 - pv * 0.014 * motion_mult
+    let aw = w * sx
+    let ah = h * sy
+    let dx = c.x + (w - aw) * 0.5
+    let dy = c.y + (h - ah) * 0.5 + lift_y
+    let rad = clamp_sc_f32(c.corner_radius, 0.0, min_sc_f32(aw, ah) * 0.5)
+
+    let is_identity = !c.glass_enabled || c.cfg.variant == vitro_spike.surface.SURFACE_IDENTITY
+    let is_prominent = c.cfg.variant == vitro_spike.surface.SURFACE_PROMINENT
+    let is_clear = c.cfg.variant == vitro_spike.surface.SURFACE_CLEAR
+
+    if !is_identity {
+        let preset = match c.cfg.variant {
+            1 => vitro_spike.material.MATERIAL_CLEAR,
+            2 => vitro_spike.material.MATERIAL_PROMINENT,
+            3 => vitro_spike.material.MATERIAL_CHROME,
+            _ => vitro_spike.material.MATERIAL_REGULAR,
+        }
+        let mat = vitro_spike.material.resolve_adaptive_material(
+            preset, c.cfg, mcfg.lens_refraction_gain, pv, hv, fv, env,
+        )
+        if c.use_custom_tint {
+            mat = vitro_spike.material.with_tint(mat, c.tint_r, c.tint_g, c.tint_b)
+        }
+        mat.group_id = c.group_id
+        let eff_k: f32 = if c.in_group { max_sc_f32(c.smooth_min_k, c.merge_spring.value) } else { c.merge_spring.value }
+        vitro_spike.tokens.push_elevation_shadow(dx, dy, aw, ah, rad, c.elevation, env)
+        if c.interactive && (hv > 0.02 || pv > 0.02) {
+            vitro_spike.material.push_glass_shadow(dx, dy, aw, ah, rad, hv, pv, c.disabled, is_clear, env)
+        }
+        let pill = vitro_spike.material.build_pill(
+            mat, dx + aw * 0.5, dy + ah * 0.5, aw * 0.5, ah * 0.5, rad,
+            pv, hv, fv, eff_k,
+            if c.selected { 1 } else { 0 },
+            if c.disabled { 1 } else { 0 },
+        )
+        vitro_spike.host.VitroHost.push_pill(pill)
+        vitro_spike.material.push_material_veil(mat, dx, dy, aw, ah, rad, 1.0, 1.0)
+        vitro_spike.material.push_specular_rim(dx, dy, aw, ah, rad, mat.rim_intensity, hv, fv, false, env)
+        if c.interactive && !c.disabled && hv > 0.02 {
+            vitro_spike.material.push_pointer_shimmer(dx, dy, aw, ah, rad, c.pointer_x, c.pointer_y, hv, env)
+        }
+    }
+
+    // Content layout inside card
+    let pad = clamp_sc_f32(c.padding_px, 8.0, 32.0)
+    let content_x = dx + pad
+    let content_y = dy + pad
+    let content_w = max_sc_f32(24.0, aw - pad * 2.0)
+
+    if c.has_media && c.media_placement != CARD_MEDIA_NONE {
+        let m_state = c.media
+        if c.media_placement == CARD_MEDIA_TOP {
+            let mh = clamp_sc_f32(c.media_height, 44.0, ah * 0.58)
+            m_state.x = content_x
+            m_state.y = content_y
+            m_state.width = content_w
+            m_state.height = mh
+            m_state.corner_radius = vitro_spike.material.concentric_inner_radius(rad, pad, 6.0)
+            draw_image_view(m_state, mut reg, env)
+            content_y += mh + 10.0
+        } else {
+            let mw = clamp_sc_f32(aw * 0.34, 60.0, 140.0)
+            let mh = max_sc_f32(44.0, ah - pad * 2.0)
+            m_state.x = if c.rtl { dx + aw - pad - mw } else { content_x }
+            m_state.y = content_y
+            m_state.width = mw
+            m_state.height = mh
+            m_state.corner_radius = vitro_spike.material.concentric_inner_radius(rad, pad, 6.0)
+            draw_image_view(m_state, mut reg, env)
+            if !c.rtl {
+                content_x += mw + 12.0
+            }
+            content_w = max_sc_f32(24.0, content_w - mw - 12.0)
+        }
+    }
+
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prominent, env)
+    let (sg_r, sg_g, sg_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(is_prominent, env)
+    let alpha: f32 = if c.disabled { vitro_spike.tokens.OPACITY_DISABLED } else { 0.96 }
+
+    if c.eyebrow.len() > 0 {
+        let espec = vitro_spike.typography.default_text_style_spec()
+        espec.style = vitro_spike.typography.TEXT_STYLE_CAPTION
+        espec.weight = vitro_spike.typography.WEIGHT_SEMIBOLD
+        espec.font_family = c.font_family
+        espec.line_limit = 1
+        espec.rtl = c.rtl
+        espec.clear_legibility_shadow = is_clear
+        vitro_spike.typography.draw_styled_text(content_x, content_y, content_w, c.eyebrow, espec, sg_r, sg_g, sg_b, alpha * 0.9)
+        content_y += 16.0
+    }
+
+    if c.title.len() > 0 {
+        let tspec = vitro_spike.typography.default_text_style_spec()
+        tspec.style = vitro_spike.typography.TEXT_STYLE_HEADLINE
+        tspec.weight = vitro_spike.typography.WEIGHT_SEMIBOLD
+        tspec.font_family = c.font_family
+        tspec.line_limit = 2
+        tspec.rtl = c.rtl
+        tspec.clear_legibility_shadow = is_clear
+        vitro_spike.typography.draw_styled_text(content_x, content_y, content_w, c.title, tspec, fg_r, fg_g, fg_b, alpha)
+        content_y += 22.0
+    }
+
+    if c.subtitle.len() > 0 {
+        let sspec = vitro_spike.typography.default_text_style_spec()
+        sspec.style = vitro_spike.typography.TEXT_STYLE_SUBHEADLINE
+        sspec.font_family = c.font_family
+        sspec.line_limit = 3
+        sspec.rtl = c.rtl
+        sspec.clear_legibility_shadow = is_clear
+        vitro_spike.typography.draw_styled_text(content_x, content_y, content_w, c.subtitle, sspec, sg_r, sg_g, sg_b, alpha * 0.88)
+    }
+
+    if c.badge_text.len() > 0 {
+        let bw = clamp_sc_f32(vitro_spike.font_metrics.measure_text_width_for(c.font_family, 0.82, c.badge_text) + 14.0, 34.0, 120.0)
+        let bh: f32 = 20.0
+        let bx = if c.rtl { dx + pad } else { dx + aw - pad - bw }
+        let by = dy + pad
+        let (ar, ag, ab) = vitro_spike.material.adaptive_active_accent_rgb(c.tint_r, c.tint_g, c.tint_b, env)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bx, y: by, w: bw, h: bh, radius: bh * 0.5,
+            r: ar, g: ag, b: ab, a: 0.88,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let bspec = vitro_spike.typography.default_text_style_spec()
+        bspec.style = vitro_spike.typography.TEXT_STYLE_CAPTION2
+        bspec.alignment = vitro_spike.typography.TEXT_ALIGN_CENTER
+        bspec.font_family = c.font_family
+        bspec.line_limit = 1
+        vitro_spike.typography.draw_styled_text(bx, by + 3.0, bw, c.badge_text, bspec, 1.0, 1.0, 1.0, 0.96)
+    }
+
+    if c.action_label.len() > 0 {
+        let (ax, ay, a_w, a_h) = surface_card_action_rect(c)
+        let apv = clamp_sc_f32(c.action_press_spring.value, 0.0, 1.0)
+        let asx = 1.0 + apv * 0.025 * motion_mult
+        let asy = 1.0 - apv * 0.045 * motion_mult
+        let daw = a_w * asx
+        let dah = a_h * asy
+        let dax = ax + (a_w - daw) * 0.5
+        let day = ay + lift_y + (a_h - dah) * 0.5
+        let (ar, ag, ab) = vitro_spike.material.adaptive_active_accent_rgb(c.tint_r, c.tint_g, c.tint_b, env)
+        let ap_a: f32 = if c.action_pressed { 0.96 } else if c.action_hovered { 0.88 } else { 0.78 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: dax, y: day, w: daw, h: dah, radius: dah * 0.5,
+            r: ar, g: ag, b: ab, a: ap_a,
+            border_px: if env.increase_contrast { 1.5 } else { 0.75 },
+            br: 1.0, bg: 1.0, bb: 1.0, ba: if env.increase_contrast { 0.55 } else { 0.28 },
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.material.push_specular_rim(
+            dax, day, daw, dah, dah * 0.5, 0.65,
+            if c.action_hovered { 0.8 } else { 0.2 }, 0.0, true, env,
+        )
+        let aspec = vitro_spike.typography.default_text_style_spec()
+        aspec.style = vitro_spike.typography.TEXT_STYLE_FOOTNOTE
+        aspec.weight = vitro_spike.typography.WEIGHT_SEMIBOLD
+        aspec.alignment = vitro_spike.typography.TEXT_ALIGN_CENTER
+        aspec.font_family = c.font_family
+        aspec.line_limit = 1
+        vitro_spike.typography.draw_styled_text(dax, day + 5.0, daw, c.action_label, aspec, 1.0, 1.0, 1.0, 0.98)
+    }
+
+    if fv > 0.01 {
+        vitro_spike.material.push_focus_ring(dx, dy, aw, ah, rad, fv, is_prominent, env)
+    }
+}
+
+pub fn surface_card_a11y_role(c: SurfaceCardState) -> str {
+    if c.interactive { "button" } else { "group" }
+}
+
+pub fn surface_card_a11y_value(c: SurfaceCardState) -> str {
+    if c.subtitle.len() > 0 { "${c.title}: ${c.subtitle}" } else { c.title.clone() }
+}

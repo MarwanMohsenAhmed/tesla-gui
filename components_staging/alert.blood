@@ -1,0 +1,2123 @@
+namespace vitro_spike.alert
+
+// Component #27 (Catalog Round 4, Stage 2 — Liquid Glass Twin): GlassAlert + ConfirmationDialog
+// macOS 26 Tahoe / iOS 26 Liquid Glass Twin matching Apple HIG & SwiftUI:
+//
+// Part A — GlassAlert (.alert(_:isPresented:actions:message:)):
+// - Centered modal Liquid Glass alert shell with semantic HIG header icon badge
+//   (None / Info / Warning / Destructive / Success), macOS 26 Leading or iOS 26 Centered
+//   alignment, headline title, multi-line wrapped body message using exact Inter/Noto Sans
+//   font metrics, optional embedded SwiftUI .alert TextField/SecureField with caret &
+//   select-all/delete support, optional macOS 26 NSAlert suppression checkbox, and
+//   scale-synced concentric Liquid Glass capsule action pills with specular rims & press scale,
+// - HIG action layout & role ordering: Auto (side-by-side 2-button horizontal bar when labels
+//   fit; vertical stack for 1 or 3+ actions or wide labels), Horizontal, or Stacked, with
+//   Cancel leading in 2-button horizontal bars and bottom in stacks + full RTL mirroring,
+// - Destructive safety guard: present_alert never auto-focuses Destructive when a safer
+//   Primary/Default/Cancel action exists,
+// - Tactile modal rejection feedback (shake_spring impulse + just_dismiss_rejected) and
+//   shake-aware alert_damage_rect() when outside click or Escape is blocked,
+// - SwiftUI Spring(duration:bounce:) reveal, subtle scale pop, scrim fade, and
+//   Reduce Motion critical damping (zero scale pop, zero shake, zero morph necking),
+// - Full keyboard accessibility: Esc triggers Cancel role or dismisses, Enter activates
+//   focused or Primary/Default action, Tab/Shift+Tab/Arrow focus traversal,
+// - Full GlassAppearanceEnv accessibility, GlassEffectContainer group/union support,
+//   tight alert_damage_rect(), and is_alert_animating() idle GPU sleep.
+//
+// Part B — ConfirmationDialog (.confirmationDialog(_:isPresented:titleVisibility:actions:message:)):
+// - Two HIG presentation styles:
+//   * DIALOG_STYLE_ACTION_SHEET (0): iOS 26 bottom-anchored Liquid Glass grouped action card
+//     with optional header (per titleVisibility: Automatic / Visible / Hidden) and a detached
+//     concentric Liquid Glass Cancel pill below (with hover wash, pointer shimmer, press scale),
+//   * DIALOG_STYLE_POPOVER (1): macOS 26 Tahoe / iPadOS anchor-attached Liquid Glass
+//     confirmation popover with directional anchor arrow/beak, scale-pop spring, viewport
+//     auto-clamping, and RTL mirroring,
+// - Full DIALOG_ACTION_CANCEL role handling (neutral foreground, Esc/outside-click routing,
+//   ActionSheet Cancel pill label override), destructive red hover wash, blocked-dismiss
+//   just_dismiss_rejected feedback, and full keyboard navigation (Tab/Arrows/Home/End/Esc/Enter),
+// - Full GlassAppearanceEnv accessibility, GlassEffectContainer support, motion-safe
+//   dialog_damage_rect(), and is_dialog_animating() idle GPU sleep.
+
+// --- Alert Constants ---
+pub const ALERT_ICON_NONE: i32 = 0
+pub const ALERT_ICON_INFO: i32 = 1
+pub const ALERT_ICON_WARNING: i32 = 2
+pub const ALERT_ICON_DESTRUCTIVE: i32 = 3
+pub const ALERT_ICON_SUCCESS: i32 = 4
+
+pub const ALERT_LAYOUT_AUTO: i32 = 0
+pub const ALERT_LAYOUT_HORIZONTAL: i32 = 1
+pub const ALERT_LAYOUT_STACKED: i32 = 2
+
+pub const ALERT_ALIGN_LEADING: i32 = 0
+pub const ALERT_ALIGN_CENTERED: i32 = 1
+
+pub const ALERT_ACTION_DEFAULT: i32 = 0
+pub const ALERT_ACTION_CANCEL: i32 = 1
+pub const ALERT_ACTION_DESTRUCTIVE: i32 = 2
+pub const ALERT_ACTION_PRIMARY: i32 = 3
+
+// --- ConfirmationDialog Constants ---
+pub const DIALOG_STYLE_ACTION_SHEET: i32 = 0
+pub const DIALOG_STYLE_POPOVER: i32 = 1
+
+pub const DIALOG_TITLE_AUTO: i32 = 0
+pub const DIALOG_TITLE_VISIBLE: i32 = 1
+pub const DIALOG_TITLE_HIDDEN: i32 = 2
+
+pub const DIALOG_ACTION_DEFAULT: i32 = 0
+pub const DIALOG_ACTION_DESTRUCTIVE: i32 = 1
+pub const DIALOG_ACTION_CANCEL: i32 = 2
+
+// --- Internal Math & Geometry Helpers ---
+fn clamp_a_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_a_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_a_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn abs_a_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn pt_in_rect_a(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+    px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+fn decode_ascii_char_a(code: i32) -> str {
+    let table: str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    if code >= 32 && code <= 126 {
+        let idx = (code - 32).to_u64()
+        table[idx..idx + 1].clone()
+    } else {
+        ""
+    }
+}
+
+fn mask_secure_text_a(text: str) -> str {
+    let n = text.len()
+    let out: str = ""
+    for _i in 0..n {
+        out = "${out}*"
+    }
+    out
+}
+
+// Measure wrapped line count using exact Inter/Noto Sans font metrics.
+fn measure_wrapped_line_count_a(
+    font_family: i32,
+    scale: f32,
+    text: str,
+    max_w: f32,
+    max_lines: i32,
+) -> i32 {
+    if text.len() == 0 || max_w <= 16.0 || max_lines <= 0 {
+        return 0
+    }
+    let n = text.len()
+    let pos: u64 = 0
+    let lines: i32 = 0
+    while pos < n && lines < max_lines {
+        while pos < n && text.byte(pos).to_i32() == 32 {
+            pos += 1
+        }
+        if pos >= n {
+            break
+        }
+        let line_start = pos
+        let last_fit = pos
+        let last_space: u64 = 0
+        let has_space = false
+        let scan = pos
+        while scan < n {
+            let b = text.byte(scan).to_i32()
+            if b == 10 {
+                last_fit = scan
+                scan += 1
+                break
+            }
+            let cand = text[line_start..scan + 1].clone()
+            let cw = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, cand)
+            if cw > max_w {
+                break
+            }
+            last_fit = scan + 1
+            if b == 32 {
+                last_space = scan
+                has_space = true
+            }
+            scan += 1
+        }
+        if last_fit == line_start {
+            last_fit = line_start + 1
+        } else if scan < n && text.byte(scan).to_i32() != 10 && has_space && last_space > line_start {
+            last_fit = last_space
+        }
+        lines += 1
+        pos = last_fit
+        if pos < n && text.byte(pos).to_i32() == 10 {
+            pos += 1
+        }
+    }
+    lines
+}
+
+fn draw_wrapped_lines_a(
+    x: f32,
+    y: f32,
+    max_w: f32,
+    line_h: f32,
+    scale: f32,
+    font_family: i32,
+    text: str,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+    max_lines: i32,
+    centered: bool,
+    rtl: bool,
+) needs { vitro_spike.host.VitroHost } {
+    if text.len() == 0 || max_w <= 16.0 || max_lines <= 0 {
+        return
+    }
+    let n = text.len()
+    let pos: u64 = 0
+    let line_idx: i32 = 0
+    let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(font_family, scale)
+    while pos < n && line_idx < max_lines {
+        while pos < n && text.byte(pos).to_i32() == 32 {
+            pos += 1
+        }
+        if pos >= n {
+            break
+        }
+        let line_start = pos
+        let last_fit = pos
+        let last_space: u64 = 0
+        let has_space = false
+        let scan = pos
+        while scan < n {
+            let ch = text.byte(scan).to_i32()
+            if ch == 10 {
+                last_fit = scan
+                scan += 1
+                break
+            }
+            let cand = text[line_start..scan + 1].clone()
+            let cw = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, cand)
+            if cw > max_w {
+                break
+            }
+            last_fit = scan + 1
+            if ch == 32 {
+                last_space = scan
+                has_space = true
+            }
+            scan += 1
+        }
+        if last_fit == line_start {
+            last_fit = line_start + 1
+        } else if scan < n && text.byte(scan).to_i32() != 10 && has_space && last_space > line_start {
+            last_fit = last_space
+        }
+        let raw_line = text[line_start..last_fit].clone()
+        let is_last_allowed = line_idx == max_lines - 1 && last_fit < n
+        let drawn = if is_last_allowed {
+            vitro_spike.font_metrics.truncate_text_for(font_family, scale, "${raw_line}...", max_w)
+        } else {
+            raw_line
+        }
+        let lw = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, drawn)
+        let draw_x: f32 = if centered {
+            x + (max_w - lw) * 0.5
+        } else if rtl {
+            x + max_w - lw
+        } else {
+            x
+        }
+        let draw_y = y + line_idx.to_f32() * line_h + opt_y
+        vitro_spike.host.draw_text(draw_x, draw_y, scale, drawn, r, g, b, a)
+        line_idx += 1
+        pos = last_fit
+        if pos < n && text.byte(pos).to_i32() == 10 {
+            pos += 1
+        }
+    }
+}
+
+// ============================================================================
+// PART A: GlassAlert (Catalog #27a — SwiftUI .alert(_:isPresented:actions:message:))
+// ============================================================================
+
+pub struct AlertAction {
+    pub id: str,
+    pub label: str,
+    pub role: i32,
+    pub disabled: bool,
+}
+
+pub fn alert_action(id: str, label: str, role: i32, disabled: bool) -> AlertAction {
+    AlertAction {
+        id: id.clone(),
+        label: label.clone(),
+        role: role,
+        disabled: disabled,
+    }
+}
+
+pub struct GlassAlertState {
+    pub id: str,
+    pub title: str,
+    pub message: str,
+    pub input_text: str,
+    pub input_placeholder: str,
+    pub text_selected_all: bool,
+    pub suppression_label: str,
+    pub suppression_checked: bool,
+    pub cfg: vitro_spike.meta.GlassAlertConfig,
+    pub actions: Vec<AlertAction>,
+    pub presented: bool,
+    pub focused: bool,
+    pub focused_slot: i32,         // -3 = suppression checkbox, -2 = none, -1 = embedded text field, >=0 = action index
+    pub hovered_slot: i32,         // -3 = suppression checkbox, -2 = none, -1 = embedded text field, >=0 = action index
+    pub pressed_slot: i32,
+    pub activated_action_id: str,
+    pub activated_action_idx: i32,
+    pub just_activated: bool,
+    pub just_dismissed: bool,
+    pub just_dismiss_rejected: bool,
+    pub font_family: i32,
+    pub present_spring: vitro_spike.spring.Spring1D,
+    pub scale_spring: vitro_spike.spring.Spring1D,
+    pub scrim_spring: vitro_spike.spring.Spring1D,
+    pub shake_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub last_win_w: f32,
+    pub last_win_h: f32,
+    pub env: vitro_spike.material.GlassAppearanceEnv,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub material_preset: i32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+}
+
+pub fn alert_new(id: str, title: str, message: str) -> GlassAlertState {
+    let cfg = vitro_spike.meta.default_alert_config()
+    GlassAlertState {
+        id: id.clone(),
+        title: title.clone(),
+        message: message.clone(),
+        input_text: "",
+        input_placeholder: "Enter text...",
+        text_selected_all: false,
+        suppression_label: "Do not show this message again",
+        suppression_checked: false,
+        cfg: cfg,
+        actions: [],
+        presented: false,
+        focused: false,
+        focused_slot: -2,
+        hovered_slot: -2,
+        pressed_slot: -2,
+        activated_action_id: "",
+        activated_action_idx: -1,
+        just_activated: false,
+        just_dismissed: false,
+        just_dismiss_rejected: false,
+        font_family: 0,
+        present_spring: vitro_spike.spring.preset_alert_present(0.0),
+        scale_spring: vitro_spike.spring.preset_alert_scale(0.92),
+        scrim_spring: vitro_spike.spring.preset_alert_scrim(0.0),
+        shake_spring: vitro_spike.spring.preset_alert_shake(0.0),
+        hover_spring: vitro_spike.spring.preset_alert_hover(0.0),
+        press_spring: vitro_spike.spring.preset_alert_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        last_win_w: 1280.0,
+        last_win_h: 720.0,
+        env: vitro_spike.material.default_glass_env(),
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        material_preset: vitro_spike.material.MATERIAL_REGULAR,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.48,
+        tint_b: 0.98,
+        rtl: false,
+    }
+}
+
+pub fn set_alert_env(mut a: GlassAlertState, env: vitro_spike.material.GlassAppearanceEnv) {
+    a.env = env
+}
+
+pub fn set_alert_group(mut a: GlassAlertState, group_id: i32, union_id: i32) {
+    a.group_id = group_id
+    a.union_id = union_id
+    a.in_group = group_id > 0
+}
+
+pub fn set_alert_material(mut a: GlassAlertState, preset: i32) {
+    a.material_preset = preset
+    a.cfg.variant = preset
+}
+
+pub fn set_alert_tint(mut a: GlassAlertState, use_custom: bool, r: f32, g: f32, b: f32) {
+    a.use_custom_tint = use_custom
+    a.tint_r = clamp_a_f32(r, 0.0, 1.0)
+    a.tint_g = clamp_a_f32(g, 0.0, 1.0)
+    a.tint_b = clamp_a_f32(b, 0.0, 1.0)
+}
+
+pub fn set_alert_rtl(mut a: GlassAlertState, rtl: bool) {
+    a.rtl = rtl
+}
+
+pub fn set_alert_content(mut a: GlassAlertState, title: str, message: str) {
+    a.title = title.clone()
+    a.message = message.clone()
+}
+
+pub fn set_alert_text_field(mut a: GlassAlertState, enabled: bool, placeholder: str, initial_text: str) {
+    a.cfg.show_text_field = enabled
+    a.input_placeholder = placeholder.clone()
+    a.input_text = initial_text.clone()
+    a.text_selected_all = false
+}
+
+pub fn set_alert_secure_field(mut a: GlassAlertState, secure: bool) {
+    a.cfg.secure_text_field = secure
+}
+
+pub fn set_alert_suppression(mut a: GlassAlertState, enabled: bool, label: str, checked: bool) {
+    a.cfg.show_suppression_checkbox = enabled
+    if label.len() > 0 {
+        a.suppression_label = label.clone()
+    }
+    a.suppression_checked = checked
+}
+
+pub fn add_alert_action(mut a: GlassAlertState, act: AlertAction) {
+    a.actions.push(act.clone())
+}
+
+// Safely pick initial keyboard focus on present (macOS 26 HIG: never default-focus Destructive
+// when a safer Primary, Default, or Cancel action exists).
+fn alert_safe_initial_focus_slot(a: GlassAlertState) -> i32 {
+    if a.cfg.show_text_field {
+        return -1
+    }
+    let prim = find_alert_role_index(a, ALERT_ACTION_PRIMARY)
+    if prim >= 0 {
+        return prim
+    }
+    let def = find_alert_role_index(a, ALERT_ACTION_DEFAULT)
+    if def >= 0 {
+        return def
+    }
+    let canc = find_alert_role_index(a, ALERT_ACTION_CANCEL)
+    if canc >= 0 {
+        return canc
+    }
+    for i in 0..a.actions.len() {
+        if !a.actions[i].disabled {
+            return i.to_i32()
+        }
+    }
+    if a.cfg.show_suppression_checkbox { -3 } else { -2 }
+}
+
+pub fn present_alert(mut a: GlassAlertState) {
+    if a.cfg.disabled {
+        return
+    }
+    a.presented = true
+    a.focused = true
+    a.just_dismissed = false
+    a.just_dismiss_rejected = false
+    a.pressed_slot = -2
+    a.text_selected_all = false
+    a.focused_slot = alert_safe_initial_focus_slot(a)
+    vitro_spike.spring.retarget(mut a.present_spring, 1.0)
+    vitro_spike.spring.retarget(mut a.scale_spring, 1.0)
+    vitro_spike.spring.retarget(mut a.scrim_spring, if a.cfg.dim_background { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut a.focus_spring, 1.0)
+}
+
+pub fn dismiss_alert(mut a: GlassAlertState) {
+    if a.presented {
+        a.just_dismissed = true
+    }
+    a.presented = false
+    a.focused = false
+    a.focused_slot = -2
+    a.hovered_slot = -2
+    a.pressed_slot = -2
+    a.text_selected_all = false
+    vitro_spike.spring.retarget(mut a.present_spring, 0.0)
+    vitro_spike.spring.retarget(mut a.scale_spring, 0.92)
+    vitro_spike.spring.retarget(mut a.scrim_spring, 0.0)
+    vitro_spike.spring.retarget(mut a.hover_spring, 0.0)
+    vitro_spike.spring.retarget(mut a.press_spring, 0.0)
+    vitro_spike.spring.retarget(mut a.focus_spring, 0.0)
+}
+
+pub fn is_alert_animating(a: GlassAlertState) -> bool {
+    vitro_spike.spring.is_moving(a.present_spring)
+        || vitro_spike.spring.is_moving(a.scale_spring)
+        || vitro_spike.spring.is_moving(a.scrim_spring)
+        || vitro_spike.spring.is_moving(a.shake_spring)
+        || vitro_spike.spring.is_moving(a.hover_spring)
+        || vitro_spike.spring.is_moving(a.press_spring)
+        || vitro_spike.spring.is_moving(a.focus_spring)
+        || vitro_spike.spring.is_moving(a.merge_spring)
+}
+
+// Determine whether alert buttons should lay out side-by-side (horizontal) or stacked.
+pub fn alert_uses_horizontal_buttons(a: GlassAlertState) -> bool {
+    let n = a.actions.len().to_i32()
+    if n <= 1 {
+        return false
+    }
+    if a.cfg.button_layout == ALERT_LAYOUT_HORIZONTAL {
+        return true
+    }
+    if a.cfg.button_layout == ALERT_LAYOUT_STACKED {
+        return false
+    }
+    // Auto HIG rule: 2 actions sit side-by-side when each label fits cleanly in half-width
+    if n != 2 {
+        return false
+    }
+    let aw = clamp_a_f32(a.cfg.alert_width, 240.0, 460.0)
+    let pad = clamp_a_f32(a.cfg.padding_px, 12.0, 28.0)
+    let half_w = (aw - pad * 2.0 - 10.0) * 0.5 - 16.0
+    let w0 = vitro_spike.font_metrics.measure_text_width_for(a.font_family, 1.08, a.actions[0].label)
+    let w1 = vitro_spike.font_metrics.measure_text_width_for(a.font_family, 1.08, a.actions[1].label)
+    w0 <= half_w && w1 <= half_w
+}
+
+// Map action index -> visual slot under macOS 26 HIG ordering:
+// - 2-button horizontal: Cancel sits leading (slot 0 in LTR, mirrored in RTL); non-cancel sits trailing (slot 1).
+// - Stacked: non-cancel actions appear first, Cancel sits at the bottom (last visual slot).
+fn alert_action_visual_slot(a: GlassAlertState, idx: i32) -> i32 {
+    let n = a.actions.len().to_i32()
+    if !a.cfg.hig_action_ordering || n <= 1 || idx < 0 || idx >= n {
+        return idx
+    }
+    if alert_uses_horizontal_buttons(a) && n == 2 {
+        let r0 = a.actions[0].role
+        let r1 = a.actions[1].role
+        if r1 == ALERT_ACTION_CANCEL && r0 != ALERT_ACTION_CANCEL {
+            return if idx == 1 { 0 } else { 1 }
+        }
+        return idx
+    }
+    // Stacked: move any Cancel role action(s) to the bottom while preserving relative order
+    let is_cancel = a.actions[idx.to_u64()].role == ALERT_ACTION_CANCEL
+    let non_cancel_before: i32 = 0
+    let non_cancel_total: i32 = 0
+    let cancel_before: i32 = 0
+    for i in 0..a.actions.len() {
+        let ii = i.to_i32()
+        let c = a.actions[i].role == ALERT_ACTION_CANCEL
+        if !c {
+            non_cancel_total += 1
+            if ii < idx { non_cancel_before += 1 }
+        } else {
+            if ii < idx { cancel_before += 1 }
+        }
+    }
+    if is_cancel {
+        non_cancel_total + cancel_before
+    } else {
+        non_cancel_before
+    }
+}
+
+pub fn alert_rect(a: GlassAlertState) -> (f32, f32, f32, f32) {
+    let win_w = if a.last_win_w > 64.0 { a.last_win_w } else { 1280.0 }
+    let win_h = if a.last_win_h > 64.0 { a.last_win_h } else { 720.0 }
+    let aw = min_a_f32(clamp_a_f32(a.cfg.alert_width, 240.0, 460.0), max_a_f32(win_w - 32.0, 220.0))
+    let pad = clamp_a_f32(a.cfg.padding_px, 12.0, 28.0)
+    let content_w = max_a_f32(aw - pad * 2.0, 120.0)
+
+    let h: f32 = pad * 2.0
+    if a.cfg.icon_style != ALERT_ICON_NONE {
+        h += 44.0
+    }
+    if a.title.len() > 0 {
+        let title_lines = measure_wrapped_line_count_a(a.font_family, 1.32, a.title, content_w, 2)
+        h += max_a_f32(title_lines.to_f32(), 1.0) * 21.0 + 4.0
+    }
+    if a.message.len() > 0 {
+        let msg_lines = measure_wrapped_line_count_a(a.font_family, 1.04, a.message, content_w, 6)
+        h += max_a_f32(msg_lines.to_f32(), 1.0) * 17.5 + 8.0
+    }
+    if a.cfg.show_text_field {
+        h += 42.0
+    }
+    if a.cfg.show_suppression_checkbox {
+        h += 28.0
+    }
+    let n = a.actions.len().to_i32()
+    if n > 0 {
+        let btn_h: f32 = 38.0
+        let gap: f32 = 8.0
+        if alert_uses_horizontal_buttons(a) {
+            h += 10.0 + btn_h
+        } else {
+            h += 10.0 + n.to_f32() * btn_h + (n - 1).to_f32() * gap
+        }
+    }
+    let ah = min_a_f32(max_a_f32(h, 116.0), max_a_f32(win_h - 40.0, 140.0))
+    let shake_x: f32 = if a.env.reduce_motion { 0.0 } else { a.shake_spring.value * 10.0 }
+    let ax = (win_w - aw) * 0.5 + shake_x
+    let ay = (win_h - ah) * 0.5
+    (ax, ay, aw, ah)
+}
+
+// Current frame's spring-scaled shell rect (matches draw_alert_with_env pop-in geometry).
+pub fn alert_scaled_rect(a: GlassAlertState) -> (f32, f32, f32, f32) {
+    let (base_x, base_y, base_w, base_h) = alert_rect(a)
+    let scale_t = if a.env.reduce_motion { 1.0 } else { clamp_a_f32(a.scale_spring.value, 0.86, 1.05) }
+    let aw = base_w * scale_t
+    let ah = base_h * scale_t
+    let ax = base_x + (base_w - aw) * 0.5
+    let ay = base_y + (base_h - ah) * 0.5
+    (ax, ay, aw, ah)
+}
+
+fn alert_actions_total_height(a: GlassAlertState, scale_t: f32) -> f32 {
+    let n = a.actions.len().to_i32()
+    if n == 0 {
+        return 0.0
+    }
+    let btn_h: f32 = 38.0 * scale_t
+    let gap: f32 = 8.0 * scale_t
+    if alert_uses_horizontal_buttons(a) {
+        10.0 * scale_t + btn_h
+    } else {
+        10.0 * scale_t + n.to_f32() * btn_h + (n - 1).to_f32() * gap
+    }
+}
+
+pub fn alert_suppression_rect(a: GlassAlertState) -> (f32, f32, f32, f32) {
+    let (ax, ay, aw, ah) = alert_scaled_rect(a)
+    if !a.cfg.show_suppression_checkbox {
+        return (ax, ay, 0.0, 0.0)
+    }
+    let scale_t = if a.env.reduce_motion { 1.0 } else { clamp_a_f32(a.scale_spring.value, 0.86, 1.05) }
+    let pad = clamp_a_f32(a.cfg.padding_px, 12.0, 28.0) * scale_t
+    let actions_h = alert_actions_total_height(a, scale_t)
+    let sh = 24.0 * scale_t
+    let sy = ay + ah - pad - actions_h - sh - 2.0 * scale_t
+    (ax + pad, sy, max_a_f32(aw - pad * 2.0, 80.0), sh)
+}
+
+pub fn alert_text_field_rect(a: GlassAlertState) -> (f32, f32, f32, f32) {
+    let (ax, ay, aw, ah) = alert_scaled_rect(a)
+    let scale_t = if a.env.reduce_motion { 1.0 } else { clamp_a_f32(a.scale_spring.value, 0.86, 1.05) }
+    let pad = clamp_a_f32(a.cfg.padding_px, 12.0, 28.0) * scale_t
+    let actions_h = alert_actions_total_height(a, scale_t)
+    let supp_h: f32 = if a.cfg.show_suppression_checkbox { 28.0 * scale_t } else { 0.0 }
+    let fh = 32.0 * scale_t
+    let fy = ay + ah - pad - actions_h - supp_h - fh - 2.0 * scale_t
+    (ax + pad, fy, max_a_f32(aw - pad * 2.0, 80.0), fh)
+}
+
+pub fn alert_action_rect(a: GlassAlertState, idx: i32) -> (f32, f32, f32, f32) {
+    let (ax, ay, aw, ah) = alert_scaled_rect(a)
+    let scale_t = if a.env.reduce_motion { 1.0 } else { clamp_a_f32(a.scale_spring.value, 0.86, 1.05) }
+    let pad = clamp_a_f32(a.cfg.padding_px, 12.0, 28.0) * scale_t
+    let n = a.actions.len().to_i32()
+    if n <= 0 || idx < 0 || idx >= n {
+        return (ax, ay, 0.0, 0.0)
+    }
+    let btn_h: f32 = 38.0 * scale_t
+    let gap: f32 = 8.0 * scale_t
+    let inner_w = max_a_f32(aw - pad * 2.0, 80.0)
+    let ordered = alert_action_visual_slot(a, idx)
+    if alert_uses_horizontal_buttons(a) {
+        let bw = (inner_w - gap * (n - 1).to_f32()) / n.to_f32()
+        let vis_idx = if a.rtl { (n - 1) - ordered } else { ordered }
+        let bx = ax + pad + vis_idx.to_f32() * (bw + gap)
+        let by = ay + ah - pad - btn_h
+        (bx, by, bw, btn_h)
+    } else {
+        let total_h = n.to_f32() * btn_h + (n - 1).to_f32() * gap
+        let start_y = ay + ah - pad - total_h
+        let by = start_y + ordered.to_f32() * (btn_h + gap)
+        (ax + pad, by, inner_w, btn_h)
+    }
+}
+
+pub fn alert_edge_distance(a: GlassAlertState, b: GlassAlertState) -> f32 {
+    let (ax, ay, aw, ah) = alert_rect(a)
+    let (bx, by, bw, bh) = alert_rect(b)
+    vitro_spike.container.rect_edge_distance(
+        ax + aw * 0.5, ay + ah * 0.5, aw * 0.5, ah * 0.5,
+        bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
+}
+
+pub fn alert_damage_rect(a: GlassAlertState) -> (f32, f32, f32, f32) {
+    let win_w = if a.last_win_w > 64.0 { a.last_win_w } else { 1280.0 }
+    let win_h = if a.last_win_h > 64.0 { a.last_win_h } else { 720.0 }
+    if a.cfg.dim_background && (a.presented || a.scrim_spring.value > 0.01) {
+        return (0.0, 0.0, win_w, win_h)
+    }
+    let (ax, ay, aw, ah) = alert_rect(a)
+    let shake_pad: f32 = if !a.env.reduce_motion && vitro_spike.spring.is_moving(a.shake_spring) { 20.0 } else { 0.0 }
+    let pad_x: f32 = 34.0 + shake_pad
+    let pad_y: f32 = 34.0
+    (max_a_f32(ax - pad_x, 0.0), max_a_f32(ay - pad_y, 0.0), aw + pad_x * 2.0, ah + pad_y * 2.0)
+}
+
+fn next_enabled_alert_slot(a: GlassAlertState, cur: i32, dir: i32) -> i32 {
+    // Ordered traversal list: [-1 if text field] -> [-3 if suppression] -> [0..n-1 enabled actions]
+    let slots: Vec<i32> = []
+    if a.cfg.show_text_field {
+        slots.push(-1)
+    }
+    if a.cfg.show_suppression_checkbox {
+        slots.push(-3)
+    }
+    for i in 0..a.actions.len() {
+        if !a.actions[i].disabled {
+            slots.push(i.to_i32())
+        }
+    }
+    let total = slots.len().to_i32()
+    if total <= 0 {
+        return -2
+    }
+    let pos: i32 = -1
+    for i in 0..slots.len() {
+        if slots[i] == cur {
+            pos = i.to_i32()
+        }
+    }
+    if pos < 0 {
+        return if dir > 0 { slots[0] } else { slots[(total - 1).to_u64()] }
+    }
+    let next_pos = pos + dir
+    if next_pos >= total { next_pos = 0 }
+    if next_pos < 0 { next_pos = total - 1 }
+    slots[next_pos.to_u64()]
+}
+
+fn find_alert_role_index(a: GlassAlertState, role: i32) -> i32 {
+    for i in 0..a.actions.len() {
+        if !a.actions[i].disabled && a.actions[i].role == role {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn activate_alert_action(mut a: GlassAlertState, idx: i32) {
+    if idx < 0 || idx >= a.actions.len().to_i32() {
+        return
+    }
+    if a.actions[idx.to_u64()].disabled {
+        return
+    }
+    a.activated_action_idx = idx
+    a.activated_action_id = a.actions[idx.to_u64()].id.clone()
+    a.just_activated = true
+    dismiss_alert(mut a)
+}
+
+fn append_alert_char(mut a: GlassAlertState, ch: str) {
+    if ch.len() == 0 {
+        return
+    }
+    if a.text_selected_all {
+        a.input_text = ch.clone()
+        a.text_selected_all = false
+    } else {
+        a.input_text = "${a.input_text}${ch}"
+    }
+}
+
+pub fn update_alert(mut a: GlassAlertState, inp: vitro_spike.host.VitroInput) {
+    let env_c = a.env.clone()
+    update_alert_with_env(mut a, inp, env_c)
+}
+
+pub fn update_alert_with_env(
+    mut a: GlassAlertState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) {
+    a.env = env
+    a.just_activated = false
+    a.just_dismissed = false
+    a.just_dismiss_rejected = false
+    if inp.window_width > 64 { a.last_win_w = inp.window_width.to_f32() }
+    if inp.window_height > 64 { a.last_win_h = inp.window_height.to_f32() }
+
+    if a.cfg.disabled && a.presented {
+        dismiss_alert(mut a)
+    }
+
+    // Reduce Motion critical damping
+    vitro_spike.spring.retune_accessible(mut a.present_spring, 0.26, 0.18, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut a.scale_spring, 0.24, 0.22, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut a.scrim_spring, 0.24, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut a.shake_spring, 0.18, 0.45, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut a.hover_spring, 0.20, 0.15, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut a.press_spring, 0.16, 0.28, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut a.focus_spring, 0.26, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, 0.30, 0.20, env.reduce_motion)
+
+    let target_merge: f32 = if a.in_group && !env.reduce_motion { a.smooth_min_k } else { 0.0 }
+    vitro_spike.spring.retarget(mut a.merge_spring, target_merge)
+
+    if a.presented && !a.cfg.disabled {
+        let (ax, ay, aw, ah) = alert_scaled_rect(a)
+        let in_card = pt_in_rect_a(inp.mouse_x, inp.mouse_y, ax, ay, aw, ah)
+        if in_card {
+            a.ptr_norm_x = clamp_a_f32((inp.mouse_x - ax) / max_a_f32(aw, 1.0), 0.0, 1.0)
+            a.ptr_norm_y = clamp_a_f32((inp.mouse_y - ay) / max_a_f32(ah, 1.0), 0.0, 1.0)
+        }
+
+        // Hit-test text field, suppression checkbox, and actions
+        let hov: i32 = -2
+        if a.cfg.show_text_field {
+            let (fx, fy, fw, fh) = alert_text_field_rect(a)
+            if pt_in_rect_a(inp.mouse_x, inp.mouse_y, fx, fy, fw, fh) {
+                hov = -1
+            }
+        }
+        if a.cfg.show_suppression_checkbox {
+            let (sx, sy, sw, sh) = alert_suppression_rect(a)
+            if sw > 0.0 && sh > 0.0 && pt_in_rect_a(inp.mouse_x, inp.mouse_y, sx, sy, sw, sh) {
+                hov = -3
+            }
+        }
+        for i in 0..a.actions.len() {
+            let idx = i.to_i32()
+            if !a.actions[i].disabled {
+                let (bx, by, bw, bh) = alert_action_rect(a, idx)
+                if pt_in_rect_a(inp.mouse_x, inp.mouse_y, bx, by, bw, bh) {
+                    hov = idx
+                }
+            }
+        }
+        a.hovered_slot = hov
+
+        if inp.mouse_just_pressed != 0 {
+            if !in_card {
+                if a.cfg.dismiss_on_outside_click {
+                    let cancel_idx = find_alert_role_index(a, ALERT_ACTION_CANCEL)
+                    if cancel_idx >= 0 {
+                        activate_alert_action(mut a, cancel_idx)
+                    } else {
+                        dismiss_alert(mut a)
+                    }
+                } else {
+                    a.just_dismiss_rejected = true
+                    if !env.reduce_motion {
+                        vitro_spike.spring.retarget_with_velocity(mut a.shake_spring, 0.0, 18.0)
+                    }
+                }
+            } else if hov != -2 {
+                a.pressed_slot = hov
+                a.focused_slot = hov
+                if hov != -1 {
+                    a.text_selected_all = false
+                }
+            }
+        }
+
+        if inp.mouse_just_released != 0 && a.pressed_slot != -2 {
+            let slot = a.pressed_slot
+            a.pressed_slot = -2
+            if slot == hov {
+                if slot == -3 {
+                    a.suppression_checked = !a.suppression_checked
+                } else if slot >= 0 {
+                    activate_alert_action(mut a, slot)
+                }
+            }
+        }
+
+        // Text field input when focused on slot -1
+        if a.presented && a.cfg.show_text_field && a.focused_slot == -1 {
+            if inp.key_select_all != 0 {
+                a.text_selected_all = a.input_text.len() > 0
+            }
+            if (inp.key_backspace != 0 || inp.key_delete != 0) && a.input_text.len() > 0 {
+                if a.text_selected_all {
+                    a.input_text = ""
+                    a.text_selected_all = false
+                } else {
+                    let new_len = a.input_text.len() - 1
+                    a.input_text = a.input_text[0..new_len].clone()
+                }
+            }
+            if inp.key_cut != 0 && a.text_selected_all {
+                a.input_text = ""
+                a.text_selected_all = false
+            }
+            if inp.char_count > 0 {
+                append_alert_char(mut a, decode_ascii_char_a(inp.char_0))
+            }
+            if inp.char_count > 1 {
+                append_alert_char(mut a, decode_ascii_char_a(inp.char_1))
+            }
+            if inp.char_count > 2 {
+                append_alert_char(mut a, decode_ascii_char_a(inp.char_2))
+            }
+            if inp.char_count > 3 {
+                append_alert_char(mut a, decode_ascii_char_a(inp.char_3))
+            }
+        }
+
+        // Keyboard navigation, Escape & Return
+        if a.presented {
+            if inp.key_escape != 0 {
+                if a.cfg.dismiss_on_escape {
+                    let cancel_idx = find_alert_role_index(a, ALERT_ACTION_CANCEL)
+                    if cancel_idx >= 0 {
+                        activate_alert_action(mut a, cancel_idx)
+                    } else {
+                        dismiss_alert(mut a)
+                    }
+                } else {
+                    a.just_dismiss_rejected = true
+                    if !env.reduce_motion {
+                        vitro_spike.spring.retarget_with_velocity(mut a.shake_spring, 0.0, 18.0)
+                    }
+                }
+            } else if inp.key_tab != 0 {
+                let dir: i32 = if inp.key_shift != 0 { -1 } else { 1 }
+                a.focused_slot = next_enabled_alert_slot(a, a.focused_slot, dir)
+                a.text_selected_all = false
+            } else if inp.key_right != 0 || inp.key_down != 0 {
+                if a.focused_slot != -1 {
+                    let dir: i32 = if a.rtl && inp.key_right != 0 { -1 } else { 1 }
+                    a.focused_slot = next_enabled_alert_slot(a, a.focused_slot, dir)
+                }
+            } else if inp.key_left != 0 || inp.key_up != 0 {
+                if a.focused_slot != -1 {
+                    let dir: i32 = if a.rtl && inp.key_left != 0 { 1 } else { -1 }
+                    a.focused_slot = next_enabled_alert_slot(a, a.focused_slot, dir)
+                }
+            } else if inp.key_activate != 0 && a.focused_slot == -3 {
+                a.suppression_checked = !a.suppression_checked
+            } else if inp.key_enter != 0 || (inp.key_activate != 0 && a.focused_slot >= 0) {
+                if a.focused_slot == -3 && inp.key_enter != 0 {
+                    a.suppression_checked = !a.suppression_checked
+                } else if a.focused_slot >= 0 {
+                    activate_alert_action(mut a, a.focused_slot)
+                } else {
+                    let prim = find_alert_role_index(a, ALERT_ACTION_PRIMARY)
+                    if prim >= 0 {
+                        activate_alert_action(mut a, prim)
+                    } else {
+                        let def = find_alert_role_index(a, ALERT_ACTION_DEFAULT)
+                        if def >= 0 {
+                            activate_alert_action(mut a, def)
+                        }
+                    }
+                }
+            }
+        }
+
+        vitro_spike.spring.retarget(mut a.hover_spring, if in_card || a.hovered_slot != -2 { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut a.press_spring, if a.pressed_slot != -2 { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut a.focus_spring, if a.focused { 1.0 } else { 0.0 })
+    } else {
+        vitro_spike.spring.retarget(mut a.hover_spring, 0.0)
+        vitro_spike.spring.retarget(mut a.press_spring, 0.0)
+        vitro_spike.spring.retarget(mut a.focus_spring, 0.0)
+    }
+
+    let dt = inp.dt_sec
+    vitro_spike.spring.step(mut a.present_spring, dt)
+    vitro_spike.spring.step(mut a.scale_spring, dt)
+    vitro_spike.spring.step(mut a.scrim_spring, dt)
+    vitro_spike.spring.step(mut a.shake_spring, dt)
+    vitro_spike.spring.step(mut a.hover_spring, dt)
+    vitro_spike.spring.step(mut a.press_spring, dt)
+    vitro_spike.spring.step(mut a.focus_spring, dt)
+    vitro_spike.spring.step(mut a.merge_spring, dt)
+}
+
+fn alert_icon_badge_rgba(icon_style: i32, env: vitro_spike.material.GlassAppearanceEnv) -> (f32, f32, f32, str) {
+    if icon_style == ALERT_ICON_WARNING {
+        (0.98, 0.68, 0.14, "!")
+    } else if icon_style == ALERT_ICON_DESTRUCTIVE {
+        let (dr, dg, db) = vitro_spike.material.adaptive_destructive_rgb(env)
+        (dr, dg, db, "!")
+    } else if icon_style == ALERT_ICON_SUCCESS {
+        (0.20, 0.78, 0.42, "v")
+    } else {
+        let (ar, ag, ab) = vitro_spike.material.adaptive_active_accent_rgb(0.14, 0.48, 0.98, env)
+        (ar, ag, ab, "i")
+    }
+}
+
+pub fn draw_alert(
+    a: GlassAlertState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_alert_with_env(a, glass_cfg, a.env, mut reg)
+}
+
+pub fn draw_alert_with_env(
+    a: GlassAlertState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let pt = clamp_a_f32(a.present_spring.value, 0.0, 1.0)
+    let scrim_t = clamp_a_f32(a.scrim_spring.value, 0.0, 1.0)
+    if pt <= 0.015 && scrim_t <= 0.015 {
+        return
+    }
+
+    let win_w = if a.last_win_w > 64.0 { a.last_win_w } else { 1280.0 }
+    let win_h = if a.last_win_h > 64.0 { a.last_win_h } else { 720.0 }
+
+    // 1. Backdrop dimming scrim
+    if a.cfg.dim_background && scrim_t > 0.005 {
+        let sa = clamp_a_f32(a.cfg.scrim_opacity, 0.0, 0.80) * scrim_t
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: 0.0, y: 0.0, w: win_w, h: win_h, radius: 0.0,
+            r: 0.02, g: 0.03, b: 0.06, a: sa,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    if pt <= 0.015 {
+        return
+    }
+
+    let (ax, ay, aw, ah) = alert_scaled_rect(a)
+    let scale_t = if env.reduce_motion { 1.0 } else { clamp_a_f32(a.scale_spring.value, 0.86, 1.05) }
+    let rad = clamp_a_f32(a.cfg.corner_radius, 12.0, 32.0)
+
+    vitro_spike.meta.register_node(mut reg, a.id, "GlassAlert", ax, ay, aw, ah)
+
+    // 2. Tahoe / iOS 26 Liquid Glass Alert Shell
+    let preset = if a.material_preset == vitro_spike.material.MATERIAL_LIQUID_LENS {
+        vitro_spike.material.MATERIAL_REGULAR
+    } else {
+        a.material_preset
+    }
+    let is_clear = preset == vitro_spike.material.MATERIAL_CLEAR
+    let is_prom = preset == vitro_spike.material.MATERIAL_PROMINENT
+    let hov = clamp_a_f32(a.hover_spring.value, 0.0, 1.0)
+    let prs = clamp_a_f32(a.press_spring.value, 0.0, 1.0)
+    let foc = clamp_a_f32(a.focus_spring.value, 0.0, 1.0)
+    let merge_k: f32 = if env.reduce_motion { 0.0 } else { clamp_a_f32(a.merge_spring.value, 0.0, 24.0) }
+    let grp: i32 = if a.group_id > 0 { a.group_id } else { 0 }
+
+    vitro_spike.material.push_glass_shadow(ax, ay, aw, ah, rad, 0.52 * pt, 0.0, a.cfg.disabled, is_clear, env)
+
+    let mat = vitro_spike.material.resolve_adaptive_material(preset, glass_cfg, pt, 0.0, hov * 0.20, foc * 0.30, env)
+    if a.use_custom_tint {
+        mat = vitro_spike.material.with_tint(mat, a.tint_r, a.tint_g, a.tint_b)
+    }
+
+    let pill = vitro_spike.material.build_pill(
+        mat,
+        ax + aw * 0.5,
+        ay + ah * 0.5,
+        aw * 0.5,
+        ah * 0.5,
+        rad,
+        0.0,
+        hov * 0.20,
+        foc * 0.30,
+        merge_k,
+        if reg.selected_id == a.id { 1 } else { 0 },
+        if a.cfg.disabled { 1 } else { 0 },
+    )
+    pill.group_id = grp
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.material.push_material_veil(mat, ax, ay, aw, ah, rad, pt, 1.0)
+    vitro_spike.material.push_specular_rim(ax, ay, aw, ah, rad, mat.rim_intensity, hov * 0.20, 0.0, a.cfg.disabled, env)
+    if !a.cfg.disabled {
+        vitro_spike.material.push_pointer_shimmer(ax, ay, aw, ah, a.ptr_norm_x, a.ptr_norm_y, hov * 0.30, prs * 0.25, env)
+    }
+    vitro_spike.material.push_focus_ring(ax, ay, aw, ah, rad, foc * pt * 0.55, is_prom, env)
+
+    let pad = clamp_a_f32(a.cfg.padding_px, 12.0, 28.0) * scale_t
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prom, env)
+    let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(is_prom, env)
+    let (div_r, div_g, div_b, div_a) = vitro_spike.material.adaptive_divider_rgba(env)
+    let (acc_r, acc_g, acc_b) = if a.use_custom_tint {
+        (a.tint_r, a.tint_g, a.tint_b)
+    } else {
+        vitro_spike.material.adaptive_active_accent_rgb(0.14, 0.48, 0.98, env)
+    }
+    let (dest_r, dest_g, dest_b) = vitro_spike.material.adaptive_destructive_rgb(env)
+    let ink_a = (if a.cfg.disabled { 0.42 } else { 0.96 }) * pt
+    let sec_a = (if a.cfg.disabled { 0.34 } else { 0.80 }) * pt
+    let is_centered = a.cfg.text_alignment == ALERT_ALIGN_CENTERED
+
+    let cursor_y = ay + pad
+    let content_w = max_a_f32(aw - pad * 2.0, 80.0)
+
+    // 3. Optional semantic HIG icon badge (macOS 26 Leading or iOS 26 Centered)
+    if a.cfg.icon_style != ALERT_ICON_NONE {
+        let (ir, ig, ib, glyph) = alert_icon_badge_rgba(a.cfg.icon_style, env)
+        let badge_d: f32 = 34.0 * scale_t
+        let bx: f32 = if is_centered {
+            ax + (aw - badge_d) * 0.5
+        } else if a.rtl {
+            ax + aw - pad - badge_d
+        } else {
+            ax + pad
+        }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bx, y: cursor_y, w: badge_d, h: badge_d, radius: badge_d * 0.5,
+            r: ir, g: ig, b: ib, a: 0.22 * pt,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: ir, bg: ig, bb: ib, ba: 0.65 * pt,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let gw = vitro_spike.font_metrics.measure_text_width_for(a.font_family, 1.30, glyph)
+        let gcap = vitro_spike.font_metrics.text_cap_height_for(a.font_family, 1.30)
+        let gopt = vitro_spike.font_metrics.text_optical_y_offset_for(a.font_family, 1.30)
+        vitro_spike.host.draw_text(bx + (badge_d - gw) * 0.5, cursor_y + (badge_d - gcap) * 0.5 + gopt, 1.30, glyph, ir, ig, ib, ink_a)
+        cursor_y += 44.0 * scale_t
+    }
+
+    // 4. Title & Wrapped Message (macOS 26 Leading or iOS 26 Centered)
+    if a.title.len() > 0 {
+        let title_lines = measure_wrapped_line_count_a(a.font_family, 1.32, a.title, content_w, 2)
+        draw_wrapped_lines_a(ax + pad, cursor_y, content_w, 21.0 * scale_t, 1.32, a.font_family, a.title, fg_r, fg_g, fg_b, ink_a, 2, is_centered, a.rtl)
+        cursor_y += max_a_f32(title_lines.to_f32(), 1.0) * 21.0 * scale_t + 4.0 * scale_t
+    }
+
+    if a.message.len() > 0 {
+        draw_wrapped_lines_a(ax + pad, cursor_y, content_w, 17.5 * scale_t, 1.04, a.font_family, a.message, sec_r, sec_g, sec_b, sec_a, 6, is_centered, a.rtl)
+    }
+
+    // 5. Optional SwiftUI .alert embedded TextField / SecureField with focus caret
+    if a.cfg.show_text_field {
+        let (fx, fy, fw, fh) = alert_text_field_rect(a)
+        let f_foc = a.focused_slot == -1
+        let f_rad: f32 = min_a_f32(10.0, fh * 0.45)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: fx, y: fy, w: fw, h: fh, radius: f_rad,
+            r: fg_r, g: fg_g, b: fg_b, a: 0.08 * pt,
+            border_px: if f_foc || env.increase_contrast { 1.5 } else { 1.0 },
+            br: if f_foc { acc_r } else { div_r },
+            bg: if f_foc { acc_g } else { div_g },
+            bb: if f_foc { acc_b } else { div_b },
+            ba: (if f_foc { 0.85 } else { div_a }) * pt,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if f_foc {
+            vitro_spike.material.push_focus_ring(fx, fy, fw, fh, f_rad, pt, false, env)
+        }
+        let show_ph = a.input_text.len() == 0
+        let disp_src = if show_ph {
+            a.input_placeholder.clone()
+        } else if a.cfg.secure_text_field {
+            mask_secure_text_a(a.input_text)
+        } else {
+            a.input_text.clone()
+        }
+        let disp = vitro_spike.font_metrics.truncate_text_for(a.font_family, 1.04, disp_src, max_a_f32(fw - 20.0, 24.0))
+        let dw = vitro_spike.font_metrics.measure_text_width_for(a.font_family, 1.04, disp)
+        let dcap = vitro_spike.font_metrics.text_cap_height_for(a.font_family, 1.04)
+        let dopt = vitro_spike.font_metrics.text_optical_y_offset_for(a.font_family, 1.04)
+        let dx = if a.rtl { fx + fw - 9.0 - dw } else { fx + 9.0 }
+        if !show_ph && a.text_selected_all && f_foc {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: dx - 2.0, y: fy + 5.0, w: min_a_f32(dw + 4.0, max_a_f32(fw - 14.0, 0.0)), h: max_a_f32(fh - 10.0, 8.0),
+                radius: 4.0, r: acc_r, g: acc_g, b: acc_b, a: 0.32 * pt,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let tr = if show_ph { sec_r } else { fg_r }
+        let tg = if show_ph { sec_g } else { fg_g }
+        let tb = if show_ph { sec_b } else { fg_b }
+        let ta = if show_ph { sec_a * 0.72 } else { ink_a }
+        vitro_spike.host.draw_text(dx, fy + (fh - dcap) * 0.5 + dopt, 1.04, disp, tr, tg, tb, ta)
+        // Focus caret indicator
+        if f_foc && !a.text_selected_all {
+            let caret_x: f32 = if a.rtl {
+                if show_ph { fx + fw - 9.0 } else { max_a_f32(dx - 2.0, fx + 6.0) }
+            } else {
+                if show_ph { fx + 9.0 } else { min_a_f32(dx + dw + 1.5, fx + fw - 7.0) }
+            }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: caret_x, y: fy + 6.0, w: 1.5, h: max_a_f32(fh - 12.0, 8.0), radius: 0.75,
+                r: acc_r, g: acc_g, b: acc_b, a: 0.92 * pt,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // 5b. Optional macOS 26 NSAlert suppression checkbox ("Do not show this message again")
+    if a.cfg.show_suppression_checkbox {
+        let (sx, sy, sw, sh) = alert_suppression_rect(a)
+        let s_foc = a.focused_slot == -3
+        let s_hov = a.hovered_slot == -3
+        let box_s: f32 = 16.0 * scale_t
+        let box_x: f32 = if a.rtl { sx + sw - box_s } else { sx }
+        let box_y: f32 = sy + (sh - box_s) * 0.5
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: box_x, y: box_y, w: box_s, h: box_s, radius: 5.0,
+            r: if a.suppression_checked { acc_r } else { fg_r },
+            g: if a.suppression_checked { acc_g } else { fg_g },
+            b: if a.suppression_checked { acc_b } else { fg_b },
+            a: (if a.suppression_checked { 0.92 } else if s_hov { 0.18 } else { 0.10 }) * pt,
+            border_px: if env.increase_contrast || s_foc { 1.5 } else { 1.0 },
+            br: if a.suppression_checked || s_foc { acc_r } else { div_r },
+            bg: if a.suppression_checked || s_foc { acc_g } else { div_g },
+            bb: if a.suppression_checked || s_foc { acc_b } else { div_b },
+            ba: (if a.suppression_checked || s_foc { 0.85 } else { div_a }) * pt,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if a.suppression_checked {
+            let (chk_r, chk_g, chk_b) = vitro_spike.material.adaptive_foreground_rgb(true, env)
+            let cw = vitro_spike.font_metrics.measure_text_width_for(a.font_family, 0.95, "v")
+            let ccap = vitro_spike.font_metrics.text_cap_height_for(a.font_family, 0.95)
+            let copt = vitro_spike.font_metrics.text_optical_y_offset_for(a.font_family, 0.95)
+            vitro_spike.host.draw_text(box_x + (box_s - cw) * 0.5, box_y + (box_s - ccap) * 0.5 + copt, 0.95, "v", chk_r, chk_g, chk_b, ink_a)
+        }
+        if s_foc {
+            vitro_spike.material.push_focus_ring(box_x, box_y, box_s, box_s, 5.0, pt, false, env)
+        }
+        let lbl_max = max_a_f32(sw - box_s - 8.0, 40.0)
+        let slbl = vitro_spike.font_metrics.truncate_text_for(a.font_family, 0.96, a.suppression_label, lbl_max)
+        let slw = vitro_spike.font_metrics.measure_text_width_for(a.font_family, 0.96, slbl)
+        let scap = vitro_spike.font_metrics.text_cap_height_for(a.font_family, 0.96)
+        let sopt = vitro_spike.font_metrics.text_optical_y_offset_for(a.font_family, 0.96)
+        let slx = if a.rtl { box_x - 8.0 - slw } else { box_x + box_s + 8.0 }
+        vitro_spike.host.draw_text(slx, sy + (sh - scap) * 0.5 + sopt, 0.96, slbl, sec_r, sec_g, sec_b, sec_a)
+    }
+
+    // 6. Concentric Liquid Glass Capsule Action Buttons
+    let inner_rad = vitro_spike.material.concentric_inner_radius(rad, pad * 0.45, 12.0)
+
+    for i in 0..a.actions.len() {
+        let idx = i.to_i32()
+        let act = a.actions[i]
+        let (raw_bx, raw_by, raw_bw, raw_bh) = alert_action_rect(a, idx)
+        let is_hov = a.hovered_slot == idx
+        let is_prs = a.pressed_slot == idx
+        let is_foc = a.focused_slot == idx
+
+        // Subtle tactile press scale (zero under Reduce Motion)
+        let btn_s: f32 = if is_prs && !act.disabled && !env.reduce_motion { 0.975 } else { 1.0 }
+        let bw = raw_bw * btn_s
+        let bh = raw_bh * btn_s
+        let bx = raw_bx + (raw_bw - bw) * 0.5
+        let by = raw_by + (raw_bh - bh) * 0.5
+        let pill_rad = min_a_f32(max_a_f32(inner_rad, bh * 0.46), bh * 0.5)
+
+        let is_primary = act.role == ALERT_ACTION_PRIMARY
+        let is_dest = act.role == ALERT_ACTION_DESTRUCTIVE
+        let is_filled = is_primary || is_dest
+
+        let fill_r: f32 = if is_dest { dest_r } else if is_primary { acc_r } else { fg_r }
+        let fill_g: f32 = if is_dest { dest_g } else if is_primary { acc_g } else { fg_g }
+        let fill_b: f32 = if is_dest { dest_b } else if is_primary { acc_b } else { fg_b }
+        let base_a: f32 = if is_filled {
+            if act.disabled { 0.35 } else if is_prs { 0.96 } else if is_hov { 0.90 } else { 0.84 }
+        } else {
+            if act.disabled { 0.06 } else if is_prs { 0.24 } else if is_hov { 0.17 } else { 0.12 }
+        }
+
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bx, y: by, w: bw, h: bh, radius: pill_rad,
+            r: fill_r, g: fill_g, b: fill_b, a: base_a * pt,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: div_r, bg: div_g, bb: div_b, ba: (if is_filled { 0.28 } else { div_a }) * pt,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+
+        // Concentric Liquid Glass specular rim on every action pill
+        vitro_spike.material.push_specular_rim(
+            bx, by, bw, bh, pill_rad,
+            mat.rim_intensity * 0.72 * pt,
+            if is_hov { 0.45 } else { 0.10 },
+            if is_prs { 0.45 } else { 0.0 },
+            act.disabled,
+            env,
+        )
+
+        if is_filled && !act.disabled {
+            vitro_spike.material.push_prominent_interaction_overlay(
+                bx, by, bw, bh, pill_rad,
+                if is_hov { 1.0 } else { 0.0 },
+                if is_prs { 1.0 } else { 0.0 },
+                false,
+            )
+        }
+        if is_foc && !act.disabled {
+            vitro_spike.material.push_focus_ring(bx, by, bw, bh, pill_rad, pt, is_filled, env)
+        }
+
+        let (lbl_r, lbl_g, lbl_b) = vitro_spike.material.adaptive_foreground_rgb(is_filled, env)
+        let lbl_a = (if act.disabled { 0.40 } else { 0.96 }) * pt
+        let lbl_scale: f32 = 1.08
+        let drawn_lbl = vitro_spike.font_metrics.truncate_text_for(a.font_family, lbl_scale, act.label, max_a_f32(bw - 14.0, 20.0))
+        let lw = vitro_spike.font_metrics.measure_text_width_for(a.font_family, lbl_scale, drawn_lbl)
+        let lcap = vitro_spike.font_metrics.text_cap_height_for(a.font_family, lbl_scale)
+        let lopt = vitro_spike.font_metrics.text_optical_y_offset_for(a.font_family, lbl_scale)
+        vitro_spike.host.draw_text(bx + (bw - lw) * 0.5, by + (bh - lcap) * 0.5 + lopt, lbl_scale, drawn_lbl, lbl_r, lbl_g, lbl_b, lbl_a)
+    }
+}
+
+// ============================================================================
+// PART B: ConfirmationDialog (Catalog #27b — SwiftUI .confirmationDialog)
+// ============================================================================
+
+pub struct ConfirmationAction {
+    pub id: str,
+    pub label: str,
+    pub role: i32,
+    pub disabled: bool,
+}
+
+pub fn confirmation_action(id: str, label: str, role: i32, disabled: bool) -> ConfirmationAction {
+    ConfirmationAction {
+        id: id.clone(),
+        label: label.clone(),
+        role: role,
+        disabled: disabled,
+    }
+}
+
+pub struct ConfirmationDialogState {
+    pub id: str,
+    pub title: str,
+    pub message: str,
+    pub cancel_label: str,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+    pub anchor_w: f32,
+    pub anchor_h: f32,
+    pub cfg: vitro_spike.meta.ConfirmationDialogConfig,
+    pub actions: Vec<ConfirmationAction>,
+    pub presented: bool,
+    pub focused: bool,
+    pub focused_slot: i32,         // -2 = none, -1 = detached Cancel pill, >=0 = action row index
+    pub hovered_slot: i32,         // -2 = none, -1 = detached Cancel pill, >=0 = action row index
+    pub pressed_slot: i32,
+    pub activated_action_id: str,
+    pub activated_action_idx: i32,
+    pub just_activated: bool,
+    pub just_dismissed: bool,
+    pub just_dismiss_rejected: bool,
+    pub font_family: i32,
+    pub present_spring: vitro_spike.spring.Spring1D,
+    pub scale_spring: vitro_spike.spring.Spring1D,
+    pub scrim_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub last_win_w: f32,
+    pub last_win_h: f32,
+    pub env: vitro_spike.material.GlassAppearanceEnv,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub material_preset: i32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+}
+
+pub fn confirmation_dialog_new(
+    id: str,
+    title: str,
+    message: str,
+    anchor_x: f32,
+    anchor_y: f32,
+    anchor_w: f32,
+    anchor_h: f32,
+) -> ConfirmationDialogState {
+    let cfg = vitro_spike.meta.default_confirmation_dialog_config()
+    ConfirmationDialogState {
+        id: id.clone(),
+        title: title.clone(),
+        message: message.clone(),
+        cancel_label: "Cancel",
+        anchor_x: anchor_x,
+        anchor_y: anchor_y,
+        anchor_w: anchor_w,
+        anchor_h: anchor_h,
+        cfg: cfg,
+        actions: [],
+        presented: false,
+        focused: false,
+        focused_slot: -2,
+        hovered_slot: -2,
+        pressed_slot: -2,
+        activated_action_id: "",
+        activated_action_idx: -1,
+        just_activated: false,
+        just_dismissed: false,
+        just_dismiss_rejected: false,
+        font_family: 0,
+        present_spring: vitro_spike.spring.preset_dialog_present(0.0),
+        scale_spring: vitro_spike.spring.preset_dialog_scale(0.94),
+        scrim_spring: vitro_spike.spring.preset_dialog_scrim(0.0),
+        hover_spring: vitro_spike.spring.preset_dialog_hover(0.0),
+        press_spring: vitro_spike.spring.preset_dialog_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        last_win_w: 1280.0,
+        last_win_h: 720.0,
+        env: vitro_spike.material.default_glass_env(),
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        material_preset: vitro_spike.material.MATERIAL_REGULAR,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.48,
+        tint_b: 0.98,
+        rtl: false,
+    }
+}
+
+pub fn set_dialog_env(mut d: ConfirmationDialogState, env: vitro_spike.material.GlassAppearanceEnv) {
+    d.env = env
+}
+
+pub fn set_dialog_group(mut d: ConfirmationDialogState, group_id: i32, union_id: i32) {
+    d.group_id = group_id
+    d.union_id = union_id
+    d.in_group = group_id > 0
+}
+
+pub fn set_dialog_material(mut d: ConfirmationDialogState, preset: i32) {
+    d.material_preset = preset
+    d.cfg.variant = preset
+}
+
+pub fn set_dialog_tint(mut d: ConfirmationDialogState, use_custom: bool, r: f32, g: f32, b: f32) {
+    d.use_custom_tint = use_custom
+    d.tint_r = clamp_a_f32(r, 0.0, 1.0)
+    d.tint_g = clamp_a_f32(g, 0.0, 1.0)
+    d.tint_b = clamp_a_f32(b, 0.0, 1.0)
+}
+
+pub fn set_dialog_rtl(mut d: ConfirmationDialogState, rtl: bool) {
+    d.rtl = rtl
+}
+
+pub fn set_dialog_anchor(mut d: ConfirmationDialogState, ax: f32, ay: f32, aw: f32, ah: f32) {
+    d.anchor_x = ax
+    d.anchor_y = ay
+    d.anchor_w = aw
+    d.anchor_h = ah
+}
+
+pub fn add_dialog_action(mut d: ConfirmationDialogState, act: ConfirmationAction) {
+    d.actions.push(act.clone())
+}
+
+fn find_dialog_cancel_action_index(d: ConfirmationDialogState) -> i32 {
+    for i in 0..d.actions.len() {
+        if !d.actions[i].disabled && d.actions[i].role == DIALOG_ACTION_CANCEL {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn activate_dialog_action(mut d: ConfirmationDialogState, idx: i32) {
+    if idx < 0 || idx >= d.actions.len().to_i32() {
+        return
+    }
+    if d.actions[idx.to_u64()].disabled {
+        return
+    }
+    d.activated_action_idx = idx
+    d.activated_action_id = d.actions[idx.to_u64()].id.clone()
+    d.just_activated = true
+    dismiss_confirmation_dialog(mut d)
+}
+
+fn trigger_dialog_cancel(mut d: ConfirmationDialogState) {
+    let cancel_idx = find_dialog_cancel_action_index(d)
+    if cancel_idx >= 0 {
+        activate_dialog_action(mut d, cancel_idx)
+    } else {
+        dismiss_confirmation_dialog(mut d)
+    }
+}
+
+pub fn present_confirmation_dialog(mut d: ConfirmationDialogState) {
+    if d.cfg.disabled {
+        return
+    }
+    d.presented = true
+    d.focused = true
+    d.just_dismissed = false
+    d.just_dismiss_rejected = false
+    d.pressed_slot = -2
+    let first_enabled: i32 = -2
+    for i in 0..d.actions.len() {
+        if !d.actions[i].disabled && first_enabled == -2 {
+            first_enabled = i.to_i32()
+        }
+    }
+    if first_enabled != -2 {
+        d.focused_slot = first_enabled
+    } else if d.cfg.show_cancel_button && d.cfg.presentation_style == DIALOG_STYLE_ACTION_SHEET {
+        d.focused_slot = -1
+    } else {
+        d.focused_slot = -2
+    }
+    vitro_spike.spring.retarget(mut d.present_spring, 1.0)
+    vitro_spike.spring.retarget(mut d.scale_spring, 1.0)
+    vitro_spike.spring.retarget(mut d.scrim_spring, if d.cfg.dim_background { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut d.focus_spring, 1.0)
+}
+
+pub fn dismiss_confirmation_dialog(mut d: ConfirmationDialogState) {
+    if d.presented {
+        d.just_dismissed = true
+    }
+    d.presented = false
+    d.focused = false
+    d.focused_slot = -2
+    d.hovered_slot = -2
+    d.pressed_slot = -2
+    vitro_spike.spring.retarget(mut d.present_spring, 0.0)
+    vitro_spike.spring.retarget(mut d.scale_spring, 0.94)
+    vitro_spike.spring.retarget(mut d.scrim_spring, 0.0)
+    vitro_spike.spring.retarget(mut d.hover_spring, 0.0)
+    vitro_spike.spring.retarget(mut d.press_spring, 0.0)
+    vitro_spike.spring.retarget(mut d.focus_spring, 0.0)
+}
+
+pub fn is_dialog_animating(d: ConfirmationDialogState) -> bool {
+    vitro_spike.spring.is_moving(d.present_spring)
+        || vitro_spike.spring.is_moving(d.scale_spring)
+        || vitro_spike.spring.is_moving(d.scrim_spring)
+        || vitro_spike.spring.is_moving(d.hover_spring)
+        || vitro_spike.spring.is_moving(d.press_spring)
+        || vitro_spike.spring.is_moving(d.focus_spring)
+        || vitro_spike.spring.is_moving(d.merge_spring)
+}
+
+fn dialog_shows_header(d: ConfirmationDialogState) -> bool {
+    if d.cfg.title_visibility == DIALOG_TITLE_HIDDEN {
+        return false
+    }
+    if d.cfg.title_visibility == DIALOG_TITLE_VISIBLE {
+        return d.title.len() > 0 || d.message.len() > 0
+    }
+    // DIALOG_TITLE_AUTO: visible in ActionSheet when non-empty; visible in Popover if message present
+    if d.cfg.presentation_style == DIALOG_STYLE_ACTION_SHEET {
+        d.title.len() > 0 || d.message.len() > 0
+    } else {
+        d.message.len() > 0
+    }
+}
+
+fn dialog_header_height(d: ConfirmationDialogState, card_w: f32) -> f32 {
+    if !dialog_shows_header(d) {
+        return 0.0
+    }
+    let pad = clamp_a_f32(d.cfg.padding_px, 8.0, 24.0)
+    let cw = max_a_f32(card_w - pad * 2.0, 80.0)
+    let h: f32 = pad * 1.4
+    if d.title.len() > 0 {
+        h += 20.0
+    }
+    if d.message.len() > 0 {
+        let lines = measure_wrapped_line_count_a(d.font_family, 0.98, d.message, cw, 4)
+        h += max_a_f32(lines.to_f32(), 1.0) * 16.0 + 4.0
+    }
+    h
+}
+
+pub fn dialog_popover_placed_above(d: ConfirmationDialogState) -> bool {
+    if d.cfg.presentation_style != DIALOG_STYLE_POPOVER {
+        return false
+    }
+    let win_w = if d.last_win_w > 64.0 { d.last_win_w } else { 1280.0 }
+    let win_h = if d.last_win_h > 64.0 { d.last_win_h } else { 720.0 }
+    let dw = min_a_f32(clamp_a_f32(d.cfg.dialog_width, 240.0, 480.0), max_a_f32(win_w - 28.0, 220.0))
+    let row_h = clamp_a_f32(d.cfg.row_height_px, 36.0, 60.0)
+    let hdr_h = dialog_header_height(d, dw)
+    let n = d.actions.len().to_i32()
+    let main_h = max_a_f32(hdr_h + n.to_f32() * row_h, row_h)
+    let below_y = d.anchor_y + d.anchor_h + 10.0
+    below_y + main_h > win_h - 12.0
+}
+
+pub fn dialog_card_rect(d: ConfirmationDialogState) -> (f32, f32, f32, f32) {
+    let win_w = if d.last_win_w > 64.0 { d.last_win_w } else { 1280.0 }
+    let win_h = if d.last_win_h > 64.0 { d.last_win_h } else { 720.0 }
+    let dw = min_a_f32(clamp_a_f32(d.cfg.dialog_width, 240.0, 480.0), max_a_f32(win_w - 28.0, 220.0))
+    let row_h = clamp_a_f32(d.cfg.row_height_px, 36.0, 60.0)
+    let hdr_h = dialog_header_height(d, dw)
+    let n = d.actions.len().to_i32()
+    let main_h = max_a_f32(hdr_h + n.to_f32() * row_h, row_h)
+
+    let has_cancel = d.cfg.show_cancel_button && d.cfg.presentation_style == DIALOG_STYLE_ACTION_SHEET
+    let cancel_total: f32 = if has_cancel { clamp_a_f32(d.cfg.cancel_gap_px, 4.0, 20.0) + row_h } else { 0.0 }
+    let pt = clamp_a_f32(d.present_spring.value, 0.0, 1.0)
+
+    if d.cfg.presentation_style == DIALOG_STYLE_POPOVER {
+        let pref_x: f32 = if d.rtl {
+            d.anchor_x + d.anchor_w - dw
+        } else {
+            d.anchor_x + (d.anchor_w - dw) * 0.5
+        }
+        let cx = clamp_a_f32(pref_x, 12.0, max_a_f32(win_w - dw - 12.0, 12.0))
+        let arrow_gap: f32 = if d.cfg.show_popover_arrow { 10.0 } else { 8.0 }
+        let below_y = d.anchor_y + d.anchor_h + arrow_gap
+        let above_y = d.anchor_y - main_h - arrow_gap
+        let placed_above = below_y + main_h > win_h - 12.0
+        let target_y = if placed_above { max_a_f32(above_y, 12.0) } else { below_y }
+        let scale_t = if d.env.reduce_motion { 1.0 } else { clamp_a_f32(d.scale_spring.value, 0.90, 1.04) }
+        let sw = dw * scale_t
+        let sh = main_h * scale_t
+        let sx = cx + (dw - sw) * 0.5
+        let slide_dir: f32 = if placed_above { -10.0 } else { 10.0 }
+        let slide_y = if d.env.reduce_motion { 0.0 } else { (1.0 - pt) * slide_dir }
+        let sy = if placed_above { target_y + (main_h - sh) + slide_y } else { target_y + slide_y }
+        (sx, sy, sw, sh)
+    } else {
+        let margin: f32 = 16.0
+        let cx = (win_w - dw) * 0.5
+        let target_y = win_h - margin - cancel_total - main_h
+        let slide_y = if d.env.reduce_motion { 0.0 } else { (1.0 - pt) * (main_h + cancel_total + 32.0) }
+        (cx, target_y + slide_y, dw, main_h)
+    }
+}
+
+// Compute the macOS 26 Popover anchor arrow tip position (tip_x, tip_y).
+pub fn dialog_popover_arrow_pos(d: ConfirmationDialogState) -> (f32, f32) {
+    let (cx, cy, cw, ch) = dialog_card_rect(d)
+    let rad = clamp_a_f32(d.cfg.corner_radius, 12.0, 32.0)
+    let anchor_cx = d.anchor_x + d.anchor_w * 0.5
+    let tip_x = clamp_a_f32(anchor_cx, cx + rad + 6.0, max_a_f32(cx + cw - rad - 6.0, cx + rad + 6.0))
+    let tip_y = if dialog_popover_placed_above(d) { cy + ch + 7.0 } else { cy - 7.0 }
+    (tip_x, tip_y)
+}
+
+pub fn dialog_cancel_rect(d: ConfirmationDialogState) -> (f32, f32, f32, f32) {
+    let (cx, cy, cw, ch) = dialog_card_rect(d)
+    if !d.cfg.show_cancel_button || d.cfg.presentation_style != DIALOG_STYLE_ACTION_SHEET {
+        return (cx, cy + ch, 0.0, 0.0)
+    }
+    let gap = clamp_a_f32(d.cfg.cancel_gap_px, 4.0, 20.0)
+    let row_h = clamp_a_f32(d.cfg.row_height_px, 36.0, 60.0)
+    (cx, cy + ch + gap, cw, row_h)
+}
+
+pub fn dialog_action_rect(d: ConfirmationDialogState, idx: i32) -> (f32, f32, f32, f32) {
+    let (cx, cy, cw, _ch) = dialog_card_rect(d)
+    let n = d.actions.len().to_i32()
+    if idx < 0 || idx >= n {
+        return (cx, cy, 0.0, 0.0)
+    }
+    let scale_t = if d.cfg.presentation_style == DIALOG_STYLE_POPOVER && !d.env.reduce_motion {
+        clamp_a_f32(d.scale_spring.value, 0.90, 1.04)
+    } else {
+        1.0
+    }
+    let hdr_h = dialog_header_height(d, cw) * scale_t
+    let row_h = clamp_a_f32(d.cfg.row_height_px, 36.0, 60.0) * scale_t
+    (cx, cy + hdr_h + idx.to_f32() * row_h, cw, row_h)
+}
+
+pub fn dialog_edge_distance(a: ConfirmationDialogState, b: ConfirmationDialogState) -> f32 {
+    let (ax, ay, aw, ah) = dialog_card_rect(a)
+    let (bx, by, bw, bh) = dialog_card_rect(b)
+    vitro_spike.container.rect_edge_distance(
+        ax + aw * 0.5, ay + ah * 0.5, aw * 0.5, ah * 0.5,
+        bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
+}
+
+pub fn dialog_damage_rect(d: ConfirmationDialogState) -> (f32, f32, f32, f32) {
+    let win_w = if d.last_win_w > 64.0 { d.last_win_w } else { 1280.0 }
+    let win_h = if d.last_win_h > 64.0 { d.last_win_h } else { 720.0 }
+    if d.cfg.dim_background && (d.presented || d.scrim_spring.value > 0.01) {
+        return (0.0, 0.0, win_w, win_h)
+    }
+    let (cx, cy, cw, ch) = dialog_card_rect(d)
+    let (_kx, _ky, _kw, kh) = dialog_cancel_rect(d)
+    let extra_h: f32 = if kh > 0.0 { clamp_a_f32(d.cfg.cancel_gap_px, 4.0, 20.0) + kh } else { 0.0 }
+    let arrow_pad: f32 = if d.cfg.presentation_style == DIALOG_STYLE_POPOVER && d.cfg.show_popover_arrow { 10.0 } else { 0.0 }
+    let motion_pad: f32 = if !d.env.reduce_motion && vitro_spike.spring.is_moving(d.present_spring) { 16.0 } else { 0.0 }
+    let pad_x: f32 = 30.0
+    let pad_y: f32 = 30.0 + arrow_pad + motion_pad
+    (max_a_f32(cx - pad_x, 0.0), max_a_f32(cy - pad_y, 0.0), cw + pad_x * 2.0, ch + extra_h + pad_y * 2.0)
+}
+
+fn next_enabled_dialog_slot(d: ConfirmationDialogState, cur: i32, dir: i32) -> i32 {
+    let n = d.actions.len().to_i32()
+    let has_cancel = d.cfg.show_cancel_button && d.cfg.presentation_style == DIALOG_STYLE_ACTION_SHEET
+    let min_slot: i32 = if has_cancel { -1 } else { 0 }
+    let total = n - min_slot
+    if total <= 0 {
+        return -2
+    }
+    let cand = if cur < min_slot || cur >= n {
+        if dir > 0 { min_slot - 1 } else { n }
+    } else {
+        cur
+    }
+    for _step in 0..total {
+        cand += dir
+        if cand >= n { cand = min_slot }
+        if cand < min_slot { cand = n - 1 }
+        if cand == -1 && has_cancel {
+            return -1
+        }
+        if cand >= 0 && cand < n && !d.actions[cand.to_u64()].disabled {
+            return cand
+        }
+    }
+    cur
+}
+
+fn first_enabled_dialog_slot(d: ConfirmationDialogState) -> i32 {
+    for i in 0..d.actions.len() {
+        if !d.actions[i].disabled {
+            return i.to_i32()
+        }
+    }
+    if d.cfg.show_cancel_button && d.cfg.presentation_style == DIALOG_STYLE_ACTION_SHEET { -1 } else { -2 }
+}
+
+fn last_enabled_dialog_slot(d: ConfirmationDialogState) -> i32 {
+    if d.cfg.show_cancel_button && d.cfg.presentation_style == DIALOG_STYLE_ACTION_SHEET {
+        return -1
+    }
+    let last: i32 = -2
+    for i in 0..d.actions.len() {
+        if !d.actions[i].disabled {
+            last = i.to_i32()
+        }
+    }
+    last
+}
+
+pub fn update_confirmation_dialog(mut d: ConfirmationDialogState, inp: vitro_spike.host.VitroInput) {
+    let env_c = d.env.clone()
+    update_confirmation_dialog_with_env(mut d, inp, env_c)
+}
+
+pub fn update_confirmation_dialog_with_env(
+    mut d: ConfirmationDialogState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) {
+    d.env = env
+    d.just_activated = false
+    d.just_dismissed = false
+    d.just_dismiss_rejected = false
+    if inp.window_width > 64 { d.last_win_w = inp.window_width.to_f32() }
+    if inp.window_height > 64 { d.last_win_h = inp.window_height.to_f32() }
+
+    if d.cfg.disabled && d.presented {
+        dismiss_confirmation_dialog(mut d)
+    }
+
+    vitro_spike.spring.retune_accessible(mut d.present_spring, 0.30, 0.16, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut d.scale_spring, 0.24, 0.20, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut d.scrim_spring, 0.24, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut d.hover_spring, 0.20, 0.15, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut d.press_spring, 0.16, 0.26, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut d.focus_spring, 0.26, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut d.merge_spring, 0.30, 0.20, env.reduce_motion)
+
+    let target_merge: f32 = if d.in_group && !env.reduce_motion { d.smooth_min_k } else { 0.0 }
+    vitro_spike.spring.retarget(mut d.merge_spring, target_merge)
+
+    if d.presented && !d.cfg.disabled {
+        let (cx, cy, cw, ch) = dialog_card_rect(d)
+        let (kx, ky, kw, kh) = dialog_cancel_rect(d)
+        let in_card = pt_in_rect_a(inp.mouse_x, inp.mouse_y, cx, cy, cw, ch)
+        let in_cancel = kw > 0.0 && kh > 0.0 && pt_in_rect_a(inp.mouse_x, inp.mouse_y, kx, ky, kw, kh)
+        if in_card {
+            d.ptr_norm_x = clamp_a_f32((inp.mouse_x - cx) / max_a_f32(cw, 1.0), 0.0, 1.0)
+            d.ptr_norm_y = clamp_a_f32((inp.mouse_y - cy) / max_a_f32(ch, 1.0), 0.0, 1.0)
+        } else if in_cancel {
+            d.ptr_norm_x = clamp_a_f32((inp.mouse_x - kx) / max_a_f32(kw, 1.0), 0.0, 1.0)
+            d.ptr_norm_y = clamp_a_f32((inp.mouse_y - ky) / max_a_f32(kh, 1.0), 0.0, 1.0)
+        }
+
+        let hov: i32 = -2
+        if in_cancel {
+            hov = -1
+        }
+        for i in 0..d.actions.len() {
+            let idx = i.to_i32()
+            if !d.actions[i].disabled {
+                let (rx, ry, rw, rh) = dialog_action_rect(d, idx)
+                if pt_in_rect_a(inp.mouse_x, inp.mouse_y, rx, ry, rw, rh) {
+                    hov = idx
+                }
+            }
+        }
+        d.hovered_slot = hov
+
+        if inp.mouse_just_pressed != 0 {
+            if !in_card && !in_cancel {
+                if d.cfg.dismiss_on_outside_click {
+                    trigger_dialog_cancel(mut d)
+                } else {
+                    d.just_dismiss_rejected = true
+                }
+            } else if hov != -2 {
+                d.pressed_slot = hov
+                d.focused_slot = hov
+            }
+        }
+
+        if inp.mouse_just_released != 0 && d.pressed_slot != -2 {
+            let slot = d.pressed_slot
+            d.pressed_slot = -2
+            if slot == hov {
+                if slot == -1 {
+                    trigger_dialog_cancel(mut d)
+                } else if slot >= 0 && slot < d.actions.len().to_i32() {
+                    activate_dialog_action(mut d, slot)
+                }
+            }
+        }
+
+        if d.presented {
+            if inp.key_escape != 0 {
+                if d.cfg.dismiss_on_escape {
+                    trigger_dialog_cancel(mut d)
+                } else {
+                    d.just_dismiss_rejected = true
+                }
+            } else if inp.key_tab != 0 {
+                let dir: i32 = if inp.key_shift != 0 { -1 } else { 1 }
+                d.focused_slot = next_enabled_dialog_slot(d, d.focused_slot, dir)
+            } else if inp.key_down != 0 {
+                d.focused_slot = next_enabled_dialog_slot(d, d.focused_slot, 1)
+            } else if inp.key_up != 0 {
+                d.focused_slot = next_enabled_dialog_slot(d, d.focused_slot, -1)
+            } else if inp.key_home != 0 {
+                d.focused_slot = first_enabled_dialog_slot(d)
+            } else if inp.key_end != 0 {
+                d.focused_slot = last_enabled_dialog_slot(d)
+            } else if (inp.key_enter != 0 || inp.key_activate != 0) && d.focused_slot != -2 {
+                if d.focused_slot == -1 {
+                    trigger_dialog_cancel(mut d)
+                } else if d.focused_slot >= 0 && d.focused_slot < d.actions.len().to_i32() {
+                    activate_dialog_action(mut d, d.focused_slot)
+                }
+            }
+        }
+
+        vitro_spike.spring.retarget(mut d.hover_spring, if in_card || in_cancel { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut d.press_spring, if d.pressed_slot != -2 { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut d.focus_spring, if d.focused { 1.0 } else { 0.0 })
+    } else {
+        vitro_spike.spring.retarget(mut d.hover_spring, 0.0)
+        vitro_spike.spring.retarget(mut d.press_spring, 0.0)
+        vitro_spike.spring.retarget(mut d.focus_spring, 0.0)
+    }
+
+    let dt = inp.dt_sec
+    vitro_spike.spring.step(mut d.present_spring, dt)
+    vitro_spike.spring.step(mut d.scale_spring, dt)
+    vitro_spike.spring.step(mut d.scrim_spring, dt)
+    vitro_spike.spring.step(mut d.hover_spring, dt)
+    vitro_spike.spring.step(mut d.press_spring, dt)
+    vitro_spike.spring.step(mut d.focus_spring, dt)
+    vitro_spike.spring.step(mut d.merge_spring, dt)
+}
+
+// Draw a crisp stepped Liquid Glass directional anchor beak for macOS 26 Popover style.
+fn draw_popover_arrow_a(
+    tip_x: f32,
+    edge_y: f32,
+    points_down: bool,
+    pt: f32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let is_light = vitro_spike.material.is_light_backdrop(env)
+    let fr: f32 = if is_light { 0.96 } else { 0.22 }
+    let fg: f32 = if is_light { 0.97 } else { 0.24 }
+    let fb: f32 = if is_light { 0.99 } else { 0.28 }
+    let fa: f32 = (if env.reduce_transparency { 0.92 } else { 0.72 }) * pt
+    let (dr, dg, db, da) = vitro_spike.material.adaptive_divider_rgba(env)
+    // 4 stepped horizontal slices forming a smooth 14x7px glass beak
+    for step in 0..4 {
+        let s = step.to_f32()
+        let sw = 14.0 - s * 3.4
+        let sy = if points_down { edge_y + s * 1.7 } else { edge_y - (s + 1.0) * 1.7 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: tip_x - sw * 0.5, y: sy, w: sw, h: 2.0, radius: 1.0,
+            r: fr, g: fg, b: fb, a: fa,
+            border_px: if step == 3 && env.increase_contrast { 1.0 } else { 0.0 },
+            br: dr, bg: dg, bb: db, ba: da * pt,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+pub fn draw_confirmation_dialog(
+    d: ConfirmationDialogState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_confirmation_dialog_with_env(d, glass_cfg, d.env, mut reg)
+}
+
+pub fn draw_confirmation_dialog_with_env(
+    d: ConfirmationDialogState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let pt = clamp_a_f32(d.present_spring.value, 0.0, 1.0)
+    let scrim_t = clamp_a_f32(d.scrim_spring.value, 0.0, 1.0)
+    if pt <= 0.015 && scrim_t <= 0.015 {
+        return
+    }
+
+    let win_w = if d.last_win_w > 64.0 { d.last_win_w } else { 1280.0 }
+    let win_h = if d.last_win_h > 64.0 { d.last_win_h } else { 720.0 }
+
+    // 1. Backdrop dimming scrim
+    if d.cfg.dim_background && scrim_t > 0.005 {
+        let sa = clamp_a_f32(d.cfg.scrim_opacity, 0.0, 0.80) * scrim_t
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: 0.0, y: 0.0, w: win_w, h: win_h, radius: 0.0,
+            r: 0.02, g: 0.03, b: 0.06, a: sa,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    if pt <= 0.015 {
+        return
+    }
+
+    let (cx, cy, cw, ch) = dialog_card_rect(d)
+    let rad = clamp_a_f32(d.cfg.corner_radius, 12.0, 32.0)
+    vitro_spike.meta.register_node(mut reg, d.id, "ConfirmationDialog", cx, cy, cw, ch)
+
+    let preset = if d.material_preset == vitro_spike.material.MATERIAL_LIQUID_LENS {
+        vitro_spike.material.MATERIAL_REGULAR
+    } else {
+        d.material_preset
+    }
+    let is_clear = preset == vitro_spike.material.MATERIAL_CLEAR
+    let is_prom = preset == vitro_spike.material.MATERIAL_PROMINENT
+    let hov = clamp_a_f32(d.hover_spring.value, 0.0, 1.0)
+    let prs = clamp_a_f32(d.press_spring.value, 0.0, 1.0)
+    let foc = clamp_a_f32(d.focus_spring.value, 0.0, 1.0)
+    let merge_k: f32 = if env.reduce_motion { 0.0 } else { clamp_a_f32(d.merge_spring.value, 0.0, 24.0) }
+    let grp: i32 = if d.group_id > 0 { d.group_id } else { 0 }
+
+    // 2. Main Liquid Glass grouped action card (+ optional macOS 26 Popover anchor arrow)
+    if d.cfg.presentation_style == DIALOG_STYLE_POPOVER && d.cfg.show_popover_arrow {
+        let (tip_x, _tip_y) = dialog_popover_arrow_pos(d)
+        let above = dialog_popover_placed_above(d)
+        draw_popover_arrow_a(tip_x, if above { cy + ch } else { cy }, above, pt, env)
+    }
+
+    vitro_spike.material.push_glass_shadow(cx, cy, cw, ch, rad, 0.48 * pt, 0.0, d.cfg.disabled, is_clear, env)
+    let mat = vitro_spike.material.resolve_adaptive_material(preset, glass_cfg, pt, 0.0, hov * 0.20, foc * 0.25, env)
+    if d.use_custom_tint {
+        mat = vitro_spike.material.with_tint(mat, d.tint_r, d.tint_g, d.tint_b)
+    }
+    let pill = vitro_spike.material.build_pill(
+        mat, cx + cw * 0.5, cy + ch * 0.5, cw * 0.5, ch * 0.5, rad,
+        0.0, hov * 0.20, foc * 0.25, merge_k,
+        if reg.selected_id == d.id { 1 } else { 0 },
+        if d.cfg.disabled { 1 } else { 0 },
+    )
+    pill.group_id = grp
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.material.push_material_veil(mat, cx, cy, cw, ch, rad, pt, 1.0)
+    vitro_spike.material.push_specular_rim(cx, cy, cw, ch, rad, mat.rim_intensity, hov * 0.20, 0.0, d.cfg.disabled, env)
+    if !d.cfg.disabled {
+        vitro_spike.material.push_pointer_shimmer(cx, cy, cw, ch, d.ptr_norm_x, d.ptr_norm_y, hov * 0.28, prs * 0.22, env)
+    }
+
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prom, env)
+    let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(is_prom, env)
+    let (div_r, div_g, div_b, div_a) = vitro_spike.material.adaptive_divider_rgba(env)
+    let (hr, hg, hb, ha) = vitro_spike.material.adaptive_hover_wash_rgba(env)
+    let (acc_r, acc_g, acc_b) = if d.use_custom_tint {
+        (d.tint_r, d.tint_g, d.tint_b)
+    } else {
+        vitro_spike.material.adaptive_active_accent_rgb(0.14, 0.48, 0.98, env)
+    }
+    let (dest_r, dest_g, dest_b) = vitro_spike.material.adaptive_destructive_rgb(env)
+    let ink_a = (if d.cfg.disabled { 0.42 } else { 0.96 }) * pt
+    let sec_a = (if d.cfg.disabled { 0.34 } else { 0.78 }) * pt
+    let pad = clamp_a_f32(d.cfg.padding_px, 8.0, 24.0)
+
+    // 3. Optional header (titleVisibility)
+    let hdr_h = dialog_header_height(d, cw)
+    if hdr_h > 0.0 {
+        let hy = cy + pad * 0.7
+        let h_w = max_a_f32(cw - pad * 2.0, 80.0)
+        if d.title.len() > 0 {
+            let drawn_t = vitro_spike.font_metrics.truncate_text_for(d.font_family, 1.12, d.title, h_w)
+            let tw = vitro_spike.font_metrics.measure_text_width_for(d.font_family, 1.12, drawn_t)
+            let opt_t = vitro_spike.font_metrics.text_optical_y_offset_for(d.font_family, 1.12)
+            vitro_spike.host.draw_text(cx + (cw - tw) * 0.5, hy + opt_t, 1.12, drawn_t, fg_r, fg_g, fg_b, ink_a)
+            hy += 20.0
+        }
+        if d.message.len() > 0 {
+            draw_wrapped_lines_a(cx + pad, hy, h_w, 16.0, 0.98, d.font_family, d.message, sec_r, sec_g, sec_b, sec_a, 4, true, d.rtl)
+        }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx + 10.0, y: cy + hdr_h, w: max_a_f32(cw - 20.0, 0.0),
+            h: if env.increase_contrast { 1.5 } else { 1.0 }, radius: 0.0,
+            r: div_r, g: div_g, b: div_b, a: div_a * 0.85 * pt,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 4. Grouped confirmation action rows (with destructive hover tint & Cancel role styling)
+    let inner_rad = vitro_spike.material.concentric_inner_radius(rad, 6.0, 10.0)
+    for i in 0..d.actions.len() {
+        let idx = i.to_i32()
+        let act = d.actions[i]
+        let (rx, ry, rw, rh) = dialog_action_rect(d, idx)
+        let is_hov = d.hovered_slot == idx
+        let is_prs = d.pressed_slot == idx
+        let is_foc = d.focused_slot == idx
+        let is_dest = act.role == DIALOG_ACTION_DESTRUCTIVE
+        let is_canc = act.role == DIALOG_ACTION_CANCEL
+
+        if idx > 0 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: rx + 12.0, y: ry, w: max_a_f32(rw - 24.0, 0.0),
+                h: if env.increase_contrast { 1.5 } else { 1.0 }, radius: 0.0,
+                r: div_r, g: div_g, b: div_b, a: div_a * 0.72 * pt,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+
+        if (is_hov || is_prs) && !act.disabled {
+            let wash_r = if is_dest { dest_r } else { hr }
+            let wash_g = if is_dest { dest_g } else { hg }
+            let wash_b = if is_dest { dest_b } else { hb }
+            let wash_a = if is_dest {
+                (if is_prs { 0.24 } else { 0.14 }) * pt
+            } else {
+                (if is_prs { ha * 1.9 } else { ha * 1.25 }) * pt
+            }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: rx + 4.0, y: ry + 3.0, w: max_a_f32(rw - 8.0, 0.0), h: max_a_f32(rh - 6.0, 0.0),
+                radius: inner_rad,
+                r: wash_r, g: wash_g, b: wash_b, a: wash_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        if is_foc && !act.disabled {
+            vitro_spike.material.push_focus_ring(rx + 4.0, ry + 3.0, max_a_f32(rw - 8.0, 0.0), max_a_f32(rh - 6.0, 0.0), inner_rad, pt, false, env)
+        }
+
+        let tr = if is_dest { dest_r } else if is_canc { fg_r } else { acc_r }
+        let tg = if is_dest { dest_g } else if is_canc { fg_g } else { acc_g }
+        let tb = if is_dest { dest_b } else if is_canc { fg_b } else { acc_b }
+        let ta = (if act.disabled { 0.38 } else { 0.96 }) * pt
+        let lbl_scale: f32 = 1.14
+        let drawn_lbl = vitro_spike.font_metrics.truncate_text_for(d.font_family, lbl_scale, act.label, max_a_f32(rw - 24.0, 24.0))
+        let lw = vitro_spike.font_metrics.measure_text_width_for(d.font_family, lbl_scale, drawn_lbl)
+        let lcap = vitro_spike.font_metrics.text_cap_height_for(d.font_family, lbl_scale)
+        let lopt = vitro_spike.font_metrics.text_optical_y_offset_for(d.font_family, lbl_scale)
+        vitro_spike.host.draw_text(rx + (rw - lw) * 0.5, ry + (rh - lcap) * 0.5 + lopt, lbl_scale, drawn_lbl, tr, tg, tb, ta)
+    }
+
+    // 5. Detached Liquid Glass Cancel pill (ActionSheet style, with press scale & pointer shimmer)
+    let (raw_kx, raw_ky, raw_kw, raw_kh) = dialog_cancel_rect(d)
+    if raw_kw > 0.0 && raw_kh > 0.0 {
+        let k_hov = d.hovered_slot == -1
+        let k_prs = d.pressed_slot == -1
+        let k_foc = d.focused_slot == -1
+        let ks: f32 = if k_prs && !d.cfg.disabled && !env.reduce_motion { 0.985 } else { 1.0 }
+        let kw = raw_kw * ks
+        let kh = raw_kh * ks
+        let kx = raw_kx + (raw_kw - kw) * 0.5
+        let ky = raw_ky + (raw_kh - kh) * 0.5
+        vitro_spike.material.push_glass_shadow(kx, ky, kw, kh, rad, 0.42 * pt, 0.0, d.cfg.disabled, is_clear, env)
+        let k_pill = vitro_spike.material.build_pill(
+            mat, kx + kw * 0.5, ky + kh * 0.5, kw * 0.5, kh * 0.5, rad,
+            if k_prs { 1.0 } else { 0.0 },
+            if k_hov { 0.5 } else { 0.0 },
+            if k_foc { 0.8 } else { 0.0 },
+            merge_k, 0, if d.cfg.disabled { 1 } else { 0 },
+        )
+        k_pill.group_id = grp
+        vitro_spike.host.VitroHost.push_pill(k_pill)
+        vitro_spike.material.push_material_veil(mat, kx, ky, kw, kh, rad, pt, 1.0)
+        if (k_hov || k_prs) && !d.cfg.disabled {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: kx + 3.0, y: ky + 3.0, w: max_a_f32(kw - 6.0, 0.0), h: max_a_f32(kh - 6.0, 0.0),
+                radius: vitro_spike.material.concentric_inner_radius(rad, 3.0, 10.0),
+                r: hr, g: hg, b: hb, a: (if k_prs { ha * 1.8 } else { ha * 1.15 }) * pt,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        vitro_spike.material.push_specular_rim(kx, ky, kw, kh, rad, mat.rim_intensity, if k_hov { 0.4 } else { 0.1 }, if k_prs { 0.5 } else { 0.0 }, d.cfg.disabled, env)
+        if !d.cfg.disabled {
+            vitro_spike.material.push_pointer_shimmer(kx, ky, kw, kh, d.ptr_norm_x, d.ptr_norm_y, if k_hov { 0.30 } else { 0.0 }, if k_prs { 0.30 } else { 0.0 }, env)
+        }
+        if k_foc {
+            vitro_spike.material.push_focus_ring(kx, ky, kw, kh, rad, pt, false, env)
+        }
+        let c_idx = find_dialog_cancel_action_index(d)
+        let cancel_txt = if c_idx >= 0 { d.actions[c_idx.to_u64()].label.clone() } else { d.cancel_label.clone() }
+        let klbl = vitro_spike.font_metrics.truncate_text_for(d.font_family, 1.14, cancel_txt, max_a_f32(kw - 24.0, 24.0))
+        let klw = vitro_spike.font_metrics.measure_text_width_for(d.font_family, 1.14, klbl)
+        let kcap = vitro_spike.font_metrics.text_cap_height_for(d.font_family, 1.14)
+        let kopt = vitro_spike.font_metrics.text_optical_y_offset_for(d.font_family, 1.14)
+        vitro_spike.host.draw_text(kx + (kw - klw) * 0.5, ky + (kh - kcap) * 0.5 + kopt, 1.14, klbl, fg_r, fg_g, fg_b, ink_a)
+    }
+}

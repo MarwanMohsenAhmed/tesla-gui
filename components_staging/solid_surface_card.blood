@@ -1,0 +1,663 @@
+namespace vitro_spike.solid_surface_card
+
+// Catalog Round 8 Stage 4 — Component #4a: SolidSurfaceCard (Separate macOS Sequoia Solid Twin)
+// 100% opaque macOS Sequoia (macOS 15) / iOS 18 card container:
+// - 4 semantic variants: Default (#F9F9FB/#252527), Elevated (#FFFFFF/#2C2C2E + shadow),
+//   Prominent (accent-tinted opaque surface + System Blue CTA), Plain (borderless flat card).
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO GlassEffectContainer smooth-min,
+//   ZERO specular rim or pointer shimmer, ZERO backdrop blur/refraction.
+// - Full optional top or leading opaque media banner with concentric Sequoia inner corner radius,
+//   eyebrow, title, subtitle, semantic badge pill, footer action CTA button, hover/press/focus
+//   springs with Reduce Motion critical damping, RTL mirroring, inactive window desaturation,
+//   tight damage rect, A11y role/value, and full SolidSurfaceCardEditorProps + JSON bridges.
+
+pub const SOLID_CARD_MEDIA_NONE: i32 = 0
+pub const SOLID_CARD_MEDIA_TOP: i32 = 1
+pub const SOLID_CARD_MEDIA_LEADING: i32 = 2
+
+pub const SOLID_CARD_MIN_WIDTH: f32 = 180.0
+pub const SOLID_CARD_MIN_HEIGHT: f32 = 96.0
+
+pub struct SolidSurfaceCardState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub cfg: vitro_spike.meta.SolidSurfaceCardConfig,
+    pub content_gap_px: f32,
+    pub action_pill_height_px: f32,
+    pub media_width_ratio: f32,
+    pub media_concentric_clip: bool,
+    pub media_tint_r: f32,
+    pub media_tint_g: f32,
+    pub media_tint_b: f32,
+    pub eyebrow: str,
+    pub title: str,
+    pub subtitle: str,
+    pub badge_text: str,
+    pub action_label: str,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub font_family: i32,
+    pub title_scale: f32,
+    pub subtitle_scale: f32,
+    pub action_scale: f32,
+    pub window_active: bool,
+    pub selected: bool,
+    pub focused: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub action_hovered: bool,
+    pub action_pressed: bool,
+    pub rtl: bool,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+    pub use_custom_springs: bool,
+    pub hover_spring_duration: f32,
+    pub hover_spring_bounce: f32,
+    pub press_spring_duration: f32,
+    pub press_spring_bounce: f32,
+    pub focus_spring_duration: f32,
+    pub focus_spring_bounce: f32,
+    pub action_spring_duration: f32,
+    pub action_spring_bounce: f32,
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub action_press_spring: vitro_spike.spring.Spring1D,
+}
+
+fn clamp_ssc_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_ssc_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn min_ssc_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn concentric_solid_radius(outer_r: f32, inset_px: f32, min_r: f32) -> f32 {
+    let inner = outer_r - inset_px * 0.5
+    if inner < min_r { min_r } else { inner }
+}
+
+pub fn solid_surface_card_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    title: str,
+    subtitle: str,
+) -> SolidSurfaceCardState {
+    let w = max_ssc_f32(SOLID_CARD_MIN_WIDTH, width)
+    let h = max_ssc_f32(SOLID_CARD_MIN_HEIGHT, height)
+    let cfg = vitro_spike.meta.default_solid_surface_card_config()
+    cfg.width = w
+    cfg.height = h
+    SolidSurfaceCardState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: w,
+        height: h,
+        cfg: cfg,
+        content_gap_px: 10.0,
+        action_pill_height_px: 28.0,
+        media_width_ratio: 0.34,
+        media_concentric_clip: true,
+        media_tint_r: 0.14,
+        media_tint_g: 0.45,
+        media_tint_b: 0.84,
+        eyebrow: "",
+        title: title.clone(),
+        subtitle: subtitle.clone(),
+        badge_text: "",
+        action_label: "",
+        use_custom_tint: false,
+        custom_tint_r: vitro_spike.solid_material.ACCENT_DARK_R,
+        custom_tint_g: vitro_spike.solid_material.ACCENT_DARK_G,
+        custom_tint_b: vitro_spike.solid_material.ACCENT_DARK_B,
+        font_family: 0,
+        title_scale: 1.05,
+        subtitle_scale: 0.90,
+        action_scale: 0.92,
+        window_active: true,
+        selected: false,
+        focused: false,
+        hovered: false,
+        pressed: false,
+        action_hovered: false,
+        action_pressed: false,
+        rtl: false,
+        shadow_enabled: true,
+        shadow_ambient_opacity: vitro_spike.solid_material.SOLID_SHADOW_AMB_OPACITY,
+        shadow_ambient_spread_px: vitro_spike.solid_material.SOLID_SHADOW_AMB_SPREAD_PX,
+        shadow_ambient_offset_y_px: vitro_spike.solid_material.SOLID_SHADOW_AMB_OFFSET_Y_PX,
+        shadow_contact_opacity: vitro_spike.solid_material.SOLID_SHADOW_CON_OPACITY,
+        shadow_contact_offset_y_px: vitro_spike.solid_material.SOLID_SHADOW_CON_OFFSET_Y_PX,
+        damage_pad_px: 16.0,
+        use_custom_springs: false,
+        hover_spring_duration: 0.20,
+        hover_spring_bounce: 0.0,
+        press_spring_duration: 0.18,
+        press_spring_bounce: 0.12,
+        focus_spring_duration: 0.18,
+        focus_spring_bounce: 0.0,
+        action_spring_duration: 0.16,
+        action_spring_bounce: 0.12,
+        env: vitro_spike.solid_material.default_solid_env(),
+        hover_spring: vitro_spike.spring.preset_card_hover(0.0),
+        press_spring: vitro_spike.spring.preset_card_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        action_press_spring: vitro_spike.spring.preset_card_press(0.0),
+    }
+}
+
+pub fn set_solid_surface_card_env(mut c: SolidSurfaceCardState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    c.env = env
+}
+
+pub fn set_solid_surface_card_variant(mut c: SolidSurfaceCardState, variant: i32) {
+    c.cfg.solid_variant = if variant < 0 { 0 } else if variant > 3 { 3 } else { variant }
+}
+
+pub fn set_solid_surface_card_window_active(mut c: SolidSurfaceCardState, active: bool) {
+    c.window_active = active
+}
+
+pub fn set_solid_surface_card_rtl(mut c: SolidSurfaceCardState, rtl: bool) {
+    c.rtl = rtl
+}
+
+pub fn solid_surface_card_action_rect(c: SolidSurfaceCardState) -> (f32, f32, f32, f32) {
+    if c.action_label.len() == 0 {
+        return (0.0, 0.0, 0.0, 0.0)
+    }
+    let ah = clamp_ssc_f32(c.action_pill_height_px, 22.0, 40.0)
+    let tw = vitro_spike.font_metrics.measure_text_width_for(c.font_family, c.action_scale, c.action_label)
+    let aw = clamp_ssc_f32(tw + 24.0, 64.0, c.width - c.cfg.padding_px * 2.0)
+    let ax = if c.rtl { c.x + c.cfg.padding_px } else { c.x + c.width - c.cfg.padding_px - aw }
+    let ay = c.y + c.height - c.cfg.padding_px - ah
+    (ax, ay, aw, ah)
+}
+
+pub fn solid_surface_card_hit_test(c: SolidSurfaceCardState, px: f32, py: f32) -> bool {
+    px >= c.x && px <= c.x + c.width && py >= c.y && py <= c.y + c.height
+}
+
+pub fn solid_surface_card_bounds(c: SolidSurfaceCardState) -> (f32, f32, f32, f32) {
+    (c.x, c.y, max_ssc_f32(SOLID_CARD_MIN_WIDTH, c.width), max_ssc_f32(SOLID_CARD_MIN_HEIGHT, c.height))
+}
+
+pub fn solid_surface_card_is_animating(c: SolidSurfaceCardState) -> bool {
+    vitro_spike.spring.is_moving(c.hover_spring)
+        || vitro_spike.spring.is_moving(c.press_spring)
+        || vitro_spike.spring.is_moving(c.focus_spring)
+        || vitro_spike.spring.is_moving(c.action_press_spring)
+}
+
+pub fn solid_surface_card_damage_rect(c: SolidSurfaceCardState) -> (f32, f32, f32, f32) {
+    let focus_pad: f32 = if c.focus_spring.value > 0.01 { 6.0 } else { 0.0 }
+    let pad = max_ssc_f32(8.0, c.damage_pad_px) + focus_pad
+    (c.x - pad, c.y - pad, c.width + pad * 2.0, c.height + pad * 2.0)
+}
+
+// Returns: 0 = no event, 1 = card activated, 2 = action button activated
+pub fn update_solid_surface_card(
+    mut c: SolidSurfaceCardState,
+    inp: vitro_spike.host.VitroInput,
+) -> i32 {
+    let env_c = c.env.clone()
+    update_solid_surface_card_env(mut c, inp, env_c)
+}
+
+pub fn update_solid_surface_card_env(
+    mut c: SolidSurfaceCardState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) -> i32 {
+    c.env = env
+    let activated: i32 = 0
+    if c.cfg.disabled || !c.cfg.interactive {
+        c.hovered = false
+        c.pressed = false
+        c.action_hovered = false
+        c.action_pressed = false
+        c.focused = false
+    } else {
+        let inside = solid_surface_card_hit_test(c, inp.mouse_x, inp.mouse_y)
+        let (ax, ay, aw, ah) = solid_surface_card_action_rect(c)
+        let in_action = aw > 0.0 && inp.mouse_x >= ax && inp.mouse_x <= ax + aw && inp.mouse_y >= ay && inp.mouse_y <= ay + ah
+        c.hovered = inside
+        c.action_hovered = in_action
+
+        if inp.mouse_just_pressed != 0 {
+            if in_action {
+                c.action_pressed = true
+                c.focused = true
+            } else if inside {
+                c.pressed = true
+                c.focused = true
+            } else {
+                c.focused = false
+            }
+        }
+        if inp.mouse_just_released != 0 {
+            if c.action_pressed && in_action {
+                activated = 2
+            } else if c.pressed && inside {
+                activated = 1
+            }
+            c.pressed = false
+            c.action_pressed = false
+        }
+        if c.focused && (inp.key_activate != 0 || inp.key_enter != 0) {
+            activated = 1
+        }
+    }
+
+    let h_dur = if c.use_custom_springs { c.hover_spring_duration } else { 0.20 }
+    let h_bnc = if c.use_custom_springs { c.hover_spring_bounce } else { 0.0 }
+    let p_dur = if c.use_custom_springs { c.press_spring_duration } else { 0.18 }
+    let p_bnc = if c.use_custom_springs { c.press_spring_bounce } else { 0.12 }
+    let f_dur = if c.use_custom_springs { c.focus_spring_duration } else { 0.18 }
+    let f_bnc = if c.use_custom_springs { c.focus_spring_bounce } else { 0.0 }
+    let a_dur = if c.use_custom_springs { c.action_spring_duration } else { 0.16 }
+    let a_bnc = if c.use_custom_springs { c.action_spring_bounce } else { 0.12 }
+
+    vitro_spike.spring.retune_accessible(mut c.hover_spring, h_dur, h_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut c.press_spring, p_dur, p_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut c.focus_spring, f_dur, f_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut c.action_press_spring, a_dur, a_bnc, env.reduce_motion)
+
+    vitro_spike.spring.retarget(mut c.hover_spring, if c.hovered { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut c.press_spring, if c.pressed { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut c.focus_spring, if c.focused { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut c.action_press_spring, if c.action_pressed { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut c.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut c.press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut c.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut c.action_press_spring, inp.dt_sec)
+    activated
+}
+
+pub fn draw_solid_surface_card(
+    c: SolidSurfaceCardState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_surface_card_env(c, mut reg, c.env)
+}
+
+pub fn draw_solid_surface_card_env(
+    c: SolidSurfaceCardState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let w = max_ssc_f32(SOLID_CARD_MIN_WIDTH, c.width)
+    let h = max_ssc_f32(SOLID_CARD_MIN_HEIGHT, c.height)
+    vitro_spike.meta.register_node(mut reg, c.id, "SolidSurfaceCard", c.x, c.y, w, h)
+
+    let tok = vitro_spike.solid_material.resolve_solid_surface_card_tokens(
+        c.cfg.solid_variant, c.use_custom_tint,
+        c.custom_tint_r, c.custom_tint_g, c.custom_tint_b,
+        c.window_active, c.cfg.disabled, env,
+    )
+
+    let motion_mult: f32 = if env.reduce_motion { 0.0 } else { 1.0 }
+    let hv = clamp_ssc_f32(c.hover_spring.value, 0.0, 1.0)
+    let pv = clamp_ssc_f32(c.press_spring.value, 0.0, 1.0)
+    let fv = clamp_ssc_f32(c.focus_spring.value, 0.0, 1.0)
+    let lift_y = (0.0 - hv * 1.0 + pv * 0.8) * motion_mult
+    let dx = c.x
+    let dy = c.y + lift_y
+    let rad = clamp_ssc_f32(c.cfg.corner_radius, 0.0, min_ssc_f32(w, h) * 0.5)
+
+    if c.cfg.solid_enabled {
+        if c.shadow_enabled && tok.has_shadow {
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                dx, dy, w, h, rad, hv, pv, c.cfg.disabled, env,
+                c.shadow_enabled,
+                c.shadow_ambient_opacity, c.shadow_ambient_spread_px, c.shadow_ambient_offset_y_px,
+                c.shadow_contact_opacity, c.shadow_contact_offset_y_px,
+            )
+        }
+
+        let b_px = if c.selected && !c.cfg.disabled { max_ssc_f32(tok.border_px, 1.5) } else { tok.border_px * c.cfg.border_width_px }
+        let br = if c.selected && !c.cfg.disabled { tok.accent_r } else { tok.border_r }
+        let bg = if c.selected && !c.cfg.disabled { tok.accent_g } else { tok.border_g }
+        let bb = if c.selected && !c.cfg.disabled { tok.accent_b } else { tok.border_b }
+        let ba = if c.selected && !c.cfg.disabled { 0.88 } else { tok.border_a }
+
+        // 100% opaque macOS Sequoia card body
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: dx, y: dy, w: w, h: h, radius: rad,
+            r: tok.fill_r, g: tok.fill_g, b: tok.fill_b, a: tok.fill_a,
+            border_px: b_px, br: br, bg: bg, bb: bb, ba: ba,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+
+        // Sequoia subtle 1px top inner highlight on dark surfaces
+        let hi_a = min_ssc_f32(tok.top_highlight_a, c.cfg.top_highlight_alpha)
+        if hi_a > 0.005 && w > rad * 2.0 + 4.0 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: dx + rad * 0.5, y: dy + 1.0, w: w - rad, h: 1.0, radius: 0.5,
+                r: 1.0, g: 1.0, b: 1.0, a: hi_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+
+        // Opaque state wash overlay (hover / press)
+        if c.cfg.interactive && !c.cfg.disabled {
+            if pv > 0.01 {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: dx, y: dy, w: w, h: h, radius: rad,
+                    r: tok.press_wash_r, g: tok.press_wash_g, b: tok.press_wash_b, a: tok.press_wash_a * pv,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            } else if hv > 0.01 {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: dx, y: dy, w: w, h: h, radius: rad,
+                    r: tok.hover_wash_r, g: tok.hover_wash_g, b: tok.hover_wash_b, a: tok.hover_wash_a * hv,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+    }
+
+    // Content layout
+    let pad = clamp_ssc_f32(c.cfg.padding_px, 8.0, 32.0)
+    let content_x = dx + pad
+    let content_y = dy + pad
+    let content_w = max_ssc_f32(24.0, w - pad * 2.0)
+
+    if c.cfg.has_media && c.cfg.media_placement != SOLID_CARD_MEDIA_NONE {
+        let m_rad = if c.media_concentric_clip { concentric_solid_radius(rad, pad, 6.0) } else { 8.0 }
+        if c.cfg.media_placement == SOLID_CARD_MEDIA_TOP {
+            let mh = clamp_ssc_f32(c.cfg.media_height, 44.0, h * 0.58)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: content_x, y: content_y, w: content_w, h: mh, radius: m_rad,
+                r: tok.media_bg_r, g: tok.media_bg_g, b: tok.media_bg_b, a: 1.0,
+                border_px: if tok.media_border_a > 0.01 { 1.0 } else { 0.0 },
+                br: tok.border_r, bg: tok.border_g, bb: tok.border_b, ba: tok.media_border_a,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: content_x + 1.0, y: content_y + 1.0, w: content_w - 2.0, h: mh - 2.0, radius: max_ssc_f32(2.0, m_rad - 1.0),
+                r: c.media_tint_r, g: c.media_tint_g, b: c.media_tint_b, a: 0.88,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            content_y += mh + c.content_gap_px
+        } else {
+            let mw = clamp_ssc_f32(w * c.media_width_ratio, 60.0, 148.0)
+            let mh = max_ssc_f32(44.0, h - pad * 2.0)
+            let mx = if c.rtl { dx + w - pad - mw } else { content_x }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: mx, y: content_y, w: mw, h: mh, radius: m_rad,
+                r: tok.media_bg_r, g: tok.media_bg_g, b: tok.media_bg_b, a: 1.0,
+                border_px: if tok.media_border_a > 0.01 { 1.0 } else { 0.0 },
+                br: tok.border_r, bg: tok.border_g, bb: tok.border_b, ba: tok.media_border_a,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: mx + 1.0, y: content_y + 1.0, w: mw - 2.0, h: mh - 2.0, radius: max_ssc_f32(2.0, m_rad - 1.0),
+                r: c.media_tint_r, g: c.media_tint_g, b: c.media_tint_b, a: 0.88,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            if !c.rtl {
+                content_x += mw + 12.0
+            }
+            content_w = max_ssc_f32(24.0, content_w - mw - 12.0)
+        }
+    }
+
+    let ink_a: f32 = if c.cfg.disabled { 0.42 } else { 0.96 }
+    vitro_spike.host.VitroHost.set_font_family(c.font_family)
+
+    if c.eyebrow.len() > 0 {
+        vitro_spike.host.draw_text(content_x, content_y, 0.78, c.eyebrow, tok.sub_r, tok.sub_g, tok.sub_b, ink_a * 0.92)
+        content_y += 16.0
+    }
+    if c.title.len() > 0 {
+        vitro_spike.host.draw_text(content_x, content_y, c.title_scale, c.title, tok.fg_r, tok.fg_g, tok.fg_b, ink_a)
+        content_y += 22.0
+    }
+    if c.subtitle.len() > 0 {
+        vitro_spike.host.draw_text(content_x, content_y, c.subtitle_scale, c.subtitle, tok.sub_r, tok.sub_g, tok.sub_b, ink_a * 0.90)
+    }
+
+    if c.badge_text.len() > 0 {
+        let bw = clamp_ssc_f32(vitro_spike.font_metrics.measure_text_width_for(c.font_family, 0.78, c.badge_text) + 14.0, 34.0, 120.0)
+        let bh: f32 = 20.0
+        let bx = if c.rtl { dx + pad } else { dx + w - pad - bw }
+        let by = dy + pad
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bx, y: by, w: bw, h: bh, radius: bh * 0.5,
+            r: tok.badge_bg_r, g: tok.badge_bg_g, b: tok.badge_bg_b, a: if c.cfg.disabled { 0.45 } else { 1.0 },
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let tw = vitro_spike.font_metrics.measure_text_width_for(c.font_family, 0.76, c.badge_text)
+        vitro_spike.host.draw_text(bx + (bw - tw) * 0.5, by + 3.0, 0.76, c.badge_text, tok.badge_fg_r, tok.badge_fg_g, tok.badge_fg_b, 0.98)
+    }
+
+    if c.action_label.len() > 0 {
+        let (ax, ay, a_w, a_h) = solid_surface_card_action_rect(c)
+        let apv = clamp_ssc_f32(c.action_press_spring.value, 0.0, 1.0)
+        let day = ay + lift_y + apv * 0.8 * motion_mult
+        let dark_mult: f32 = if c.action_pressed { 0.82 } else if c.action_hovered { 0.92 } else { 1.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: ax, y: day, w: a_w, h: a_h, radius: 7.0,
+            r: tok.action_bg_r * dark_mult, g: tok.action_bg_g * dark_mult, b: tok.action_bg_b * dark_mult,
+            a: if c.cfg.disabled { 0.45 } else { 1.0 },
+            border_px: if env.increase_contrast { 1.5 } else { 0.75 },
+            br: 1.0, bg: 1.0, bb: 1.0, ba: if env.increase_contrast { 0.65 } else { 0.16 },
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let tw = vitro_spike.font_metrics.measure_text_width_for(c.font_family, c.action_scale, c.action_label)
+        vitro_spike.host.draw_text(ax + (a_w - tw) * 0.5, day + 5.0, c.action_scale, c.action_label, tok.action_fg_r, tok.action_fg_g, tok.action_fg_b, 0.98)
+    }
+
+    if fv > 0.01 {
+        vitro_spike.solid_material.push_solid_focus_ring(dx, dy, w, h, rad, fv, c.cfg.solid_variant == vitro_spike.solid_material.SOLID_CARD_PROMINENT, env)
+    }
+}
+
+pub fn solid_surface_card_a11y_role(c: SolidSurfaceCardState) -> str {
+    if c.cfg.interactive { "button" } else { "group" }
+}
+
+pub fn solid_surface_card_a11y_value(c: SolidSurfaceCardState) -> str {
+    if c.subtitle.len() > 0 { "${c.title}: ${c.subtitle}" } else { c.title.clone() }
+}
+
+// --- Unity-Style EditorProps & JSON Bridges ---
+pub fn solid_surface_card_to_editor_props(c: SolidSurfaceCardState) -> vitro_spike.meta.SolidSurfaceCardEditorProps {
+    vitro_spike.meta.SolidSurfaceCardEditorProps {
+        width: c.width,
+        height: c.height,
+        corner_radius: c.cfg.corner_radius,
+        padding_px: c.cfg.padding_px,
+        content_gap_px: c.content_gap_px,
+        action_pill_height_px: c.action_pill_height_px,
+        has_media: c.cfg.has_media,
+        media_placement: c.cfg.media_placement,
+        media_height: c.cfg.media_height,
+        media_width_ratio: c.media_width_ratio,
+        media_concentric_clip: c.media_concentric_clip,
+        interactive: c.cfg.interactive,
+        eyebrow: c.eyebrow.clone(),
+        title: c.title.clone(),
+        subtitle: c.subtitle.clone(),
+        badge_text: c.badge_text.clone(),
+        action_label: c.action_label.clone(),
+        solid_variant: c.cfg.solid_variant,
+        solid_enabled: c.cfg.solid_enabled,
+        border_width_px: c.cfg.border_width_px,
+        border_opacity: c.cfg.border_opacity,
+        top_highlight_alpha: c.cfg.top_highlight_alpha,
+        use_custom_tint: c.use_custom_tint,
+        custom_tint_r: c.custom_tint_r,
+        custom_tint_g: c.custom_tint_g,
+        custom_tint_b: c.custom_tint_b,
+        font_family: c.font_family,
+        title_scale: c.title_scale,
+        subtitle_scale: c.subtitle_scale,
+        action_scale: c.action_scale,
+        disabled: c.cfg.disabled,
+        window_active: c.window_active,
+        selected: c.selected,
+        focused: c.focused,
+        hovered: c.hovered,
+        pressed: c.pressed,
+        action_hovered: c.action_hovered,
+        use_custom_springs: c.use_custom_springs,
+        hover_spring_duration: c.hover_spring_duration,
+        hover_spring_bounce: c.hover_spring_bounce,
+        press_spring_duration: c.press_spring_duration,
+        press_spring_bounce: c.press_spring_bounce,
+        focus_spring_duration: c.focus_spring_duration,
+        focus_spring_bounce: c.focus_spring_bounce,
+        action_spring_duration: c.action_spring_duration,
+        action_spring_bounce: c.action_spring_bounce,
+        shadow_enabled: c.shadow_enabled,
+        shadow_ambient_opacity: c.shadow_ambient_opacity,
+        shadow_ambient_spread_px: c.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: c.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: c.shadow_contact_opacity,
+        shadow_contact_offset_y_px: c.shadow_contact_offset_y_px,
+        rtl: c.rtl,
+        backdrop_luma: c.env.backdrop_luma,
+        reduce_transparency: c.env.reduce_transparency,
+        increase_contrast: c.env.increase_contrast,
+        reduce_motion: c.env.reduce_motion,
+        x: c.x,
+        y: c.y,
+        damage_pad_px: c.damage_pad_px,
+    }
+}
+
+pub fn solid_surface_card_apply_editor_props(
+    mut c: SolidSurfaceCardState,
+    p: vitro_spike.meta.SolidSurfaceCardEditorProps,
+) {
+    c.width = max_ssc_f32(SOLID_CARD_MIN_WIDTH, p.width)
+    c.height = max_ssc_f32(SOLID_CARD_MIN_HEIGHT, p.height)
+    c.cfg.width = c.width
+    c.cfg.height = c.height
+    c.cfg.corner_radius = p.corner_radius
+    c.cfg.padding_px = p.padding_px
+    c.content_gap_px = p.content_gap_px
+    c.action_pill_height_px = p.action_pill_height_px
+    c.cfg.has_media = p.has_media
+    c.cfg.media_placement = p.media_placement
+    c.cfg.media_height = p.media_height
+    c.media_width_ratio = p.media_width_ratio
+    c.media_concentric_clip = p.media_concentric_clip
+    c.cfg.interactive = p.interactive
+    c.eyebrow = p.eyebrow.clone()
+    c.title = p.title.clone()
+    c.subtitle = p.subtitle.clone()
+    c.badge_text = p.badge_text.clone()
+    c.action_label = p.action_label.clone()
+    c.cfg.solid_variant = p.solid_variant
+    c.cfg.solid_enabled = p.solid_enabled
+    c.cfg.border_width_px = p.border_width_px
+    c.cfg.border_opacity = p.border_opacity
+    c.cfg.top_highlight_alpha = p.top_highlight_alpha
+    c.use_custom_tint = p.use_custom_tint
+    c.custom_tint_r = p.custom_tint_r
+    c.custom_tint_g = p.custom_tint_g
+    c.custom_tint_b = p.custom_tint_b
+    c.font_family = p.font_family
+    c.title_scale = p.title_scale
+    c.subtitle_scale = p.subtitle_scale
+    c.action_scale = p.action_scale
+    c.cfg.disabled = p.disabled
+    c.window_active = p.window_active
+    c.selected = p.selected
+    c.focused = p.focused
+    c.hovered = p.hovered
+    c.pressed = p.pressed
+    c.action_hovered = p.action_hovered
+    c.use_custom_springs = p.use_custom_springs
+    c.hover_spring_duration = p.hover_spring_duration
+    c.hover_spring_bounce = p.hover_spring_bounce
+    c.press_spring_duration = p.press_spring_duration
+    c.press_spring_bounce = p.press_spring_bounce
+    c.focus_spring_duration = p.focus_spring_duration
+    c.focus_spring_bounce = p.focus_spring_bounce
+    c.action_spring_duration = p.action_spring_duration
+    c.action_spring_bounce = p.action_spring_bounce
+    c.shadow_enabled = p.shadow_enabled
+    c.shadow_ambient_opacity = p.shadow_ambient_opacity
+    c.shadow_ambient_spread_px = p.shadow_ambient_spread_px
+    c.shadow_ambient_offset_y_px = p.shadow_ambient_offset_y_px
+    c.shadow_contact_opacity = p.shadow_contact_opacity
+    c.shadow_contact_offset_y_px = p.shadow_contact_offset_y_px
+    c.rtl = p.rtl
+    c.env.backdrop_luma = p.backdrop_luma
+    c.env.reduce_transparency = p.reduce_transparency
+    c.env.increase_contrast = p.increase_contrast
+    c.env.reduce_motion = p.reduce_motion
+    c.x = p.x
+    c.y = p.y
+    c.damage_pad_px = p.damage_pad_px
+}
+
+pub fn solid_surface_card_from_editor_props(
+    id: str,
+    p: vitro_spike.meta.SolidSurfaceCardEditorProps,
+) -> SolidSurfaceCardState {
+    let c = solid_surface_card_new(id, p.x, p.y, p.width, p.height, p.title, p.subtitle)
+    solid_surface_card_apply_editor_props(mut c, p)
+    c
+}
+
+pub fn solid_surface_card_get_editor_prop(c: SolidSurfaceCardState, key: str) -> f32 {
+    vitro_spike.meta.get_solid_surface_card_editor_prop(solid_surface_card_to_editor_props(c), key)
+}
+
+pub fn solid_surface_card_set_editor_prop(mut c: SolidSurfaceCardState, key: str, val: f32) -> bool {
+    let p = solid_surface_card_to_editor_props(c)
+    let ok = vitro_spike.meta.set_solid_surface_card_editor_prop(mut p, key, val)
+    if ok { solid_surface_card_apply_editor_props(mut c, p) }
+    ok
+}
+
+pub fn solid_surface_card_get_editor_str(c: SolidSurfaceCardState, key: str) -> str {
+    vitro_spike.meta.get_solid_surface_card_editor_str(solid_surface_card_to_editor_props(c), key)
+}
+
+pub fn solid_surface_card_set_editor_str(mut c: SolidSurfaceCardState, key: str, val: str) -> bool {
+    let p = solid_surface_card_to_editor_props(c)
+    let ok = vitro_spike.meta.set_solid_surface_card_editor_str(mut p, key, val)
+    if ok { solid_surface_card_apply_editor_props(mut c, p) }
+    ok
+}
+
+pub fn solid_surface_card_editor_props_json(c: SolidSurfaceCardState) -> str {
+    vitro_spike.meta.dump_solid_surface_card_editor_props_json(solid_surface_card_to_editor_props(c))
+}
+
+pub fn solid_surface_card_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_surface_card_meta_json()
+}

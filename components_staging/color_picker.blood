@@ -1,0 +1,925 @@
+namespace vitro_spike.color_picker
+
+// Component #32c: ColorPicker (Catalog Round 6 Stage 1 — macOS 26 / iOS 26 Liquid Glass)
+// - SwiftUI ColorPicker supporting Popover trigger pill + Inline Color Panel presentation modes,
+//   all 3 Apple HIG Color Panel tabs:
+//   * COLOR_TAB_GRID (0): 8x5 curated Apple HIG tonal swatch grid with LiquidLens selection ring
+//   * COLOR_TAB_SPECTRUM (1): 2D Saturation x Brightness interactive field + draggable loupe + Hue bar
+//   * COLOR_TAB_SLIDERS (2): interactive R / G / B slider tracks + live 0..255 readouts + Hex display
+// - SwiftUI supportsOpacity: optional Opacity slider with checkerboard preview & 0..100% readout.
+// - Recent/saved swatches tray (up to 6 slots) + pure-Blood HSV <-> RGB & #RRGGBB / #RRGGBBAA math.
+// - Springs: SwiftUI Spring(duration:bounce:) presets (preset_color_picker_*) with Reduce Motion
+//   critical damping (retune_accessible) and GlassEffectContainer smooth-min morphing.
+// - Accessibility: full GlassAppearanceEnv (_with_env + wrappers), Light/Dark backdrop adaptation,
+//   Reduce Transparency, Increase Contrast (1.5px borders), Reduce Motion, custom .tint(_:),
+//   RTL mirroring, window_active desaturation, and keyboard navigation.
+
+pub const COLOR_PICKER_MODE_POPOVER: i32 = 0
+pub const COLOR_PICKER_MODE_INLINE: i32 = 1
+
+pub const COLOR_TAB_GRID: i32 = 0
+pub const COLOR_TAB_SPECTRUM: i32 = 1
+pub const COLOR_TAB_SLIDERS: i32 = 2
+
+pub const COLOR_DRAG_NONE: i32 = 0
+pub const COLOR_DRAG_SPECTRUM: i32 = 1
+pub const COLOR_DRAG_HUE: i32 = 2
+pub const COLOR_DRAG_OPACITY: i32 = 3
+pub const COLOR_DRAG_SLIDER_R: i32 = 4
+pub const COLOR_DRAG_SLIDER_G: i32 = 5
+pub const COLOR_DRAG_SLIDER_B: i32 = 6
+
+pub const COLOR_PICKER_MIN_HIT_TARGET_PX: f32 = 44.0
+pub const COLOR_PICKER_POPOVER_GAP_PX: f32 = 6.0
+
+@derive(Copy, Eq)
+pub struct ColorSwatch {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+pub struct ColorPickerState {
+    pub id: str,
+    pub label: str,
+    pub x: f32,
+    pub y: f32,
+    pub cfg: vitro_spike.meta.ColorPickerConfig,
+    pub hue: f32,        // 0.0..360.0
+    pub saturation: f32, // 0.0..1.0
+    pub brightness: f32, // 0.0..1.0
+    pub recent_swatches: Vec<ColorSwatch>,
+    pub font_family: i32,
+    pub open: bool,
+    pub focused: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub drag_target: i32,
+    pub hovered_tab: i32,
+    pub just_changed: bool,
+    // Springs
+    pub open_spring: vitro_spike.spring.Spring1D,
+    pub tab_spring: vitro_spike.spring.Spring1D,
+    pub loupe_x_spring: vitro_spike.spring.Spring1D,
+    pub loupe_y_spring: vitro_spike.spring.Spring1D,
+    pub hue_spring: vitro_spike.spring.Spring1D,
+    pub opacity_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub lens_spring: vitro_spike.spring.Spring1D,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    // Accessibility & Liquid Glass Twin state
+    pub env: vitro_spike.material.GlassAppearanceEnv,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+    pub material_preset: i32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+    pub window_active: bool,
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn pt_in_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+    px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+// Pure-Blood HSV (h in 0..360, s in 0..1, v in 0..1) -> RGB (0..1)
+pub fn hsv_to_rgb(h_in: f32, s_in: f32, v_in: f32) -> (f32, f32, f32) {
+    let s = clamp_f32(s_in, 0.0, 1.0)
+    let v = clamp_f32(v_in, 0.0, 1.0)
+    let h = h_in
+    while h < 0.0 { h = h + 360.0 }
+    while h >= 360.0 { h = h - 360.0 }
+    let c = v * s
+    let hp = h / 60.0
+    let sector = hp.to_i64().to_i32()
+    let f = hp - sector.to_f32()
+    let x = c * (1.0 - abs_f32((hp - (sector / 2 * 2).to_f32()) - 1.0))
+    let _unused_f = f
+    let m = v - c
+    if sector == 0 {
+        (c + m, x + m, m)
+    } else if sector == 1 {
+        (x + m, c + m, m)
+    } else if sector == 2 {
+        (m, c + m, x + m)
+    } else if sector == 3 {
+        (m, x + m, c + m)
+    } else if sector == 4 {
+        (x + m, m, c + m)
+    } else {
+        (c + m, m, x + m)
+    }
+}
+
+// Pure-Blood RGB (0..1) -> HSV (h in 0..360, s in 0..1, v in 0..1)
+pub fn rgb_to_hsv(r_in: f32, g_in: f32, b_in: f32) -> (f32, f32, f32) {
+    let r = clamp_f32(r_in, 0.0, 1.0)
+    let g = clamp_f32(g_in, 0.0, 1.0)
+    let b = clamp_f32(b_in, 0.0, 1.0)
+    let cmax = max_f32(r, max_f32(g, b))
+    let cmin = min_f32(r, min_f32(g, b))
+    let delta = cmax - cmin
+    let h: f32 = if delta < 0.00001 {
+        0.0
+    } else if cmax == r {
+        let raw = 60.0 * ((g - b) / delta)
+        if raw < 0.0 { raw + 360.0 } else { raw }
+    } else if cmax == g {
+        60.0 * (((b - r) / delta) + 2.0)
+    } else {
+        60.0 * (((r - g) / delta) + 4.0)
+    }
+    let s: f32 = if cmax < 0.00001 { 0.0 } else { delta / cmax }
+    (clamp_f32(h, 0.0, 360.0), clamp_f32(s, 0.0, 1.0), clamp_f32(cmax, 0.0, 1.0))
+}
+
+fn hex_nibble(n: i32) -> str {
+    match n & 15 {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        10 => "A",
+        11 => "B",
+        12 => "C",
+        13 => "D",
+        14 => "E",
+        _ => "F",
+    }
+}
+
+fn byte_to_hex(v: f32) -> str {
+    let b = (clamp_f32(v, 0.0, 1.0) * 255.0 + 0.5).to_i64().to_i32()
+    let hi = hex_nibble(b / 16)
+    let lo = hex_nibble(b % 16)
+    "${hi}${lo}"
+}
+
+pub fn color_to_hex(r: f32, g: f32, b: f32, a: f32, include_alpha: bool) -> str {
+    let hr = byte_to_hex(r)
+    let hg = byte_to_hex(g)
+    let hb = byte_to_hex(b)
+    if include_alpha {
+        let ha = byte_to_hex(a)
+        "#${hr}${hg}${hb}${ha}"
+    } else {
+        "#${hr}${hg}${hb}"
+    }
+}
+
+fn default_recent_swatches() -> Vec<ColorSwatch> {
+    let out: Vec<ColorSwatch> = []
+    out.push(ColorSwatch { r: 0.00, g: 0.48, b: 1.00, a: 1.0 }) // Apple Blue
+    out.push(ColorSwatch { r: 0.69, g: 0.32, b: 0.87, a: 1.0 }) // Apple Purple
+    out.push(ColorSwatch { r: 1.00, g: 0.18, b: 0.33, a: 1.0 }) // Apple Pink
+    out.push(ColorSwatch { r: 1.00, g: 0.58, b: 0.00, a: 1.0 }) // Apple Orange
+    out.push(ColorSwatch { r: 0.20, g: 0.78, b: 0.35, a: 1.0 }) // Apple Green
+    out.push(ColorSwatch { r: 0.35, g: 0.78, b: 0.98, a: 1.0 }) // Apple Teal
+    out
+}
+
+pub fn color_picker_new(
+    id: str,
+    label: str,
+    x: f32,
+    y: f32,
+    mode: i32,
+    r: f32,
+    g: f32,
+    b: f32,
+    opacity: f32,
+) -> ColorPickerState {
+    let cfg = vitro_spike.meta.default_color_picker_config()
+    cfg.mode = if mode == COLOR_PICKER_MODE_INLINE { COLOR_PICKER_MODE_INLINE } else { COLOR_PICKER_MODE_POPOVER }
+    cfg.color_r = clamp_f32(r, 0.0, 1.0)
+    cfg.color_g = clamp_f32(g, 0.0, 1.0)
+    cfg.color_b = clamp_f32(b, 0.0, 1.0)
+    cfg.opacity = clamp_f32(opacity, 0.0, 1.0)
+    let (h, s, v) = rgb_to_hsv(cfg.color_r, cfg.color_g, cfg.color_b)
+    let rec = default_recent_swatches()
+    ColorPickerState {
+        id: id.clone(),
+        label: label.clone(),
+        x: x,
+        y: y,
+        cfg: cfg,
+        hue: h,
+        saturation: s,
+        brightness: v,
+        recent_swatches: move rec,
+        font_family: 0,
+        open: cfg.mode == COLOR_PICKER_MODE_INLINE,
+        focused: false,
+        hovered: false,
+        pressed: false,
+        drag_target: COLOR_DRAG_NONE,
+        hovered_tab: -1,
+        just_changed: false,
+        open_spring: vitro_spike.spring.preset_color_picker_open(if cfg.mode == COLOR_PICKER_MODE_INLINE { 1.0 } else { 0.0 }),
+        tab_spring: vitro_spike.spring.preset_color_picker_tab(cfg.active_tab.to_f32()),
+        loupe_x_spring: vitro_spike.spring.preset_color_picker_loupe(s),
+        loupe_y_spring: vitro_spike.spring.preset_color_picker_loupe(1.0 - v),
+        hue_spring: vitro_spike.spring.preset_color_picker_slider(h / 360.0),
+        opacity_spring: vitro_spike.spring.preset_color_picker_slider(cfg.opacity),
+        hover_spring: vitro_spike.spring.preset_color_picker_hover(0.0),
+        press_spring: vitro_spike.spring.preset_color_picker_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        lens_spring: vitro_spike.spring.preset_color_picker_lens(0.0),
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        env: vitro_spike.material.default_glass_env(),
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+        material_preset: vitro_spike.material.MATERIAL_REGULAR,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.52,
+        tint_b: 1.00,
+        rtl: false,
+        window_active: true,
+    }
+}
+
+pub fn set_color_picker_env(mut cp: ColorPickerState, env: vitro_spike.material.GlassAppearanceEnv) {
+    cp.env = env
+}
+
+pub fn set_color_picker_group(mut cp: ColorPickerState, group_id: i32, union_id: i32) {
+    cp.group_id = group_id
+    cp.union_id = union_id
+    cp.in_group = group_id > 0
+}
+
+pub fn set_color_picker_material(mut cp: ColorPickerState, preset: i32) {
+    cp.material_preset = preset
+    cp.cfg.variant = preset
+}
+
+pub fn set_color_picker_tint(mut cp: ColorPickerState, use_custom: bool, r: f32, g: f32, b: f32) {
+    cp.use_custom_tint = use_custom
+    cp.tint_r = clamp_f32(r, 0.0, 1.0)
+    cp.tint_g = clamp_f32(g, 0.0, 1.0)
+    cp.tint_b = clamp_f32(b, 0.0, 1.0)
+}
+
+pub fn set_color_picker_rtl(mut cp: ColorPickerState, rtl: bool) {
+    cp.rtl = rtl
+}
+
+pub fn set_color_picker_window_active(mut cp: ColorPickerState, active: bool) {
+    cp.window_active = active
+}
+
+pub fn set_color_picker_disabled(mut cp: ColorPickerState, disabled: bool) {
+    cp.cfg.disabled = disabled
+    if disabled {
+        cp.drag_target = COLOR_DRAG_NONE
+        cp.hovered = false
+        cp.pressed = false
+        if cp.cfg.mode == COLOR_PICKER_MODE_POPOVER {
+            cp.open = false
+        }
+    }
+}
+
+pub fn color_picker_set_rgb(mut cp: ColorPickerState, r: f32, g: f32, b: f32) {
+    cp.cfg.color_r = clamp_f32(r, 0.0, 1.0)
+    cp.cfg.color_g = clamp_f32(g, 0.0, 1.0)
+    cp.cfg.color_b = clamp_f32(b, 0.0, 1.0)
+    let (h, s, v) = rgb_to_hsv(cp.cfg.color_r, cp.cfg.color_g, cp.cfg.color_b)
+    cp.hue = h
+    cp.saturation = s
+    cp.brightness = v
+    cp.just_changed = true
+}
+
+pub fn color_picker_set_rgba(mut cp: ColorPickerState, r: f32, g: f32, b: f32, a: f32) {
+    color_picker_set_rgb(mut cp, r, g, b)
+    cp.cfg.opacity = if cp.cfg.supports_opacity { clamp_f32(a, 0.0, 1.0) } else { 1.0 }
+}
+
+pub fn color_picker_set_hsv(mut cp: ColorPickerState, h: f32, s: f32, v: f32) {
+    cp.hue = clamp_f32(h, 0.0, 360.0)
+    cp.saturation = clamp_f32(s, 0.0, 1.0)
+    cp.brightness = clamp_f32(v, 0.0, 1.0)
+    let (r, g, b) = hsv_to_rgb(cp.hue, cp.saturation, cp.brightness)
+    cp.cfg.color_r = r
+    cp.cfg.color_g = g
+    cp.cfg.color_b = b
+    cp.just_changed = true
+}
+
+pub fn color_picker_set_opacity(mut cp: ColorPickerState, a: f32) {
+    if cp.cfg.supports_opacity {
+        cp.cfg.opacity = clamp_f32(a, 0.0, 1.0)
+        cp.just_changed = true
+    }
+}
+
+pub fn color_picker_set_tab(mut cp: ColorPickerState, tab: i32) {
+    cp.cfg.active_tab = if tab < 0 { 0 } else if tab > 2 { 2 } else { tab }
+    vitro_spike.spring.retarget(mut cp.tab_spring, cp.cfg.active_tab.to_f32())
+}
+
+pub fn color_picker_save_recent(mut cp: ColorPickerState) {
+    let next_list: Vec<ColorSwatch> = []
+    next_list.push(ColorSwatch { r: cp.cfg.color_r, g: cp.cfg.color_g, b: cp.cfg.color_b, a: cp.cfg.opacity })
+    let n = cp.recent_swatches.len()
+    let lim = if n > 5 { 5 } else { n }
+    for i in 0..lim {
+        next_list.push(cp.recent_swatches[i])
+    }
+    cp.recent_swatches = move next_list
+}
+
+pub fn color_picker_hex(cp: ColorPickerState) -> str {
+    color_to_hex(cp.cfg.color_r, cp.cfg.color_g, cp.cfg.color_b, cp.cfg.opacity, cp.cfg.supports_opacity && cp.cfg.opacity < 0.995)
+}
+
+pub fn color_picker_bounds(cp: ColorPickerState) -> (f32, f32, f32, f32) {
+    if cp.cfg.mode == COLOR_PICKER_MODE_INLINE {
+        (cp.x, cp.y, max_f32(cp.cfg.popover_width, 240.0), max_f32(cp.cfg.popover_height, 260.0))
+    } else {
+        (cp.x, cp.y, max_f32(cp.cfg.width, 120.0), clamp_f32(cp.cfg.height, 28.0, 56.0))
+    }
+}
+
+pub fn color_picker_popover_rect(cp: ColorPickerState) -> (f32, f32, f32, f32) {
+    let (bx, by, _bw, bh) = color_picker_bounds(cp)
+    (bx, by + bh + COLOR_PICKER_POPOVER_GAP_PX, max_f32(cp.cfg.popover_width, 240.0), max_f32(cp.cfg.popover_height, 260.0))
+}
+
+pub fn color_picker_edge_distance(a: ColorPickerState, b: ColorPickerState) -> f32 {
+    let (ax, ay, aw, ah) = color_picker_bounds(a)
+    let (bx, by, bw, bh) = color_picker_bounds(b)
+    vitro_spike.container.rect_edge_distance(
+        ax + aw * 0.5, ay + ah * 0.5, aw * 0.5, ah * 0.5,
+        bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
+}
+
+pub fn color_picker_damage_rect(cp: ColorPickerState) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, bh) = color_picker_bounds(cp)
+    let pad: f32 = 22.0
+    if cp.cfg.mode == COLOR_PICKER_MODE_POPOVER && (cp.open || cp.open_spring.value > 0.01) {
+        let (_px, _py, pw, ph) = color_picker_popover_rect(cp)
+        (bx - pad, by - pad, max_f32(bw, pw) + pad * 2.0, bh + COLOR_PICKER_POPOVER_GAP_PX + ph + pad * 2.0)
+    } else {
+        (bx - pad, by - pad, bw + pad * 2.0, bh + pad * 2.0)
+    }
+}
+
+pub fn is_color_picker_animating(cp: ColorPickerState) -> bool {
+    cp.drag_target != COLOR_DRAG_NONE ||
+    vitro_spike.spring.is_moving(cp.open_spring) ||
+    vitro_spike.spring.is_moving(cp.tab_spring) ||
+    vitro_spike.spring.is_moving(cp.loupe_x_spring) ||
+    vitro_spike.spring.is_moving(cp.loupe_y_spring) ||
+    vitro_spike.spring.is_moving(cp.hue_spring) ||
+    vitro_spike.spring.is_moving(cp.opacity_spring) ||
+    vitro_spike.spring.is_moving(cp.hover_spring) ||
+    vitro_spike.spring.is_moving(cp.press_spring) ||
+    vitro_spike.spring.is_moving(cp.focus_spring) ||
+    vitro_spike.spring.is_moving(cp.lens_spring) ||
+    vitro_spike.spring.is_moving(cp.merge_spring)
+}
+
+fn grid_swatch_rgb(col: i32, row: i32) -> (f32, f32, f32) {
+    if row == 0 {
+        let g = col.to_f32() / 7.0
+        (g, g, g)
+    } else {
+        let h = (col.to_f32() / 8.0) * 360.0
+        let s = if row == 1 { 0.45 } else if row == 2 { 0.85 } else if row == 3 { 1.00 } else { 0.90 }
+        let v = if row == 1 { 1.00 } else if row == 2 { 1.00 } else if row == 3 { 0.82 } else { 0.52 }
+        hsv_to_rgb(h, s, v)
+    }
+}
+
+pub fn update_color_picker(mut cp: ColorPickerState, inp: vitro_spike.host.VitroInput) -> bool {
+    let env_c = cp.env.clone()
+    update_color_picker_with_env(mut cp, inp, env_c)
+}
+
+pub fn update_color_picker_with_env(
+    mut cp: ColorPickerState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> bool {
+    cp.env = env
+    cp.just_changed = false
+
+    let (bx, by, bw, bh) = color_picker_bounds(cp)
+    let hit_pad_y = max_f32((COLOR_PICKER_MIN_HIT_TARGET_PX - bh) * 0.5, 0.0)
+    let over_main = pt_in_rect(inp.mouse_x, inp.mouse_y, bx, by - hit_pad_y, bw, bh + hit_pad_y * 2.0)
+    let panel_vis = cp.cfg.mode == COLOR_PICKER_MODE_INLINE || cp.open
+    let (px, py, pw, ph) = if cp.cfg.mode == COLOR_PICKER_MODE_INLINE {
+        (bx, by, bw, bh)
+    } else {
+        color_picker_popover_rect(cp)
+    }
+    let over_panel = panel_vis && pt_in_rect(inp.mouse_x, inp.mouse_y, px, py, pw, ph)
+
+    if over_main {
+        cp.ptr_norm_x = clamp_f32((inp.mouse_x - bx) / max_f32(bw, 1.0), 0.0, 1.0)
+        cp.ptr_norm_y = clamp_f32((inp.mouse_y - by) / max_f32(bh, 1.0), 0.0, 1.0)
+    }
+
+    cp.hovered = over_main && !cp.cfg.disabled
+    cp.hovered_tab = -1
+    let changed = false
+
+    let tab_x = px + 14.0
+    let tab_y = py + 12.0
+    let tab_w = pw - 28.0
+    let tab_h: f32 = 28.0
+
+    let body_x = px + 14.0
+    let body_y = py + 50.0
+    let body_w = pw - 28.0
+    let spec_h: f32 = 132.0
+    let hue_y = body_y + spec_h + 12.0
+    let op_y = hue_y + 26.0
+    let recent_y = py + ph - 38.0
+
+    if !cp.cfg.disabled {
+        if over_panel && pt_in_rect(inp.mouse_x, inp.mouse_y, tab_x, tab_y, tab_w, tab_h) {
+            let slot = ((inp.mouse_x - tab_x) / (tab_w / 3.0)).to_i64().to_i32()
+            cp.hovered_tab = if slot < 0 { 0 } else if slot > 2 { 2 } else { slot }
+        }
+
+        if inp.mouse_just_pressed != 0 {
+            if over_main || over_panel {
+                cp.focused = true
+                if cp.cfg.mode == COLOR_PICKER_MODE_POPOVER && over_main {
+                    cp.pressed = true
+                } else if over_panel {
+                    if cp.hovered_tab >= 0 {
+                        color_picker_set_tab(mut cp, cp.hovered_tab)
+                    } else if cp.cfg.active_tab == COLOR_TAB_GRID && pt_in_rect(inp.mouse_x, inp.mouse_y, body_x, body_y, body_w, 150.0) {
+                        let cw = body_w / 8.0
+                        let ch: f32 = 30.0
+                        let col = ((inp.mouse_x - body_x) / cw).to_i64().to_i32()
+                        let row = ((inp.mouse_y - body_y) / ch).to_i64().to_i32()
+                        if col >= 0 && col < 8 && row >= 0 && row < 5 {
+                            let (sr, sg, sb) = grid_swatch_rgb(col, row)
+                            color_picker_set_rgb(mut cp, sr, sg, sb)
+                            changed = true
+                        }
+                    } else if cp.cfg.active_tab == COLOR_TAB_SPECTRUM && pt_in_rect(inp.mouse_x, inp.mouse_y, body_x, body_y, body_w, spec_h) {
+                        cp.drag_target = COLOR_DRAG_SPECTRUM
+                    } else if cp.cfg.active_tab == COLOR_TAB_SPECTRUM && pt_in_rect(inp.mouse_x, inp.mouse_y, body_x, hue_y - 4.0, body_w, 22.0) {
+                        cp.drag_target = COLOR_DRAG_HUE
+                    } else if cp.cfg.active_tab == COLOR_TAB_SLIDERS {
+                        if pt_in_rect(inp.mouse_x, inp.mouse_y, body_x, body_y + 16.0, body_w, 24.0) {
+                            cp.drag_target = COLOR_DRAG_SLIDER_R
+                        } else if pt_in_rect(inp.mouse_x, inp.mouse_y, body_x, body_y + 56.0, body_w, 24.0) {
+                            cp.drag_target = COLOR_DRAG_SLIDER_G
+                        } else if pt_in_rect(inp.mouse_x, inp.mouse_y, body_x, body_y + 96.0, body_w, 24.0) {
+                            cp.drag_target = COLOR_DRAG_SLIDER_B
+                        }
+                    }
+                    if cp.drag_target == COLOR_DRAG_NONE && cp.cfg.supports_opacity && pt_in_rect(inp.mouse_x, inp.mouse_y, body_x, op_y - 4.0, body_w, 22.0) {
+                        cp.drag_target = COLOR_DRAG_OPACITY
+                    }
+                    if cp.drag_target == COLOR_DRAG_NONE && cp.cfg.show_recent_swatches && pt_in_rect(inp.mouse_x, inp.mouse_y, body_x, recent_y, body_w, 26.0) {
+                        let slot = ((inp.mouse_x - body_x) / 30.0).to_i64().to_i32()
+                        let rn = cp.recent_swatches.len().to_i32()
+                        if slot >= 0 && slot < rn {
+                            let sw = cp.recent_swatches[slot.to_u64()]
+                            color_picker_set_rgba(mut cp, sw.r, sw.g, sw.b, sw.a)
+                            changed = true
+                        }
+                    }
+                }
+            } else {
+                cp.focused = false
+                if cp.cfg.mode == COLOR_PICKER_MODE_POPOVER {
+                    cp.open = false
+                }
+            }
+        }
+
+        // Continuous drag updates for Spectrum, Hue, Opacity, and RGB Sliders
+        if cp.drag_target != COLOR_DRAG_NONE && inp.mouse_down != 0 {
+            let t_x = clamp_f32((inp.mouse_x - body_x) / max_f32(body_w, 1.0), 0.0, 1.0)
+            if cp.drag_target == COLOR_DRAG_SPECTRUM {
+                let t_y = clamp_f32((inp.mouse_y - body_y) / max_f32(spec_h, 1.0), 0.0, 1.0)
+                color_picker_set_hsv(mut cp, cp.hue, t_x, 1.0 - t_y)
+                changed = true
+            } else if cp.drag_target == COLOR_DRAG_HUE {
+                color_picker_set_hsv(mut cp, t_x * 360.0, cp.saturation, cp.brightness)
+                changed = true
+            } else if cp.drag_target == COLOR_DRAG_OPACITY {
+                color_picker_set_opacity(mut cp, t_x)
+                changed = true
+            } else if cp.drag_target == COLOR_DRAG_SLIDER_R {
+                color_picker_set_rgb(mut cp, t_x, cp.cfg.color_g, cp.cfg.color_b)
+                changed = true
+            } else if cp.drag_target == COLOR_DRAG_SLIDER_G {
+                color_picker_set_rgb(mut cp, cp.cfg.color_r, t_x, cp.cfg.color_b)
+                changed = true
+            } else if cp.drag_target == COLOR_DRAG_SLIDER_B {
+                color_picker_set_rgb(mut cp, cp.cfg.color_r, cp.cfg.color_g, t_x)
+                changed = true
+            }
+        }
+
+        if inp.mouse_just_released != 0 {
+            if cp.pressed {
+                cp.pressed = false
+                if cp.cfg.mode == COLOR_PICKER_MODE_POPOVER && over_main {
+                    cp.open = !cp.open
+                }
+            }
+            cp.drag_target = COLOR_DRAG_NONE
+        }
+
+        // Keyboard controls when focused
+        if cp.focused {
+            if inp.key_tab != 0 && panel_vis {
+                color_picker_set_tab(mut cp, (cp.cfg.active_tab + 1) % 3)
+            } else if inp.key_right != 0 {
+                color_picker_set_hsv(mut cp, (cp.hue + 10.0), cp.saturation, cp.brightness)
+                changed = true
+            } else if inp.key_left != 0 {
+                let nh = cp.hue - 10.0
+                color_picker_set_hsv(mut cp, if nh < 0.0 { nh + 360.0 } else { nh }, cp.saturation, cp.brightness)
+                changed = true
+            } else if inp.key_up != 0 {
+                color_picker_set_hsv(mut cp, cp.hue, cp.saturation, clamp_f32(cp.brightness + 0.05, 0.0, 1.0))
+                changed = true
+            } else if inp.key_down != 0 {
+                color_picker_set_hsv(mut cp, cp.hue, cp.saturation, clamp_f32(cp.brightness - 0.05, 0.0, 1.0))
+                changed = true
+            } else if inp.key_enter != 0 || inp.key_activate != 0 {
+                if cp.cfg.mode == COLOR_PICKER_MODE_POPOVER {
+                    cp.open = !cp.open
+                }
+            } else if inp.key_escape != 0 {
+                if cp.cfg.mode == COLOR_PICKER_MODE_POPOVER && cp.open {
+                    cp.open = false
+                } else {
+                    cp.focused = false
+                }
+            }
+        }
+    }
+
+    let dt = clamp_f32(inp.dt_sec, 0.001, 0.05)
+    vitro_spike.spring.retune_accessible(mut cp.open_spring, 0.30, 0.16, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut cp.tab_spring, 0.24, 0.18, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut cp.loupe_x_spring, 0.15, 0.14, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut cp.loupe_y_spring, 0.15, 0.14, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut cp.hue_spring, 0.16, 0.12, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut cp.opacity_spring, 0.16, 0.12, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut cp.hover_spring, 0.20, 0.14, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut cp.press_spring, 0.16, 0.24, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut cp.focus_spring, 0.26, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut cp.lens_spring, 0.24, 0.20, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut cp.merge_spring, 0.30, 0.20, env.reduce_motion)
+
+    vitro_spike.spring.retarget(mut cp.open_spring, if panel_vis { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut cp.tab_spring, cp.cfg.active_tab.to_f32())
+    vitro_spike.spring.retarget(mut cp.loupe_x_spring, cp.saturation)
+    vitro_spike.spring.retarget(mut cp.loupe_y_spring, 1.0 - cp.brightness)
+    vitro_spike.spring.retarget(mut cp.hue_spring, cp.hue / 360.0)
+    vitro_spike.spring.retarget(mut cp.opacity_spring, cp.cfg.opacity)
+    vitro_spike.spring.retarget(mut cp.hover_spring, if cp.hovered { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut cp.press_spring, if cp.pressed || cp.drag_target != COLOR_DRAG_NONE { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut cp.focus_spring, if cp.focused && !cp.cfg.disabled { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut cp.lens_spring, if cp.drag_target != COLOR_DRAG_NONE || cp.hovered_tab >= 0 { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut cp.open_spring, dt)
+    vitro_spike.spring.step(mut cp.tab_spring, dt)
+    vitro_spike.spring.step(mut cp.loupe_x_spring, dt)
+    vitro_spike.spring.step(mut cp.loupe_y_spring, dt)
+    vitro_spike.spring.step(mut cp.hue_spring, dt)
+    vitro_spike.spring.step(mut cp.opacity_spring, dt)
+    vitro_spike.spring.step(mut cp.hover_spring, dt)
+    vitro_spike.spring.step(mut cp.press_spring, dt)
+    vitro_spike.spring.step(mut cp.focus_spring, dt)
+    vitro_spike.spring.step(mut cp.lens_spring, dt)
+    vitro_spike.spring.step(mut cp.merge_spring, dt)
+
+    changed
+}
+
+fn draw_color_panel(
+    cp: ColorPickerState,
+    px: f32,
+    py: f32,
+    pw: f32,
+    ph: f32,
+    alpha_scale: f32,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let rad = clamp_f32(cp.cfg.corner_radius, 10.0, 26.0)
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
+    let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
+    let (hw_r, hw_g, hw_b, hw_a) = vitro_spike.material.adaptive_hover_wash_rgba(env)
+    let (div_r, div_g, div_b, div_a) = vitro_spike.material.adaptive_divider_rgba(env)
+    let ink_a: f32 = (if cp.cfg.disabled { 0.40 } else if cp.window_active { 0.96 } else { 0.72 }) * alpha_scale
+
+    vitro_spike.material.push_glass_shadow(px, py, pw, ph, rad, 0.24 * alpha_scale, 0.0, cp.cfg.disabled, false, env)
+    let pmat = vitro_spike.material.resolve_adaptive_material(
+        cp.material_preset, glass_cfg, 1.0, 0.0, 0.12 * alpha_scale, 0.0, env,
+    )
+    let ppill = vitro_spike.material.build_pill(
+        pmat, px + pw * 0.5, py + ph * 0.5, pw * 0.5, ph * 0.5,
+        rad, 0.0, 0.12 * alpha_scale, 0.0, 0.0, 0, if cp.cfg.disabled { 1 } else { 0 },
+    )
+    vitro_spike.host.VitroHost.push_pill(ppill)
+    vitro_spike.material.push_material_veil(pmat, px, py, pw, ph, rad, 1.24, alpha_scale)
+    vitro_spike.material.push_specular_rim(px, py, pw, ph, rad, pmat.rim_intensity * alpha_scale, 0.18, 0.0, cp.cfg.disabled, env)
+
+    // 1. Segmented Mode Tabs (Grid / Spectrum / Sliders)
+    let tab_x = px + 14.0
+    let tab_y = py + 12.0
+    let tab_w = pw - 28.0
+    let tab_h: f32 = 28.0
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: tab_x, y: tab_y, w: tab_w, h: tab_h, radius: 14.0,
+        r: hw_r, g: hw_g, b: hw_b, a: hw_a * 0.95 * alpha_scale,
+        border_px: if env.increase_contrast { 1.5 } else { 0.75 },
+        br: div_r, bg: div_g, bb: div_b, ba: div_a * alpha_scale,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    let seg_w = tab_w / 3.0
+    let thumb_x = tab_x + clamp_f32(cp.tab_spring.value, 0.0, 2.0) * seg_w + 2.5
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: thumb_x, y: tab_y + 2.5, w: seg_w - 5.0, h: tab_h - 5.0, radius: 11.5,
+        r: 1.0, g: 1.0, b: 1.0, a: 0.24 * alpha_scale,
+        border_px: 0.75, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.35 * alpha_scale,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    for t in 0..3 {
+        let lbl = if t == 0 { "Grid" } else if t == 1 { "Spectrum" } else { "Sliders" }
+        let lw = vitro_spike.font_metrics.measure_text_width_for(cp.font_family, 0.86, lbl)
+        vitro_spike.host.draw_text(
+            tab_x + t.to_f32() * seg_w + (seg_w - lw) * 0.5,
+            tab_y + 8.0, 0.86, lbl,
+            if cp.cfg.active_tab == t.to_i32() { fg_r } else { sec_r },
+            if cp.cfg.active_tab == t.to_i32() { fg_g } else { sec_g },
+            if cp.cfg.active_tab == t.to_i32() { fg_b } else { sec_b },
+            ink_a,
+        )
+    }
+
+    // 2. Active Tab Body
+    let body_x = px + 14.0
+    let body_y = py + 50.0
+    let body_w = pw - 28.0
+    let spec_h: f32 = 132.0
+
+    if cp.cfg.active_tab == COLOR_TAB_GRID {
+        let cw = body_w / 8.0
+        let ch: f32 = 30.0
+        for row in 0..5 {
+            for col in 0..8 {
+                let (sr, sg, sb) = grid_swatch_rgb(col.to_i32(), row.to_i32())
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: body_x + col.to_f32() * cw + 1.5, y: body_y + row.to_f32() * ch + 1.5,
+                    w: cw - 3.0, h: ch - 3.0, radius: 5.0,
+                    r: sr, g: sg, b: sb, a: alpha_scale,
+                    border_px: 0.65, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.20 * alpha_scale,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+    } else if cp.cfg.active_tab == COLOR_TAB_SPECTRUM {
+        // 8x6 quantized 2D SxV spectrum field + Hue rainbow bar
+        let cols: i32 = 8
+        let rows: i32 = 6
+        let cw = body_w / cols.to_f32()
+        let ch = spec_h / rows.to_f32()
+        for r_i in 0..rows {
+            for c_i in 0..cols {
+                let s_val = (c_i.to_f32() + 0.5) / cols.to_f32()
+                let v_val = 1.0 - (r_i.to_f32() + 0.5) / rows.to_f32()
+                let (cr, cg, cb) = hsv_to_rgb(cp.hue, s_val, v_val)
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: body_x + c_i.to_f32() * cw, y: body_y + r_i.to_f32() * ch,
+                    w: cw + 0.5, h: ch + 0.5, radius: 2.0,
+                    r: cr, g: cg, b: cb, a: alpha_scale,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+        // Draggable LiquidLens loupe reticle
+        let lx = body_x + clamp_f32(cp.loupe_x_spring.value, 0.0, 1.0) * body_w
+        let ly = body_y + clamp_f32(cp.loupe_y_spring.value, 0.0, 1.0) * spec_h
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: lx - 8.0, y: ly - 8.0, w: 16.0, h: 16.0, radius: 8.0,
+            r: cp.cfg.color_r, g: cp.cfg.color_g, b: cp.cfg.color_b, a: alpha_scale,
+            border_px: 2.0, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.95 * alpha_scale,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        // Horizontal Hue rainbow bar (12 segments)
+        let hue_y = body_y + spec_h + 12.0
+        let seg_h_w = body_w / 12.0
+        for h_i in 0..12 {
+            let (hr, hg, hb) = hsv_to_rgb(h_i.to_f32() * 30.0, 1.0, 1.0)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: body_x + h_i.to_f32() * seg_h_w, y: hue_y, w: seg_h_w + 0.5, h: 12.0, radius: 4.0,
+                r: hr, g: hg, b: hb, a: alpha_scale,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let hx = body_x + clamp_f32(cp.hue_spring.value, 0.0, 1.0) * body_w
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: hx - 7.0, y: hue_y - 2.0, w: 14.0, h: 16.0, radius: 7.0,
+            r: 1.0, g: 1.0, b: 1.0, a: 0.92 * alpha_scale,
+            border_px: 1.2, br: 0.15, bg: 0.15, bb: 0.18, ba: 0.65 * alpha_scale,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    } else {
+        // Sliders Tab: Red, Green, Blue tracks + numeric values
+        for ch_i in 0..3 {
+            let sy = body_y + 18.0 + ch_i.to_f32() * 40.0
+            let val = if ch_i == 0 { cp.cfg.color_r } else if ch_i == 1 { cp.cfg.color_g } else { cp.cfg.color_b }
+            let ch_lbl = if ch_i == 0 { "Red" } else if ch_i == 1 { "Green" } else { "Blue" }
+            let iv = (val * 255.0 + 0.5).to_i64().to_i32()
+            vitro_spike.host.draw_text(body_x, sy - 14.0, 0.84, "${ch_lbl}: ${iv}", sec_r, sec_g, sec_b, ink_a)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: body_x, y: sy + 2.0, w: body_w, h: 10.0, radius: 5.0,
+                r: if ch_i == 0 { 0.95 } else { 0.25 },
+                g: if ch_i == 1 { 0.85 } else { 0.25 },
+                b: if ch_i == 2 { 1.00 } else { 0.25 },
+                a: 0.55 * alpha_scale,
+                border_px: 0.65, br: div_r, bg: div_g, bb: div_b, ba: div_a * alpha_scale,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            let kx = body_x + clamp_f32(val, 0.0, 1.0) * body_w
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: kx - 7.0, y: sy - 1.0, w: 14.0, h: 16.0, radius: 7.0,
+                r: 1.0, g: 1.0, b: 1.0, a: 0.94 * alpha_scale,
+                border_px: 1.0, br: 0.15, bg: 0.15, bb: 0.18, ba: 0.55 * alpha_scale,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // 3. Optional Opacity Slider
+    if cp.cfg.supports_opacity {
+        let op_y = body_y + spec_h + 38.0
+        let pct = (cp.cfg.opacity * 100.0 + 0.5).to_i64().to_i32()
+        vitro_spike.host.draw_text(body_x, op_y - 13.0, 0.82, "Opacity ${pct}%", sec_r, sec_g, sec_b, ink_a * 0.90)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: body_x, y: op_y, w: body_w, h: 10.0, radius: 5.0,
+            r: cp.cfg.color_r, g: cp.cfg.color_g, b: cp.cfg.color_b, a: clamp_f32(cp.cfg.opacity, 0.12, 1.0) * alpha_scale,
+            border_px: 0.75, br: div_r, bg: div_g, bb: div_b, ba: div_a * alpha_scale,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let ox = body_x + clamp_f32(cp.opacity_spring.value, 0.0, 1.0) * body_w
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: ox - 7.0, y: op_y - 3.0, w: 14.0, h: 16.0, radius: 7.0,
+            r: 1.0, g: 1.0, b: 1.0, a: 0.94 * alpha_scale,
+            border_px: 1.0, br: 0.15, bg: 0.15, bb: 0.18, ba: 0.55 * alpha_scale,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 4. Recent Swatches Tray + Hex Readout
+    let recent_y = py + ph - 38.0
+    if cp.cfg.show_recent_swatches {
+        let rn = cp.recent_swatches.len()
+        for i in 0..rn {
+            let sw = cp.recent_swatches[i]
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: body_x + i.to_f32() * 30.0, y: recent_y, w: 22.0, h: 22.0, radius: 11.0,
+                r: sw.r, g: sw.g, b: sw.b, a: sw.a * alpha_scale,
+                border_px: 1.0, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.35 * alpha_scale,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+    if cp.cfg.show_hex {
+        let hx_str = color_picker_hex(cp)
+        let hw = vitro_spike.font_metrics.measure_text_width_for(cp.font_family, 0.88, hx_str)
+        vitro_spike.host.draw_text(px + pw - 14.0 - hw, recent_y + 5.0, 0.88, hx_str, fg_r, fg_g, fg_b, ink_a)
+    }
+}
+
+pub fn draw_color_picker(
+    cp: ColorPickerState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_color_picker_with_env(cp, glass_cfg, cp.env, mut reg)
+}
+
+pub fn draw_color_picker_with_env(
+    cp: ColorPickerState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let (bx, by, bw, bh) = color_picker_bounds(cp)
+    let hov = clamp_f32(cp.hover_spring.value, 0.0, 1.0)
+    let prs = clamp_f32(cp.press_spring.value, 0.0, 1.0)
+    let foc = clamp_f32(cp.focus_spring.value, 0.0, 1.0)
+    let open_t = clamp_f32(cp.open_spring.value, 0.0, 1.0)
+    let eff_k: f32 = if env.reduce_motion { 0.0 } else { cp.merge_spring.value }
+    let rim_scale: f32 = if cp.window_active { 1.0 } else { 0.68 }
+
+    vitro_spike.meta.register_node(mut reg, cp.id, "ColorPicker", bx, by, bw, bh)
+
+    if cp.cfg.mode == COLOR_PICKER_MODE_INLINE {
+        draw_color_panel(cp, bx, by, bw, bh, 1.0, glass_cfg, env)
+        vitro_spike.material.push_focus_ring(bx, by, bw, bh, clamp_f32(cp.cfg.corner_radius, 10.0, 26.0), foc, false, env)
+        return
+    }
+
+    // Popover trigger Liquid Glass pill with circular color well
+    let rad = clamp_f32(cp.cfg.corner_radius, 8.0, bh * 0.5)
+    let is_clear = cp.material_preset == vitro_spike.material.MATERIAL_CLEAR
+    vitro_spike.material.push_glass_shadow(bx, by, bw, bh, rad, hov * 0.24, prs * 0.20, cp.cfg.disabled, is_clear, env)
+    let mat = vitro_spike.material.resolve_adaptive_material(
+        cp.material_preset, glass_cfg, 1.0, prs * 0.25, hov * 0.22, foc, env,
+    )
+    let pill = vitro_spike.material.build_pill(
+        mat, bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5,
+        rad, prs * 0.25, hov * 0.22, foc, eff_k,
+        if reg.selected_id == cp.id { 1 } else { 0 },
+        if cp.cfg.disabled { 1 } else { 0 },
+    )
+    pill.group_id = if cp.group_id > 0 { cp.group_id } else { 0 }
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.material.push_material_veil(mat, bx, by, bw, bh, rad, 1.08, 1.0)
+    vitro_spike.material.push_specular_rim(bx, by, bw, bh, rad, mat.rim_intensity * rim_scale, hov * 0.28, prs * 0.30, cp.cfg.disabled, env)
+    if !cp.cfg.disabled && cp.window_active {
+        vitro_spike.material.push_pointer_shimmer(bx, by, bw, bh, cp.ptr_norm_x, cp.ptr_norm_y, hov * 0.35, prs * 0.25, env)
+    }
+    vitro_spike.material.push_focus_ring(bx, by, bw, bh, rad, foc, false, env)
+
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
+    let ink_a: f32 = if cp.cfg.disabled { 0.40 } else if cp.window_active { 0.96 } else { 0.72 }
+    let well_d: f32 = min_f32(bh - 10.0, 24.0)
+    let well_x = if cp.rtl { bx + 10.0 } else { bx + bw - 10.0 - well_d }
+    let well_y = by + (bh - well_d) * 0.5
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: well_x, y: well_y, w: well_d, h: well_d, radius: well_d * 0.5,
+        r: cp.cfg.color_r, g: cp.cfg.color_g, b: cp.cfg.color_b, a: cp.cfg.opacity * ink_a,
+        border_px: if env.increase_contrast { 2.0 } else { 1.5 },
+        br: 1.0, bg: 1.0, bb: 1.0, ba: 0.85 * ink_a,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    let disp = if cp.cfg.show_hex { "${cp.label}  ${color_picker_hex(cp)}" } else { cp.label.clone() }
+    let trunc = vitro_spike.font_metrics.truncate_text_for(cp.font_family, 1.0, disp, max_f32(bw - well_d - 30.0, 40.0))
+    let cap_h = vitro_spike.font_metrics.text_cap_height_for(cp.font_family, 1.0)
+    let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(cp.font_family, 1.0)
+    let ty = by + (bh - cap_h) * 0.5 + opt_y
+    let tx = if cp.rtl {
+        let tw = vitro_spike.font_metrics.measure_text_width_for(cp.font_family, 1.0, trunc)
+        bx + bw - 12.0 - tw
+    } else {
+        bx + 12.0
+    }
+    vitro_spike.host.draw_text(tx, ty, 1.0, trunc, fg_r, fg_g, fg_b, ink_a)
+
+    if open_t > 0.02 {
+        let (px, py, pw, ph) = color_picker_popover_rect(cp)
+        let anim_h = ph * (0.82 + 0.18 * open_t)
+        vitro_spike.meta.register_node(mut reg, "${cp.id}_popover", "ColorPickerPopover", px, py, pw, anim_h)
+        draw_color_panel(cp, px, py, pw, anim_h, open_t, glass_cfg, env)
+    }
+}

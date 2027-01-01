@@ -1,0 +1,454 @@
+namespace vitro_spike.focus_ring
+
+// Catalog Round 8 Stage 1 — Foundation #7: FocusRing
+// Dedicated macOS 26 Tahoe / HIG FocusRing foundation & keyboard focus traversal manager:
+// - Styles: Default (0), Prominent (1), Accent (2), HighContrast (3), Inset (4)
+// - Visibility Policies: Always (0), KeyboardOnly (1 — Full Keyboard Access), Never (2)
+// - Shapes: RoundedRect (0), Capsule (1), Circle (2)
+// - Springs: opacity fade, subtle focus-acquisition pulse, and optional smooth ring morph/glide
+//   between focus targets (critically damped / instant snap under Reduce Motion)
+// - FocusRingManager: registers focusable nodes, handles Tab / Shift+Tab / Escape traversal,
+//   tracks keyboard vs pointer modality, draws contrast-safe outer or inset rings via VitroHost,
+//   computes tight damage rect, and provides WCAG-aligned A11y status.
+
+pub const FOCUS_STYLE_DEFAULT: i32 = 0
+pub const FOCUS_STYLE_PROMINENT: i32 = 1
+pub const FOCUS_STYLE_ACCENT: i32 = 2
+pub const FOCUS_STYLE_HIGH_CONTRAST: i32 = 3
+pub const FOCUS_STYLE_INSET: i32 = 4
+
+pub const FOCUS_POLICY_ALWAYS: i32 = 0
+pub const FOCUS_POLICY_KEYBOARD_ONLY: i32 = 1
+pub const FOCUS_POLICY_NEVER: i32 = 2
+
+pub const FOCUS_SHAPE_ROUNDED_RECT: i32 = 0
+pub const FOCUS_SHAPE_CAPSULE: i32 = 1
+pub const FOCUS_SHAPE_CIRCLE: i32 = 2
+
+pub struct FocusNode {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub corner_radius: f32,
+    pub shape: i32,
+    pub style: i32,
+    pub enabled: bool,
+    pub is_text_input: bool,
+    pub focus_effect_disabled: bool, // SwiftUI .focusEffectDisabled(_:)
+}
+
+pub struct FocusRingState {
+    pub style: i32,
+    pub policy: i32,
+    pub morph_enabled: bool,
+    pub outset_px: f32,
+    pub stroke_px: f32,
+    pub use_custom_accent: bool,
+    pub accent_r: f32,
+    pub accent_g: f32,
+    pub accent_b: f32,
+    pub active: bool,
+    pub keyboard_modality: bool,
+    pub target_is_text_input: bool,
+    pub target_shape: i32,
+    pub target_id: str,
+    pub x_spring: vitro_spike.spring.Spring1D,
+    pub y_spring: vitro_spike.spring.Spring1D,
+    pub w_spring: vitro_spike.spring.Spring1D,
+    pub h_spring: vitro_spike.spring.Spring1D,
+    pub r_spring: vitro_spike.spring.Spring1D,
+    pub alpha_spring: vitro_spike.spring.Spring1D,
+    pub pulse_spring: vitro_spike.spring.Spring1D,
+}
+
+pub struct FocusRingManager {
+    pub nodes: Vec<FocusNode>,
+    pub focused_index: i32, // -1 = none
+    pub ring: FocusRingState,
+}
+
+fn clamp_fr_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_fr_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+pub fn focus_ring_new() -> FocusRingState {
+    FocusRingState {
+        style: FOCUS_STYLE_DEFAULT,
+        policy: FOCUS_POLICY_KEYBOARD_ONLY,
+        morph_enabled: true,
+        outset_px: 2.2,
+        stroke_px: 2.5,
+        use_custom_accent: false,
+        accent_r: 0.24,
+        accent_g: 0.58,
+        accent_b: 1.00,
+        active: false,
+        keyboard_modality: false,
+        target_is_text_input: false,
+        target_shape: FOCUS_SHAPE_ROUNDED_RECT,
+        target_id: "",
+        x_spring: vitro_spike.spring.preset_focus_ring_morph(0.0),
+        y_spring: vitro_spike.spring.preset_focus_ring_morph(0.0),
+        w_spring: vitro_spike.spring.preset_focus_ring_morph(0.0),
+        h_spring: vitro_spike.spring.preset_focus_ring_morph(0.0),
+        r_spring: vitro_spike.spring.preset_focus_ring_morph(8.0),
+        alpha_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        pulse_spring: vitro_spike.spring.preset_focus_ring_pulse(0.0),
+    }
+}
+
+pub fn focus_manager_new() -> FocusRingManager {
+    let nodes: Vec<FocusNode> = []
+    FocusRingManager {
+        nodes: nodes,
+        focused_index: -1,
+        ring: focus_ring_new(),
+    }
+}
+
+pub fn focus_manager_clear_nodes(mut mgr: FocusRingManager) {
+    let empty: Vec<FocusNode> = []
+    mgr.nodes = empty
+}
+
+pub fn focus_manager_register(
+    mut mgr: FocusRingManager,
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    corner_radius: f32,
+    shape: i32,
+    style: i32,
+    enabled: bool,
+    is_text_input: bool,
+) {
+    mgr.nodes.push(FocusNode {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+        corner_radius: corner_radius,
+        shape: shape,
+        style: style,
+        enabled: enabled,
+        is_text_input: is_text_input,
+        focus_effect_disabled: false,
+    })
+}
+
+pub fn focus_manager_register_ex(
+    mut mgr: FocusRingManager,
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    corner_radius: f32,
+    shape: i32,
+    style: i32,
+    enabled: bool,
+    is_text_input: bool,
+    focus_effect_disabled: bool,
+) {
+    mgr.nodes.push(FocusNode {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+        corner_radius: corner_radius,
+        shape: shape,
+        style: style,
+        enabled: enabled,
+        is_text_input: is_text_input,
+        focus_effect_disabled: focus_effect_disabled,
+    })
+}
+
+// SwiftUI @FocusState programmatic focus binding by node id.
+pub fn focus_manager_set_focus_by_id(
+    mut mgr: FocusRingManager,
+    id: str,
+    keyboard_triggered: bool,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> bool {
+    let n = mgr.nodes.len().to_i32()
+    for i in 0..n {
+        let nd = mgr.nodes[i.to_u64()]
+        if nd.id == id && nd.enabled && !nd.focus_effect_disabled {
+            mgr.focused_index = i
+            focus_ring_set_target(
+                mut mgr.ring, nd.id, nd.x, nd.y, nd.width, nd.height,
+                nd.corner_radius, nd.shape, nd.style, nd.is_text_input, keyboard_triggered, env,
+            )
+            return true
+        }
+    }
+    false
+}
+
+pub fn focus_ring_should_show(r: FocusRingState) -> bool {
+    if !r.active || r.policy == FOCUS_POLICY_NEVER {
+        return false
+    }
+    if r.policy == FOCUS_POLICY_ALWAYS {
+        return true
+    }
+    r.keyboard_modality || r.target_is_text_input
+}
+
+pub fn focus_ring_set_target(
+    mut r: FocusRingState,
+    id: str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    shape: i32,
+    style: i32,
+    is_text_input: bool,
+    keyboard_triggered: bool,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) {
+    let changed = (r.target_id != id) || !r.active
+    let was_hidden = r.alpha_spring.value <= 0.05
+    r.active = true
+    r.target_id = id.clone()
+    r.target_shape = shape
+    r.style = style
+    r.target_is_text_input = is_text_input
+    r.keyboard_modality = keyboard_triggered
+
+    let snap = !r.morph_enabled || env.reduce_motion || was_hidden
+    if snap {
+        r.x_spring.value = x
+        r.x_spring.target = x
+        r.x_spring.velocity = 0.0
+        r.y_spring.value = y
+        r.y_spring.target = y
+        r.y_spring.velocity = 0.0
+        r.w_spring.value = w
+        r.w_spring.target = w
+        r.w_spring.velocity = 0.0
+        r.h_spring.value = h
+        r.h_spring.target = h
+        r.h_spring.velocity = 0.0
+        r.r_spring.value = radius
+        r.r_spring.target = radius
+        r.r_spring.velocity = 0.0
+    } else {
+        vitro_spike.spring.retarget(mut r.x_spring, x)
+        vitro_spike.spring.retarget(mut r.y_spring, y)
+        vitro_spike.spring.retarget(mut r.w_spring, w)
+        vitro_spike.spring.retarget(mut r.h_spring, h)
+        vitro_spike.spring.retarget(mut r.r_spring, radius)
+    }
+    if changed && !env.reduce_motion {
+        r.pulse_spring.value = 1.0
+        r.pulse_spring.target = 0.0
+        r.pulse_spring.velocity = 0.0
+    }
+}
+
+pub fn focus_ring_clear(mut r: FocusRingState) {
+    r.active = false
+    r.target_id = ""
+    vitro_spike.spring.retarget(mut r.alpha_spring, 0.0)
+}
+
+pub fn focus_ring_is_animating(r: FocusRingState) -> bool {
+    vitro_spike.spring.is_moving(r.alpha_spring)
+        || vitro_spike.spring.is_moving(r.pulse_spring)
+        || vitro_spike.spring.is_moving(r.x_spring)
+        || vitro_spike.spring.is_moving(r.y_spring)
+        || vitro_spike.spring.is_moving(r.w_spring)
+        || vitro_spike.spring.is_moving(r.h_spring)
+        || vitro_spike.spring.is_moving(r.r_spring)
+}
+
+pub fn focus_ring_damage_rect(r: FocusRingState) -> (f32, f32, f32, f32) {
+    let pulse_pad = clamp_fr_f32(r.pulse_spring.value, 0.0, 1.0) * 3.0
+    let pad = r.outset_px + r.stroke_px + pulse_pad + 10.0
+    let cur = vitro_spike.layout.rect_make(
+        r.x_spring.value - pad,
+        r.y_spring.value - pad,
+        r.w_spring.value + pad * 2.0,
+        r.h_spring.value + pad * 2.0,
+    )
+    let tgt = vitro_spike.layout.rect_make(
+        r.x_spring.target - pad,
+        r.y_spring.target - pad,
+        r.w_spring.target + pad * 2.0,
+        r.h_spring.target + pad * 2.0,
+    )
+    let u = vitro_spike.layout.rect_union(cur, tgt)
+    (u.x, u.y, u.width, u.height)
+}
+
+pub fn update_focus_ring(
+    mut r: FocusRingState,
+    dt_sec: f32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) {
+    let dt = clamp_fr_f32(dt_sec, 0.0, 0.1)
+    let visible = focus_ring_should_show(r)
+    vitro_spike.spring.retune_accessible(mut r.alpha_spring, 0.18, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut r.pulse_spring, 0.24, 0.18, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut r.x_spring, 0.22, 0.08, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut r.y_spring, 0.22, 0.08, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut r.w_spring, 0.22, 0.08, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut r.h_spring, 0.22, 0.08, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut r.r_spring, 0.22, 0.08, env.reduce_motion)
+
+    vitro_spike.spring.retarget(mut r.alpha_spring, if visible { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut r.pulse_spring, 0.0)
+
+    vitro_spike.spring.step(mut r.alpha_spring, dt)
+    vitro_spike.spring.step(mut r.pulse_spring, dt)
+    vitro_spike.spring.step(mut r.x_spring, dt)
+    vitro_spike.spring.step(mut r.y_spring, dt)
+    vitro_spike.spring.step(mut r.w_spring, dt)
+    vitro_spike.spring.step(mut r.h_spring, dt)
+    vitro_spike.spring.step(mut r.r_spring, dt)
+}
+
+// Advance keyboard focus (Tab / Shift+Tab / Escape) across registered nodes.
+pub fn update_focus_manager(
+    mut mgr: FocusRingManager,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> str {
+    let n = mgr.nodes.len().to_i32()
+    if inp.key_escape != 0 {
+        mgr.focused_index = -1
+        focus_ring_clear(mut mgr.ring)
+    } else if inp.key_tab != 0 && n > 0 {
+        let dir = if inp.key_shift != 0 { -1 } else { 1 }
+        let start = if mgr.focused_index < 0 {
+            if dir > 0 { 0 } else { n - 1 }
+        } else {
+            (mgr.focused_index + dir + n) % n
+        }
+        let found = -1
+        for step in 0..n {
+            let idx = (start + step * dir + n * 2) % n
+            if mgr.nodes[idx.to_u64()].enabled && !mgr.nodes[idx.to_u64()].focus_effect_disabled {
+                found = idx
+                break
+            }
+        }
+        mgr.focused_index = found
+        if found >= 0 {
+            let nd = mgr.nodes[found.to_u64()]
+            focus_ring_set_target(
+                mut mgr.ring, nd.id, nd.x, nd.y, nd.width, nd.height,
+                nd.corner_radius, nd.shape, nd.style, nd.is_text_input, true, env,
+            )
+        } else {
+            focus_ring_clear(mut mgr.ring)
+        }
+    } else if inp.mouse_just_pressed != 0 {
+        mgr.ring.keyboard_modality = false
+    }
+
+    update_focus_ring(mut mgr.ring, inp.dt_sec, env)
+    mgr.ring.target_id.clone()
+}
+
+pub fn draw_focus_ring(
+    r: FocusRingState,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let fv = clamp_fr_f32(r.alpha_spring.value, 0.0, 1.0)
+    if fv <= 0.01 || r.w_spring.value <= 1.0 || r.h_spring.value <= 1.0 {
+        return
+    }
+    let x = r.x_spring.value
+    let y = r.y_spring.value
+    let w = r.w_spring.value
+    let h = r.h_spring.value
+    let min_d = min_fr_f32(w, h)
+    let base_rad = if r.target_shape == FOCUS_SHAPE_CAPSULE || r.target_shape == FOCUS_SHAPE_CIRCLE {
+        min_d * 0.5
+    } else {
+        clamp_fr_f32(r.r_spring.value, 0.0, min_d * 0.5)
+    }
+
+    let pulse_px = if env.reduce_motion { 0.0 } else { clamp_fr_f32(r.pulse_spring.value, 0.0, 1.0) * 2.2 }
+    let is_hc = env.increase_contrast || r.style == FOCUS_STYLE_HIGH_CONTRAST
+    let is_prom = r.style == FOCUS_STYLE_PROMINENT
+    let is_inset = r.style == FOCUS_STYLE_INSET
+
+    let (ar, ag, ab) = if r.use_custom_accent || r.style == FOCUS_STYLE_ACCENT {
+        vitro_spike.material.adaptive_active_accent_rgb(r.accent_r, r.accent_g, r.accent_b, env)
+    } else {
+        (0.24f32, 0.58f32, 1.00f32)
+    }
+
+    let stroke = if is_hc { clamp_fr_f32(r.stroke_px + 0.6, 2.8, 4.5) } else { clamp_fr_f32(r.stroke_px, 1.5, 4.0) }
+    let alpha = (if is_hc { 0.98 } else { 0.88 }) * fv
+
+    if is_inset {
+        let inset: f32 = 1.5
+        let ir = vitro_spike.material.concentric_inner_radius(base_rad, inset, 2.0)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x + inset, y: y + inset,
+            w: w - inset * 2.0, h: h - inset * 2.0,
+            radius: ir,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: stroke, br: ar, bg: ag, bb: ab, ba: alpha,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        return
+    }
+
+    let light_bg = vitro_spike.material.is_light_backdrop(env)
+    if is_prom || is_hc {
+        let sep: f32 = 1.0 + pulse_px * 0.4
+        let sep_v: f32 = if light_bg { 0.08 } else { 1.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x - sep, y: y - sep,
+            w: w + sep * 2.0, h: h + sep * 2.0,
+            radius: base_rad + sep,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.25, br: sep_v, bg: sep_v, bb: sep_v, ba: 0.88 * fv,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    let outset = (if is_prom || is_hc { r.outset_px + 0.6 } else { r.outset_px }) + pulse_px
+    // macOS 26 Tahoe soft outer Liquid Glass focus halo for legibility over refractive glass
+    if !env.reduce_transparency {
+        let halo_out = outset + 2.0
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x - halo_out, y: y - halo_out,
+            w: w + halo_out * 2.0, h: h + halo_out * 2.0,
+            radius: base_rad + halo_out,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: stroke + 2.4, br: ar, bg: ag, bb: ab, ba: alpha * 0.24,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: x - outset, y: y - outset,
+        w: w + outset * 2.0, h: h + outset * 2.0,
+        radius: base_rad + outset,
+        r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+        border_px: stroke, br: ar, bg: ag, bb: ab, ba: alpha,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+pub fn focus_ring_a11y_value(r: FocusRingState) -> str {
+    if r.active && r.target_id.len() > 0 { "focused: ${r.target_id}" } else { "unfocused" }
+}

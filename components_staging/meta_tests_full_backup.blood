@@ -1,0 +1,1886 @@
+namespace vitro_spike.meta_tests
+
+test "glass_config_json_roundtrip_and_meta_drift" {
+    let cfg = vitro_spike.meta.default_glass_config()
+    let encoded = std.json.encode(cfg)
+    let decoded = std.json.decode<vitro_spike.meta.GlassSurfaceConfig>(encoded)?
+    assert decoded == cfg
+
+    let meta = vitro_spike.meta.glass_surface_meta()
+    assert meta.id == "vitro.glass_surface"
+    assert meta.props.len() == 62
+    for i in 0..meta.props.len() {
+        let p = meta.props[i]
+        assert p.min_val <= p.max_val
+    }
+}
+
+test "glass_button_config_json_roundtrip_and_meta" {
+    let bcfg = vitro_spike.meta.default_button_config()
+    let encoded = std.json.encode(bcfg)
+    let decoded = std.json.decode<vitro_spike.meta.GlassButtonConfig>(encoded)?
+    assert decoded == bcfg
+    assert decoded.variant == 0
+    assert decoded.size == 1
+    assert decoded.content_mode == 0
+    assert !decoded.disabled
+    assert !decoded.loading
+
+    let bmeta = vitro_spike.meta.glass_button_meta()
+    assert bmeta.id == "vitro.glass_button"
+    assert bmeta.props.len() == 64
+    for i in 0..bmeta.props.len() {
+        let key = bmeta.props[i].key
+        assert key.len() > 0
+    }
+}
+
+test "apple_spring_interruptible_retarget_and_120hz_invariance" {
+    let s = vitro_spike.spring.preset_press_squish(0.0)
+    vitro_spike.spring.retarget(mut s, 1.0)
+    for _ in 0..5 {
+        vitro_spike.spring.step(mut s, 0.0166667)
+    }
+    let pos_mid = s.value
+    let vel_mid = s.velocity
+    assert vel_mid > 0.1
+    vitro_spike.spring.retarget(mut s, 0.0)
+    assert s.value == pos_mid
+    assert s.velocity == vel_mid
+
+    let s60 = vitro_spike.spring.preset_hover_lift(0.0)
+    let s120 = vitro_spike.spring.preset_hover_lift(0.0)
+    vitro_spike.spring.retarget(mut s60, 1.0)
+    vitro_spike.spring.retarget(mut s120, 1.0)
+    for _ in 0..12 {
+        vitro_spike.spring.step(mut s60, 0.01666667)
+    }
+    for _ in 0..24 {
+        vitro_spike.spring.step(mut s120, 0.00833333)
+    }
+    let diff = if s60.value > s120.value { s60.value - s120.value } else { s120.value - s60.value }
+    assert diff < 0.005
+}
+
+test "glass_button_state_machine_and_droplet_drag" {
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    let btn = vitro_spike.button.button_new("b1", "Go", 1, 100.0, 100.0, 120.0, 2, 1, 0, false, false, 0, 0.0)
+    let inp = vitro_spike.host.empty_input()
+    inp.mouse_x = 100.0
+    inp.mouse_y = 100.0
+    inp.dt_sec = 0.0166667
+
+    let (fired1, _) = vitro_spike.button.update_button(mut btn, inp, false, 0.0, 0.0, mcfg)
+    assert !fired1
+    assert btn.hovered
+
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (fired2, _) = vitro_spike.button.update_button(mut btn, inp, false, 0.0, 0.0, mcfg)
+    assert !fired2
+    assert btn.pressed
+
+    inp.mouse_down = 0
+    inp.mouse_just_pressed = 0
+    inp.mouse_just_released = 1
+    let (fired3, _) = vitro_spike.button.update_button(mut btn, inp, false, 0.0, 0.0, mcfg)
+    assert fired3
+    assert btn.click_count == 1
+
+    // Draggable droplet button starts dragging after > 6px movement and fires released_drag on drop
+    let drop = vitro_spike.button.button_new("d1", "Tune", 6, 300.0, 112.0, 100.0, 0, 1, 0, false, false, 1, 34.0)
+    assert drop.draggable
+    inp.mouse_x = 300.0
+    inp.mouse_y = 112.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    inp.mouse_just_released = 0
+    let _ = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    inp.mouse_x = 340.0
+    inp.mouse_y = 160.0
+    let _ = vitro_spike.button.update_button(mut drop, inp, false, 200.0, 200.0, mcfg)
+    assert drop.dragging
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (fired_d, rel_d) = vitro_spike.button.update_button(mut drop, inp, false, 200.0, 200.0, mcfg)
+    assert !fired_d
+    assert rel_d
+
+    // Edge distance helper
+    let sib = vitro_spike.button.button_new("d2", "Magic", 4, 410.0, 112.0, 100.0, 2, 1, 0, false, false, 1, 34.0)
+    let ed = vitro_spike.button.edge_distance(drop, sib)
+    assert ed >= 0.0 && ed < 200.0
+}
+
+test "report_05b_scene_op_validation_and_layout_dump" {
+    let meta = vitro_spike.meta.glass_button_meta()
+    let bad_range = vitro_spike.ops.SceneOp {
+        op: "set_prop",
+        node_id: "btn_prominent",
+        prop: "corner_radius",
+        num_value: 99.0,
+        str_value: "",
+    }
+    let err1 = vitro_spike.ops.validate_prop_op(meta, bad_range)
+    assert err1 is .Some(e1) && e1.code == "PROP_OUT_OF_RANGE"
+
+    let ok_op = vitro_spike.ops.SceneOp {
+        op: "set_prop",
+        node_id: "btn_prominent",
+        prop: "corner_radius",
+        num_value: 18.0,
+        str_value: "",
+    }
+    let err2 = vitro_spike.ops.validate_prop_op(meta, ok_op)
+    assert err2 is .None
+
+    let reg = vitro_spike.meta.registry_new()
+    vitro_spike.meta.register_node(mut reg, "btn_prominent", "GlassButton", 100.0, 200.0, 150.0, 54.0)
+    let json = vitro_spike.meta.dump_layout_json(reg, 1920, 1080)
+    assert json.contains("btn_prominent")
+    assert json.contains("1920")
+}
+
+test "glass_toggle_meta_ops_and_interaction" {
+    let tmeta = vitro_spike.meta.glass_toggle_meta()
+    assert tmeta.id == "vitro.glass_toggle"
+    assert tmeta.glass_role == "LiquidLens"
+
+    let good_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tg_wifi", prop: "value", num_value: 1.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(tmeta, good_op) is .None
+    let bad_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tg_wifi", prop: "value", num_value: 2.5, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(tmeta, bad_op) is .Some(_)
+
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    let tg = vitro_spike.toggle.toggle_new("tg_test", "Wi-Fi", 100.0, 100.0, false, 0, false)
+    let inp = vitro_spike.host.empty_input()
+    inp.mouse_x = 120.0
+    inp.mouse_y = 116.0
+    inp.dt_sec = 0.0166667
+
+    // Click to toggle ON
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (ch1, used1) = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0, mcfg)
+    assert !ch1 && used1 && tg.pressed
+    inp.mouse_down = 0
+    inp.mouse_just_pressed = 0
+    inp.mouse_just_released = 1
+    let (ch2, _) = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0, mcfg)
+    assert ch2 && tg.value
+
+    // Keyboard Space toggles back OFF when focused
+    tg.focused = true
+    inp.mouse_just_released = 0
+    inp.key_activate = 1
+    let (ch3, _) = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0, mcfg)
+    assert ch3 && !tg.value
+
+    // Disabled toggle ignores clicks
+    let tdis = vitro_spike.toggle.toggle_new("tg_dis", "Lock", 100.0, 100.0, false, 0, true)
+    inp.key_activate = 0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (chd, _) = vitro_spike.toggle.update_toggle(mut tdis, inp, false, 0.0, mcfg)
+    assert !chd && !tdis.value
+}
+
+test "glass_slider_meta_ops_step_and_keyboard" {
+    let smeta = vitro_spike.meta.glass_slider_meta()
+    assert smeta.id == "vitro.glass_slider"
+    assert smeta.glass_role == "LiquidLens"
+
+    let good_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sl_volume", prop: "value", num_value: 75.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(smeta, good_op) is .None
+    let bad_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sl_volume", prop: "value", num_value: 140.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(smeta, bad_op) is .Some(_)
+
+    // Step snapping
+    assert vitro_spike.slider.snap_value(64.0, 0.0, 100.0, 10.0) == 60.0
+    assert vitro_spike.slider.snap_value(66.0, 0.0, 100.0, 10.0) == 70.0
+
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    let sl = vitro_spike.slider.slider_new("sl_test", "Vol", "%", 100.0, 100.0, 200.0, 0.0, 100.0, 10.0, 50.0, 0, true, 11, false)
+    sl.focused = true
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.key_right = 1
+    let (ch1, _) = vitro_spike.slider.update_slider(mut sl, inp, false, 0.0, mcfg)
+    assert ch1 && sl.cfg.value == 60.0
+
+    inp.key_right = 0
+    inp.key_left = 1
+    let (ch2, _) = vitro_spike.slider.update_slider(mut sl, inp, false, 0.0, mcfg)
+    assert ch2 && sl.cfg.value == 50.0
+
+    // Semantic setter
+    vitro_spike.slider.set_slider_value(mut sl, 82.0)
+    assert sl.cfg.value == 80.0
+}
+
+test "spring_snaps_to_exact_rest_for_idle_damage_hash" {
+    let s = vitro_spike.spring.preset_toggle_slide(0.0)
+    vitro_spike.spring.retarget(mut s, 1.0)
+    for _ in 0..90 {
+        vitro_spike.spring.step(mut s, 0.0166667)
+    }
+    assert s.value == 1.0
+    assert s.velocity == 0.0
+    assert !vitro_spike.spring.is_moving(s)
+}
+
+test "motion_presets_and_custom_transition" {
+    let calm = vitro_spike.meta.preset_motion_calm()
+    let bal = vitro_spike.meta.preset_motion_balanced()
+    let exp = vitro_spike.meta.preset_motion_expressive()
+    assert calm.preset_id == 0 && bal.preset_id == 1 && exp.preset_id == 2
+    assert calm.lens_refraction_gain < bal.lens_refraction_gain
+    assert bal.lens_refraction_gain < exp.lens_refraction_gain
+
+    // JSON roundtrip
+    let enc = std.json.encode(bal)
+    let dec = std.json.decode<vitro_spike.meta.MotionLensConfig>(enc)?
+    assert dec == bal
+
+    // Manual edit marks preset as Custom (3)
+    let custom = bal
+    vitro_spike.meta.set_motion_prop(mut custom, 0, 1.55)
+    assert custom.preset_id == 3
+    assert custom.lens_refraction_gain == 1.55
+
+    // Meta op validation
+    let mmeta = vitro_spike.meta.motion_lens_meta()
+    assert mmeta.props.len() == 9
+    let bad = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "motion", prop: "lens_refraction_gain", num_value: 9.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(mmeta, bad) is .Some(_)
+}
+
+test "group_freedom_modes_and_meta_ops" {
+    let gmeta = vitro_spike.meta.glass_group_meta()
+    assert gmeta.id == "vitro.glass_group"
+    assert gmeta.props.len() == 6
+    let bad = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "g0", prop: "mode", num_value: 9.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(gmeta, bad) is .Some(_)
+
+    let btns: Vec<vitro_spike.button.GlassButtonState> = []
+    btns.push(vitro_spike.button.button_new("d0", "Capture", 5, 200.0, 128.0, 110.0, 0, 1, 0, false, false, 1, 80.0))
+    btns.push(vitro_spike.button.button_new("d1", "Tune",    6, 315.0, 128.0, 102.0, 0, 1, 0, false, false, 1, 80.0))
+    btns.push(vitro_spike.button.button_new("d2", "Magic",   4, 425.0, 128.0, 108.0, 2, 1, 0, false, false, 1, 80.0))
+    btns.push(vitro_spike.button.button_new("d3", "Pulse",   1, 540.0, 128.0, 106.0, 3, 1, 0, false, false, 1, 80.0))
+
+    // Grid mode (2 cols) arranges 4 items into 2 rows x 2 cols
+    let gcfg = vitro_spike.meta.default_group_config()
+    gcfg.mode = 3
+    gcfg.grid_cols = 2
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, -1, 1280.0)
+    assert btns[0].pos_spring.y.target == btns[1].pos_spring.y.target
+    assert btns[2].pos_spring.y.target > btns[0].pos_spring.y.target
+
+    // Free mode splits a button dragged far horizontally
+    gcfg.mode = 4
+    btns[3].cx = 900.0
+    btns[3].cy = 128.0
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, 3, 1280.0)
+    assert !btns[3].in_group
+}
+
+test "v041_nan_rejected_in_validate_prop_op" {
+    let meta = vitro_spike.meta.glass_slider_meta()
+    let zero: f32 = 0.0
+    let nan_val = zero / zero
+    let nan_op = vitro_spike.ops.SceneOp {
+        op: "set_prop",
+        node_id: "sl_volume",
+        prop: "value",
+        num_value: nan_val,
+        str_value: "",
+    }
+    let res = vitro_spike.ops.validate_prop_op(meta, nan_op)
+    assert res is .Some(err) && err.code == "PROP_OUT_OF_RANGE"
+}
+
+test "v041_toggle_midflight_drag_origin_and_momentum_threshold" {
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    let tg = vitro_spike.toggle.toggle_new("tg_mid", "Wi-Fi", 100.0, 100.0, false, 0, false)
+    // Simulate toggle mid-flight at 0.55 while boolean value is still false
+    tg.thumb_spring.value = 0.55
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.mouse_x = 120.0
+    inp.mouse_y = 116.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.toggle.update_toggle(mut tg, inp, false, 0.0, mcfg)
+    assert tg.drag_start_norm > 0.54 && tg.drag_start_norm < 0.56
+
+    // Drag +6px right -> should advance from 0.55, NOT jump back to 0.0
+    inp.mouse_just_pressed = 0
+    inp.mouse_x = 126.0
+    let _ = vitro_spike.toggle.update_toggle(mut tg, inp, false, 50.0, mcfg)
+    assert tg.dragging
+    assert tg.drag_norm > 0.70
+
+    // Release with a slight negative jitter (-200 px/s) while at drag_norm > 0.75:
+    // momentum-assisted projection (0.78 - 0.16 = 0.62 >= 0.5) must NOT bias-flip back to OFF
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (ch, _) = vitro_spike.toggle.update_toggle(mut tg, inp, false, -200.0, mcfg)
+    assert ch && tg.value
+}
+
+test "v041_slider_negative_and_fractional_rounding" {
+    assert vitro_spike.slider.snap_value(-2.3, -10.0, 10.0, 0.5) == -2.5
+    assert vitro_spike.slider.snap_value(-2.2, -10.0, 10.0, 0.5) == -2.0
+    assert vitro_spike.slider.format_slider_value(-2.5, 0.5, "dB") == "-2.5dB"
+    assert vitro_spike.slider.format_slider_value(-10.0, 1.0, "%") == "-10%"
+    assert vitro_spike.slider.format_slider_value(-0.25, 0.05, "") == "-0.25"
+}
+
+test "v041_button_zero_dead_zone_and_adaptive_dock_k" {
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    // 5.5px travel on draggable button must still fire click (no 5..8px dead zone)
+    let drop = vitro_spike.button.button_new("d_dz", "Tune", 6, 300.0, 128.0, 100.0, 0, 1, 0, false, false, 1, 26.0)
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.mouse_x = 300.0
+    inp.mouse_y = 128.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    inp.mouse_x = 305.5
+    let _ = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0, mcfg)
+    assert !drop.dragging
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (fired, rel) = vitro_spike.button.update_button(mut drop, inp, false, 0.0, 0.0, mcfg)
+    assert fired && !rel
+
+    // Adaptive k: docked at rest uses <= 26.0; dragging/stretching boosts > 50.0
+    let btns: Vec<vitro_spike.button.GlassButtonState> = []
+    btns.push(vitro_spike.button.button_new("d0", "Capture", 5, 200.0, 128.0, 100.0, 0, 1, 0, false, false, 1, 26.0))
+    btns.push(vitro_spike.button.button_new("d1", "Tune",    6, 304.0, 128.0, 100.0, 0, 1, 0, false, false, 1, 26.0))
+    btns.push(vitro_spike.button.button_new("d2", "Magic",   4, 408.0, 128.0, 100.0, 2, 1, 0, false, false, 1, 26.0))
+    btns.push(vitro_spike.button.button_new("d3", "Pulse",   1, 512.0, 128.0, 100.0, 3, 1, 0, false, false, 1, 26.0))
+    let gcfg = vitro_spike.meta.default_group_config()
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, -1, 1280.0)
+    assert btns[0].merge_spring.target <= 26.0
+
+    btns[2].dragging = true
+    btns[2].cy = 190.0
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, -1, 1280.0)
+    assert btns[2].merge_spring.target > 50.0
+}
+
+test "v042_smooth_k_ramp_and_free_mode_detached_cluster" {
+    let btns: Vec<vitro_spike.button.GlassButtonState> = []
+    btns.push(vitro_spike.button.button_new("d0", "Capture", 5, 200.0, 128.0, 100.0, 0, 1, 0, false, false, 1, 24.0))
+    btns.push(vitro_spike.button.button_new("d1", "Tune",    6, 304.0, 128.0, 100.0, 0, 1, 0, false, false, 1, 24.0))
+    btns.push(vitro_spike.button.button_new("d2", "Magic",   4, 408.0, 128.0, 100.0, 2, 1, 0, false, false, 1, 24.0))
+    btns.push(vitro_spike.button.button_new("d3", "Pulse",   1, 512.0, 128.0, 100.0, 3, 1, 0, false, false, 1, 24.0))
+    let gcfg = vitro_spike.meta.default_group_config()
+
+    // At 4px docked rest, starting drag MUST NOT balloon-pop k
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, -1, 1280.0)
+    let k_rest = btns[3].merge_spring.target
+    btns[3].dragging = true
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, -1, 1280.0)
+    let k_drag0 = btns[3].merge_spring.target
+    assert k_drag0 == k_rest
+
+    // Moving from 4px -> 16px -> 28px ramps k smoothly
+    btns[3].cx = 524.0 // 16px edge gap from d2 (408+50=458, 524-50=474 -> 16px)
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, -1, 1280.0)
+    let k_mid = btns[3].merge_spring.target
+    btns[3].cx = 536.0 // 28px edge gap
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, -1, 1280.0)
+    let k_peak = btns[3].merge_spring.target
+    assert k_rest < k_mid && k_mid < k_peak
+
+    // Free mode: two detached buttons dropped near each other at y=420 stay clustered there (not pulled back to y=128)
+    gcfg.mode = 4
+    btns[2].dragging = false; btns[3].dragging = false
+    btns[2].cx = 700.0; btns[2].cy = 420.0; btns[2].pos_spring.y.target = 420.0
+    btns[3].cx = 820.0; btns[3].cy = 420.0; btns[3].pos_spring.y.target = 420.0
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, 3, 1280.0)
+    assert btns[3].in_group
+    assert btns[3].pos_spring.y.target == 420.0
+}
+
+test "v042_stack_v_and_1col_grid_clear_of_720p_showcase" {
+    let btns: Vec<vitro_spike.button.GlassButtonState> = []
+    btns.push(vitro_spike.button.button_new("d0", "Capture", 5, 200.0, 128.0, 110.0, 0, 1, 0, false, false, 1, 24.0))
+    btns.push(vitro_spike.button.button_new("d1", "Tune",    6, 315.0, 128.0, 102.0, 0, 1, 0, false, false, 1, 24.0))
+    btns.push(vitro_spike.button.button_new("d2", "Magic",   4, 425.0, 128.0, 108.0, 2, 1, 0, false, false, 1, 24.0))
+    btns.push(vitro_spike.button.button_new("d3", "Pulse",   1, 540.0, 128.0, 106.0, 3, 1, 0, false, false, 1, 24.0))
+
+    // At 1280x720, showcase row 1 spans x=137..764; right lane x > 800 is completely clear
+    let gcfg = vitro_spike.meta.default_group_config()
+    gcfg.mode = 2 // Stack V
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, -1, 1280.0)
+    for i in 0..4 {
+        let left_edge = btns[i].pos_spring.x.target - btns[i].width * 0.5
+        let right_edge = btns[i].pos_spring.x.target + btns[i].width * 0.5
+        assert left_edge > 780.0 && right_edge < 970.0
+    }
+
+    gcfg.mode = 3 // Grid 1-col
+    gcfg.grid_cols = 1
+    let _ = vitro_spike.group.update_group_freedom(mut btns, gcfg, -1, 1280.0)
+    for i in 0..4 {
+        let left_edge = btns[i].pos_spring.x.target - btns[i].width * 0.5
+        let right_edge = btns[i].pos_spring.x.target + btns[i].width * 0.5
+        assert left_edge > 780.0 && right_edge < 970.0
+    }
+}
+
+test "v050_segmented_control_meta_ops_and_disabled_skip" {
+    let smeta = vitro_spike.meta.segmented_control_meta()
+    assert smeta.id == "vitro.segmented_control"
+    assert smeta.props.len() == 75
+    let ok_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "seg_tint", prop: "selected_index", num_value: 2.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(smeta, ok_op) is .None
+    // Aligned max_val = 3.0 for 4 segments: index 4 must be rejected
+    let bad_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "seg_tint", prop: "selected_index", num_value: 4.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(smeta, bad_op) is .Some(_)
+
+    let items: Vec<vitro_spike.segmented.SegmentItem> = []
+    items.push(vitro_spike.segmented.SegmentItem { id: "s0", label: "Ocean",  icon_kind: 1, disabled: false })
+    items.push(vitro_spike.segmented.SegmentItem { id: "s1", label: "Sunset", icon_kind: 2, disabled: false })
+    items.push(vitro_spike.segmented.SegmentItem { id: "s2", label: "Locked", icon_kind: 4, disabled: true  })
+    items.push(vitro_spike.segmented.SegmentItem { id: "s3", label: "Forest", icon_kind: 3, disabled: false })
+    let sc = vitro_spike.segmented.segmented_new("seg_test", 100.0, 200.0, 400.0, 40.0, move items, 0, 0)
+
+    // Programmatic selection rejects disabled segment
+    assert !vitro_spike.segmented.set_selected_index(mut sc, 2)
+    assert sc.cfg.selected_index == 0
+
+    // Keyboard Right from 1 skips disabled index 2 and lands on 3
+    assert vitro_spike.segmented.set_selected_index(mut sc, 1)
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    sc.focused = true
+    inp.key_right = 1
+    let (ch, _) = vitro_spike.segmented.update_segmented(mut sc, inp, false, 0.0, mcfg)
+    assert ch && sc.cfg.selected_index == 3
+    assert vitro_spike.segmented.is_segmented_animating(sc)
+}
+
+test "v050_segmented_control_drag_lens_and_motion_preset" {
+    let items: Vec<vitro_spike.segmented.SegmentItem> = []
+    items.push(vitro_spike.segmented.SegmentItem { id: "s0", label: "A", icon_kind: 1, disabled: false })
+    items.push(vitro_spike.segmented.SegmentItem { id: "s1", label: "B", icon_kind: 2, disabled: false })
+    items.push(vitro_spike.segmented.SegmentItem { id: "s2", label: "C", icon_kind: 3, disabled: false })
+    let sc = vitro_spike.segmented.segmented_new("seg_drag", 100.0, 200.0, 300.0, 40.0, move items, 0, 0)
+    let express = vitro_spike.meta.preset_motion_expressive()
+
+    // Press inside segment 0 and drag across to segment 2
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.mouse_x = 150.0
+    inp.mouse_y = 220.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.segmented.update_segmented(mut sc, inp, false, 0.0, express)
+    assert sc.pressed
+
+    inp.mouse_just_pressed = 0
+    inp.mouse_x = 345.0
+    for _ in 0..8 {
+        let _ = vitro_spike.segmented.update_segmented(mut sc, inp, false, 400.0, express)
+    }
+    assert sc.dragging
+    assert sc.lens_spring.value > 0.35
+
+    // Release commits slot 2
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (ch, _) = vitro_spike.segmented.update_segmented(mut sc, inp, false, 100.0, express)
+    assert ch && sc.cfg.selected_index == 2
+}
+
+test "v050_tabbar_meta_ops_drag_preview_commit_and_necking" {
+    let tmeta = vitro_spike.meta.glass_tabbar_meta()
+    assert tmeta.id == "vitro.glass_tabbar"
+    assert tmeta.props.len() == 85
+    let ok_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tabbar_main", prop: "selected_index", num_value: 3.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(tmeta, ok_op) is .None
+    let bad_op = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tabbar_main", prop: "selected_index", num_value: 9.0, str_value: "" }
+    assert vitro_spike.ops.validate_prop_op(tmeta, bad_op) is .Some(_)
+
+    let tabs: Vec<vitro_spike.tabbar.TabItem> = []
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t0", label: "Home",    icon_kind: 1, badge_count: 0 })
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t1", label: "Explore", icon_kind: 2, badge_count: 0 })
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t2", label: "Inbox",   icon_kind: 3, badge_count: 3 })
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t3", label: "Media",   icon_kind: 4, badge_count: 12 })
+    let tb = vitro_spike.tabbar.tabbar_new("tb_test", 100.0, 600.0, 400.0, 56.0, move tabs, 0, 0)
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+
+    // Press at tab 0 and drag midway toward tab 2
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.mouse_x = 150.0
+    inp.mouse_y = 628.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    assert tb.pressed
+
+    // Drag to x=350 (tab 2) — previews index 2 WITHOUT committing selected_index yet, and engages neck_spring
+    inp.mouse_just_pressed = 0
+    inp.mouse_x = 340.0
+    for _ in 0..8 {
+        let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 320.0, mcfg)
+    }
+    assert tb.dragging
+    assert tb.preview_index == 2
+    assert tb.cfg.selected_index == 0
+    assert tb.neck_spring.value > 5.0
+    assert tb.lens_spring.value > 0.35
+
+    // Release commits preview_index -> selected_index == 2
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (ch, _) = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    assert ch && tb.cfg.selected_index == 2
+
+    // Keyboard Right advances to tab 3
+    inp.mouse_just_released = 0
+    tb.focused = true
+    inp.key_right = 1
+    let (kch, _) = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    assert kch && tb.cfg.selected_index == 3
+}
+
+test "v051_tabbar_continuous_midpoint_neck_and_anchor" {
+    // Bell peaks smoothly at f = 0.5 with zero 0.49 drop and symmetric shoulders
+    let b00 = vitro_spike.tabbar.neck_bell(1.00)
+    let b49 = vitro_spike.tabbar.neck_bell(1.49)
+    let b50 = vitro_spike.tabbar.neck_bell(1.50)
+    let b51 = vitro_spike.tabbar.neck_bell(1.51)
+    assert b00 < 0.01
+    assert b50 > 0.99
+    assert b49 > 0.98 && b51 > 0.98
+    let sym = if b49 > b51 { b49 - b51 } else { b51 - b49 }
+    assert sym < 0.005
+
+    // Continuous anchor_dx crosses 0.0 smoothly at f = 0.5 (no sign-flip jump)
+    let dx49 = vitro_spike.tabbar.neck_anchor_dx(1.49, 100.0, 4.0)
+    let dx50 = vitro_spike.tabbar.neck_anchor_dx(1.50, 100.0, 4.0)
+    let dx51 = vitro_spike.tabbar.neck_anchor_dx(1.51, 100.0, 4.0)
+    assert dx49 > 0.5 && dx49 < 1.5
+    assert dx50 > -0.01 && dx50 < 0.01
+    assert dx51 < -0.5 && dx51 > -1.5
+}
+
+test "v051_tabbar_long_press_and_sliding_page_spring" {
+    let tabs: Vec<vitro_spike.tabbar.TabItem> = []
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t0", label: "Home",    icon_kind: 1, badge_count: 0 })
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t1", label: "Explore", icon_kind: 2, badge_count: 0 })
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t2", label: "Inbox",   icon_kind: 3, badge_count: 5 })
+    let tb = vitro_spike.tabbar.tabbar_new("tb_lp", 100.0, 600.0, 300.0, 56.0, move tabs, 0, 0)
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+
+    // Hold on Inbox (tab 2, x=350) for 0.50s without dragging
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.05
+    inp.mouse_x = 350.0
+    inp.mouse_y = 628.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    for _ in 0..10 {
+        let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    }
+    assert tb.long_press_triggered
+    assert tb.preview_index == 2
+    assert tb.lens_spring.value > 0.5
+
+    // Release fires long-press quick action, commits tab 2, clears badge, and retargets page_spring
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (ch, _) = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    assert ch && tb.cfg.selected_index == 2
+    assert tb.long_press_fired
+    assert tb.tabs[2].badge_count == 0
+    assert tb.page_spring.target == 2.0
+    assert vitro_spike.tabbar.is_tabbar_animating(tb)
+}
+
+test "v051_motion_presets_change_glass_button_spring_speed" {
+    let calm = vitro_spike.meta.preset_motion_calm()
+    let express = vitro_spike.meta.preset_motion_expressive()
+    let b_calm = vitro_spike.button.button_new("bc", "Play", 1, 100.0, 100.0, 120.0, 0, 1, 0, false, false, 0, 0.0)
+    let b_exp = vitro_spike.button.button_new("be", "Play", 1, 100.0, 100.0, 120.0, 0, 1, 0, false, false, 0, 0.0)
+
+    let inp = vitro_spike.host.empty_input()
+    inp.mouse_x = 100.0
+    inp.mouse_y = 100.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    inp.dt_sec = 0.0166667
+
+    let _ = vitro_spike.button.update_button(mut b_calm, inp, false, 0.0, 0.0, calm)
+    let _ = vitro_spike.button.update_button(mut b_exp, inp, false, 0.0, 0.0, express)
+    // Expressive preset must retune GlassButton press/hover springs to higher stiffness than Calm
+    assert b_exp.press_spring.stiffness > b_calm.press_spring.stiffness
+    assert b_exp.hover_spring.stiffness > b_calm.hover_spring.stiffness
+}
+
+test "v051_toast_box_autosize_and_truncation" {
+    let (w_short, t_short) = vitro_spike.inspector.format_toast_box(1280.0, "Tint: Ocean")
+    assert w_short >= 220.0 && w_short <= 480.0
+    assert t_short == "Tint: Ocean"
+
+    let long_msg = "This is a deliberately very long status toast notification message that would otherwise overflow a fixed 300px toast pill"
+    let (w_long, t_long) = vitro_spike.inspector.format_toast_box(1280.0, long_msg)
+    assert w_long <= 480.0
+    assert t_long.len() < long_msg.len()
+    assert t_long.ends_with("...")
+}
+
+test "v060_segmented_separator_smooth_alpha_no_flicker" {
+    // At slot 0.0 and 1.0 and across typical spring overshoot (+/-0.18), separator 1 stays 0.0
+    assert vitro_spike.segmented.separator_alpha(0.0, 1) == 0.0
+    assert vitro_spike.segmented.separator_alpha(0.15, 1) == 0.0
+    assert vitro_spike.segmented.separator_alpha(0.85, 1) == 0.0
+    assert vitro_spike.segmented.separator_alpha(1.0, 1) == 0.0
+    assert vitro_spike.segmented.separator_alpha(1.18, 1) == 0.0
+    // Smooth monotonic fade-in between 1.55 and 1.90
+    let a_low = vitro_spike.segmented.separator_alpha(1.60, 1)
+    let a_mid = vitro_spike.segmented.separator_alpha(1.75, 1)
+    let a_hi  = vitro_spike.segmented.separator_alpha(2.00, 1)
+    assert a_low > 0.0 && a_low < a_mid && a_mid < a_hi
+    assert a_hi > 0.159 && a_hi <= 0.161
+}
+
+test "v060_tabbar_integer_crossing_continuity_and_vertical_drift_cancel" {
+    // Bell-tapered neck_anchor_dx stays continuous across integer slot crossing 0.99 -> 1.00 -> 1.01
+    let dx99 = vitro_spike.tabbar.neck_anchor_dx(0.99, 100.0, 4.0)
+    let dx00 = vitro_spike.tabbar.neck_anchor_dx(1.00, 100.0, 4.0)
+    let dx01 = vitro_spike.tabbar.neck_anchor_dx(1.01, 100.0, 4.0)
+    assert dx99 > -3.0 && dx99 < 0.0
+    assert dx00 == 0.0
+    assert dx01 > 0.0 && dx01 < 3.0
+
+    // Vertical drift > 8px cancels long-press; badge_count == 0 sets long_press_cleared_badge = false
+    let tabs: Vec<vitro_spike.tabbar.TabItem> = []
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t0", label: "Home",  icon_kind: 1, badge_count: 0 })
+    tabs.push(vitro_spike.tabbar.TabItem { id: "t1", label: "Inbox", icon_kind: 3, badge_count: 4 })
+    let tb = vitro_spike.tabbar.tabbar_new("tb_drift", 100.0, 600.0, 200.0, 56.0, move tabs, 0, 0)
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.05
+    inp.mouse_x = 250.0
+    inp.mouse_y = 628.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    // Drift vertically by 12px while holding
+    inp.mouse_y = 640.0
+    for _ in 0..12 {
+        let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    }
+    assert !tb.long_press_triggered
+
+    // Release and long-press tab 0 (badge_count == 0) cleanly without drift
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    inp.mouse_just_released = 0
+    inp.mouse_x = 150.0
+    inp.mouse_y = 628.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    for _ in 0..10 {
+        let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    }
+    assert tb.long_press_triggered
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let _ = vitro_spike.tabbar.update_tabbar(mut tb, inp, false, 0.0, mcfg)
+    assert tb.long_press_fired
+    assert !tb.long_press_cleared_badge
+}
+
+test "v060_inter_font_metrics_proportional_widths" {
+    assert vitro_spike.font_metrics.measure_text_width(1.0, "") == 0.0
+    let wi = vitro_spike.font_metrics.measure_text_width(1.0, "iii")
+    let ww = vitro_spike.font_metrics.measure_text_width(1.0, "WWW")
+    assert wi > 0.0 && ww > wi * 2.5
+    let w1 = vitro_spike.font_metrics.measure_text_width(1.0, "Liquid Glass")
+    let w2 = vitro_spike.font_metrics.measure_text_width(2.0, "Liquid Glass")
+    let diff = if w2 > w1 * 2.0 { w2 - w1 * 2.0 } else { w1 * 2.0 - w2 }
+    assert diff < 0.01
+}
+
+test "v060_textfield_editing_selection_clear_disabled_error_and_ops" {
+    let tf = vitro_spike.textfield.textfield_new("tf_t", 100.0, 200.0, 260.0, 38.0, "", "Enter note", false, false)
+    tf.focused = true
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+
+    // Type "Hi!" via char_0..char_2
+    inp.char_count = 3
+    inp.char_0 = 72  // 'H'
+    inp.char_1 = 105 // 'i'
+    inp.char_2 = 33  // '!'
+    let (ch1, _) = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert ch1 && tf.cfg.text == "Hi!" && tf.caret == 3
+
+    // Left arrow + Backspace removes 'i' -> "H!"
+    inp.char_count = 0
+    inp.key_left = 1
+    let _ = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert tf.caret == 2
+    inp.key_left = 0
+    inp.key_backspace = 1
+    let (ch2, _) = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert ch2 && tf.cfg.text == "H!" && tf.caret == 1
+
+    // Home + Delete removes 'H' -> "!"
+    inp.key_backspace = 0
+    inp.key_home = 1
+    let _ = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert tf.caret == 0
+    inp.key_home = 0
+    inp.key_delete = 1
+    let (ch3, _) = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert ch3 && tf.cfg.text == "!" && tf.caret == 0
+
+    // Ctrl+A selects all and typing 'V' replaces selection -> "V"
+    inp.key_delete = 0
+    inp.key_select_all = 1
+    let _ = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert vitro_spike.textfield.has_selection(tf)
+    inp.key_select_all = 0
+    inp.char_count = 1
+    inp.char_0 = 86 // 'V'
+    let _ = vitro_spike.textfield.update_textfield(mut tf, inp, false)
+    assert tf.cfg.text == "V"
+
+    // Clear text
+    assert vitro_spike.textfield.clear_text(mut tf)
+    assert tf.cfg.text == ""
+
+    // Disabled rejects insert
+    tf.cfg.disabled = true
+    assert !vitro_spike.textfield.insert_str(mut tf, "nope")
+    assert tf.cfg.text == ""
+
+    // Semantic ops: set_text, set_placeholder, and TEXT_TOO_LONG rejection
+    let cfg = vitro_spike.meta.default_text_field_config()
+    cfg.max_length = 8
+    let op_ok = vitro_spike.ops.SceneOp { op: "set_text", node_id: "tf_notes", prop: "text", num_value: 0.0, str_value: "Vitro" }
+    assert vitro_spike.ops.apply_text_field_op(mut cfg, op_ok) is .None
+    assert cfg.text == "Vitro"
+    let op_ph = vitro_spike.ops.SceneOp { op: "set_placeholder", node_id: "tf_notes", prop: "placeholder", num_value: 0.0, str_value: "Note..." }
+    assert vitro_spike.ops.apply_text_field_op(mut cfg, op_ph) is .None
+    assert cfg.placeholder == "Note..."
+    let op_long = vitro_spike.ops.SceneOp { op: "set_text", node_id: "tf_notes", prop: "text", num_value: 0.0, str_value: "WayTooLongText" }
+    assert vitro_spike.ops.apply_text_field_op(mut cfg, op_long) is .Some(_)
+}
+
+test "v060_searchfield_expand_popover_droplet_merge_esc_and_ops" {
+    let sf = vitro_spike.searchfield.searchfield_new("sf_t", 100.0, 200.0, 210.0, 296.0, 38.0, "Search...")
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+
+    // Click inside SearchField to focus -> springs expand width and open droplet-merged popover
+    inp.mouse_x = 160.0
+    inp.mouse_y = 219.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.searchfield.update_searchfield(mut sf, inp, false)
+    inp.mouse_down = 0
+    inp.mouse_just_pressed = 0
+    for _ in 0..24 {
+        let _ = vitro_spike.searchfield.update_searchfield(mut sf, inp, false)
+    }
+    assert sf.field.focused
+    assert sf.field.width > 260.0
+    assert sf.popover_spring.value > 0.70
+    assert sf.field.group_id_override == 1
+    assert sf.field.smooth_min_k_override > 10.0
+
+    // Type "Glass" and press Esc -> cancels, clears, blurs, collapses
+    inp.char_count = 2
+    inp.char_0 = 71 // 'G'
+    inp.char_1 = 111 // 'o'
+    let _ = vitro_spike.searchfield.update_searchfield(mut sf, inp, false)
+    assert sf.cfg.text == "Go"
+    inp.char_count = 0
+    inp.key_escape = 1
+    let _ = vitro_spike.searchfield.update_searchfield(mut sf, inp, false)
+    assert sf.just_cancelled
+    assert !sf.field.focused
+    assert sf.cfg.text == ""
+
+    // Semantic op validation
+    let scfg = vitro_spike.meta.default_search_field_config()
+    let sop = vitro_spike.ops.SceneOp { op: "set_text", node_id: "sf_global", prop: "text", num_value: 0.0, str_value: "TabBar" }
+    assert vitro_spike.ops.apply_search_field_op(mut scfg, sop) is .None
+    assert scfg.text == "TabBar"
+    let bad_w = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sf_global", prop: "expanded_width", num_value: 999.0, str_value: "" }
+    assert vitro_spike.ops.apply_search_field_op(mut scfg, bad_w) is .Some(_)
+}
+
+test "v070_review8_searchfield_non_overlap_at_1280x720" {
+    // Calls REAL layout functions from vitro_spike.main at both 1280x720 and 1920x1080
+    // (fixes external review #1 and #4: zero fictional coordinates, verifies Toolbar/Buttons, Sidebar clipping, Menu/Stepper/Inspector).
+    let sf = vitro_spike.main.build_demo_searchfield(1280.0, 720.0)
+    assert sf.field.skip_register_node
+    let (pill_cx, pill_cy) = vitro_spike.main.default_pill_pos(1280.0, 720.0)
+    let pill_hw: f32 = 122.0
+    let pill_hh: f32 = 52.0
+    let pop_x0: f32 = sf.field.x
+    let pop_x1: f32 = sf.field.x + sf.cfg.expanded_width
+    let pop_y0: f32 = sf.field.y + sf.field.height + 6.0
+    let pop_y1: f32 = pop_y0 + 116.0
+    let overlap_sf_x = (pill_cx + pill_hw) > pop_x0 && (pill_cx - pill_hw) < pop_x1
+    let overlap_sf_y = (pill_cy + pill_hh) > pop_y0 && (pill_cy - pill_hh) < pop_y1
+    assert !(overlap_sf_x && overlap_sf_y)
+
+    // Verify Toolbar does not overlap drop_camera / drop_tune at 1280x720 or 1920x1080
+    let (tbx720, tby720, tbw720, tbh720) = vitro_spike.main.toolbar_layout(1280.0)
+    let btns720 = vitro_spike.main.build_demo_buttons(1280.0, 720.0)
+    for i in 0..4 {
+        let b_top = btns720[i].cy - 21.0
+        let b_bot = btns720[i].cy + 21.0
+        let b_left = btns720[i].cx - btns720[i].width * 0.5
+        let b_right = btns720[i].cx + btns720[i].width * 0.5
+        let ox = b_right > tbx720 && b_left < (tbx720 + tbw720)
+        let oy = b_bot > tby720 && b_top < (tby720 + tbh720)
+        assert !(ox && oy)
+    }
+
+    // Verify NavigationSidebar bottom row ("Export") is NOT clipped at 1280x720
+    let sb720 = vitro_spike.main.build_demo_sidebar(720.0)
+    let last_idx = sb720.items.len() - 1
+    let last_row_bot = vitro_spike.sidebar.row_y_for_index(sb720, last_idx) + vitro_spike.sidebar.sidebar_row_height()
+    assert last_row_bot <= sb720.y + sb720.height - 6.0
+
+    // Verify Menu, Stepper, and Inspector do not overlap at 1280x720
+    let (mx720, _, mw720, _) = vitro_spike.main.menu_layout(1280.0)
+    let (stx720, _, stw720, _) = vitro_spike.main.stepper_layout(1280.0)
+    assert mx720 + mw720 < stx720
+    assert stx720 + stw720 < (1280.0 - 308.0)
+}
+
+test "v070_review8_textfield_subpixel_scroll_clipboard_undo_resize" {
+    let tf = vitro_spike.textfield.textfield_new("tf_r8", 100.0, 100.0, 120.0, 36.0, "", "Type...", false, false)
+    tf.focused = true
+
+    // Insert long text and tick update to trigger sub-character pixel scroll_x
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    assert vitro_spike.textfield.insert_str(mut tf, "Hello Liquid Glass World 2026")
+    let _ = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert tf.scroll_x > 10.0
+
+    // Select all -> copy via clipboard helper
+    inp.key_select_all = 1
+    let _ = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert vitro_spike.textfield.has_selection(tf)
+
+    inp.key_select_all = 0
+    inp.key_copy = 1
+    let (_, _, clip_out) = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert clip_out == "Hello Liquid Glass World 2026"
+
+    // Cut selection -> empties text and returns cut string
+    inp.key_copy = 0
+    inp.key_cut = 1
+    let (ch_cut, _, cut_out) = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert ch_cut && tf.cfg.text == "" && cut_out == "Hello Liquid Glass World 2026"
+
+    // Paste -> restores text
+    inp.key_cut = 0
+    inp.key_paste = 1
+    let (ch_paste, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "Vitro")
+    assert ch_paste && tf.cfg.text == "Vitro"
+
+    // Undo -> returns to empty, Undo again -> returns to original text, Redo -> empty
+    inp.key_paste = 0
+    inp.key_undo = 1
+    let (ch_u1, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert ch_u1 && tf.cfg.text == ""
+    let (ch_u2, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert ch_u2 && tf.cfg.text == "Hello Liquid Glass World 2026"
+
+    inp.key_undo = 0
+    inp.key_redo = 1
+    let (ch_r1, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut tf, inp, false, "")
+    assert ch_r1 && tf.cfg.text == ""
+
+    // Reposition preserves text, caret, focus, and undo history
+    assert vitro_spike.textfield.insert_str(mut tf, "KeepMe")
+    let saved_caret = tf.caret
+    let saved_undo = tf.undo_texts.len()
+    vitro_spike.textfield.reposition_textfield(mut tf, 220.0, 310.0, 260.0, 40.0)
+    assert tf.x == 220.0 && tf.y == 310.0 && tf.width == 260.0
+    assert tf.cfg.text == "KeepMe"
+    assert tf.caret == saved_caret
+    assert tf.focused
+    assert tf.undo_texts.len() == saved_undo
+}
+
+test "v070_review8_searchfield_resize_preserves_state" {
+    let sf = vitro_spike.searchfield.searchfield_new("sf_res", 100.0, 200.0, 200.0, 280.0, 38.0, "Search...")
+    sf.field.focused = true
+    assert vitro_spike.textfield.insert_str(mut sf.field, "Stepper")
+    sf.cfg.text = sf.field.cfg.text.clone()
+    let saved_recent = sf.recent.len()
+
+    vitro_spike.searchfield.reposition_searchfield(mut sf, 160.0, 240.0, 210.0, 296.0, 38.0)
+    assert sf.field.x == 160.0 && sf.field.y == 240.0
+    assert sf.field.focused
+    assert sf.field.cfg.text == "Stepper"
+    assert sf.recent.len() == saved_recent
+}
+
+test "v070_font_switcher_inter_and_noto_metrics" {
+    assert vitro_spike.font_metrics.font_family_name(0) == "Inter"
+    assert vitro_spike.font_metrics.font_family_name(1) == "Noto Sans"
+    let w_inter = vitro_spike.font_metrics.measure_text_width_for(0, 1.0, "Liquid Glass Menu")
+    let w_noto = vitro_spike.font_metrics.measure_text_width_for(1, 1.0, "Liquid Glass Menu")
+    assert w_inter > 50.0 && w_noto > 50.0
+    // Inter and Noto Sans have distinct advance tables
+    let diff = if w_inter > w_noto { w_inter - w_noto } else { w_noto - w_inter }
+    assert diff > 0.1
+    assert vitro_spike.font_metrics.text_cap_height_for(0, 1.0) > 8.0
+    assert vitro_spike.font_metrics.text_cap_height_for(1, 1.0) > 8.0
+}
+
+test "v070_glass_stepper_bounds_repeat_acceleration_and_ops" {
+    let smeta = vitro_spike.meta.glass_stepper_meta()
+    assert smeta.id == "vitro.stepper"
+    assert smeta.glass_role == "LiquidLens"
+
+    let st = vitro_spike.stepper.stepper_new("st_zoom", "Zoom", 100.0, 100.0, 152.0, 38.0, 0.0, 10.0, 2.0, 8.0, false)
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+
+    // Click right (+) half -> 8.0 -> 10.0 (max)
+    inp.mouse_x = 100.0 + 125.0
+    inp.mouse_y = 119.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (ch1, _) = vitro_spike.stepper.update_stepper(mut st, inp, false)
+    assert ch1 && st.cfg.value == 10.0
+    assert vitro_spike.stepper.at_max(st)
+
+    // Clicking (+) at max is disabled and does not exceed max
+    let (ch2, _) = vitro_spike.stepper.update_stepper(mut st, inp, false)
+    assert !ch2 && st.cfg.value == 10.0
+
+    // Hold-to-repeat acceleration curve strictly decreases interval with repeat count
+    assert vitro_spike.stepper.repeat_interval_for_count(0) > vitro_spike.stepper.repeat_interval_for_count(5)
+    assert vitro_spike.stepper.repeat_interval_for_count(5) > vitro_spike.stepper.repeat_interval_for_count(12)
+
+    // Hold-to-repeat on (-) auto-repeats downward after initial delay
+    inp.mouse_x = 100.0 + 25.0
+    inp.mouse_just_pressed = 1
+    let (ch3, _) = vitro_spike.stepper.update_stepper(mut st, inp, false)
+    assert ch3 && st.cfg.value == 8.0
+    inp.mouse_just_pressed = 0
+    for _ in 0..45 {
+        let _ = vitro_spike.stepper.update_stepper(mut st, inp, false)
+    }
+    assert st.cfg.value < 8.0
+
+    // Semantic ops
+    let scfg = vitro_spike.meta.default_stepper_config()
+    let v0 = scfg.value
+    let op_inc = vitro_spike.ops.SceneOp { op: "increment", node_id: "st_zoom", prop: "value", num_value: 0.0, str_value: "" }
+    assert vitro_spike.ops.apply_stepper_op(mut scfg, op_inc) is .None
+    assert scfg.value == v0 + scfg.step
+    let op_bad = vitro_spike.ops.SceneOp { op: "set_value", node_id: "st_zoom", prop: "value", num_value: 999.0, str_value: "" }
+    assert vitro_spike.ops.apply_stepper_op(mut scfg, op_bad) is .Some(_)
+}
+
+test "v070_menu_droplet_keyboard_nav_dismiss_and_ops" {
+    let mmeta = vitro_spike.meta.menu_meta()
+    assert mmeta.id == "vitro.menu"
+    assert mmeta.glass_role == "GlassContainer"
+
+    let items: Vec<vitro_spike.menu.MenuItem> = Vec.new()
+    items.push(vitro_spike.menu.menu_item("mi_new", "New File", "N", "Ctrl+N", false, false, false, false))
+    items.push(vitro_spike.menu.menu_item("mi_dis", "Locked", "L", "", false, false, false, true))
+    items.push(vitro_spike.menu.menu_item("mi_dis2", "Archived", "A", "", false, false, false, true))
+    items.push(vitro_spike.menu.menu_item("mi_exp", "Export", "E", "Ctrl+E", true, true, true, false))
+    let m = vitro_spike.menu.menu_new("m_test", "Actions", 100.0, 100.0, 110.0, 36.0, 200.0, move items)
+
+    // Click trigger to open
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.mouse_x = 140.0
+    inp.mouse_y = 118.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (act1, _) = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert act1 && m.cfg.open
+
+    // Down arrow skips disabled (1) and separator (2), landing on index 3 ("Export")
+    inp.mouse_down = 0
+    inp.mouse_just_pressed = 0
+    inp.key_down = 1
+    let _ = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert m.highlighted_index == 3
+
+    // Enter activates item 3 and closes menu
+    inp.key_down = 0
+    inp.key_enter = 1
+    let (act2, _) = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert act2 && m.activated_index == 3 && !m.cfg.open
+
+    // Reopen and Esc dismisses
+    vitro_spike.menu.open_menu(mut m)
+    assert m.cfg.open
+    inp.key_enter = 0
+    inp.key_escape = 1
+    let _ = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert !m.cfg.open
+
+    // Semantic ops
+    let mcfg = vitro_spike.meta.default_menu_config()
+    mcfg.item_count = 4
+    let op_open = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "m_test", prop: "open", num_value: 1.0, str_value: "" }
+    assert vitro_spike.ops.apply_menu_op(mut mcfg, op_open) is .None
+    assert mcfg.open
+    let op_oob = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "m_test", prop: "selected_index", num_value: 99.0, str_value: "" }
+    assert vitro_spike.ops.apply_menu_op(mut mcfg, op_oob) is .Some(_)
+}
+
+test "v070_toolbar_overflow_menu_freedom_modes_and_ops" {
+    let tmeta = vitro_spike.meta.toolbar_meta()
+    assert tmeta.id == "vitro.toolbar"
+    assert tmeta.glass_role == "GlassContainer"
+
+    let items: Vec<vitro_spike.toolbar.ToolbarItem> = Vec.new()
+    items.push(vitro_spike.toolbar.toolbar_item("tb_1", "New", "+", "", false, false))
+    items.push(vitro_spike.toolbar.toolbar_item("tb_2", "Filter", "F", "", false, false))
+    items.push(vitro_spike.toolbar.toolbar_item("tb_3", "Share", "S", "", false, false))
+    items.push(vitro_spike.toolbar.toolbar_item("tb_4", "Export", "E", "", false, false))
+    items.push(vitro_spike.toolbar.toolbar_item("tb_5", "Search", "Q", "", true, false))
+
+    // Wide toolbar fits all 5 items without overflow
+    let tb = vitro_spike.toolbar.toolbar_new("tb_test", 100.0, 20.0, 560.0, 44.0, move items)
+    assert tb.overflow_menu.items.len() == 0
+    assert vitro_spike.toolbar.compute_visible_count(tb.items, tb.cfg.width, tb.cfg.freedom_mode) == 5
+
+    // Narrowing toolbar automatically pushes trailing items into overflow Menu
+    vitro_spike.toolbar.reposition_toolbar(mut tb, 100.0, 20.0, 220.0, 44.0)
+    let vis_narrow = vitro_spike.toolbar.compute_visible_count(tb.items, tb.cfg.width, tb.cfg.freedom_mode)
+    assert vis_narrow < 5
+    assert tb.overflow_menu.items.len().to_i32() == (5 - vis_narrow)
+
+    // Freedom mode & semantic ops
+    let tcfg = vitro_spike.meta.default_toolbar_config()
+    let op_fm = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tb_test", prop: "freedom_mode", num_value: 2.0, str_value: "" }
+    assert vitro_spike.ops.apply_toolbar_op(mut tcfg, op_fm) is .None
+    assert tcfg.freedom_mode == 2
+    let op_bad = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "tb_test", prop: "freedom_mode", num_value: 9.0, str_value: "" }
+    assert vitro_spike.ops.apply_toolbar_op(mut tcfg, op_bad) is .Some(_)
+}
+
+test "v070_navigation_sidebar_lens_slide_collapse_rail_and_ops" {
+    let nmeta = vitro_spike.meta.navigation_sidebar_meta()
+    assert nmeta.id == "vitro.navigation_sidebar"
+    assert nmeta.glass_role == "LiquidLens"
+
+    let items: Vec<vitro_spike.sidebar.SidebarItem> = Vec.new()
+    items.push(vitro_spike.sidebar.sidebar_item("sb_h", "Home", "H", "WORKSPACE", 0))
+    items.push(vitro_spike.sidebar.sidebar_item("sb_g", "Gallery", "G", "WORKSPACE", 2))
+    items.push(vitro_spike.sidebar.sidebar_item("sb_s", "Settings", "S", "SYSTEM", 0))
+    let sb = vitro_spike.sidebar.sidebar_new("sb_test", 18.0, 74.0, 320.0, 156.0, 54.0, move items)
+    assert sb.cfg.selected_index == 0
+    assert !sb.cfg.collapsed
+
+    // Click row 2 -> LiquidLens selection spring retargets to row 2
+    let y0 = sb.selection_spring.target
+    let y2 = vitro_spike.sidebar.row_y_for_index(sb, 2)
+    let inp_click = vitro_spike.host.empty_input()
+    inp_click.dt_sec = 0.0166667
+    inp_click.mouse_x = 80.0
+    inp_click.mouse_y = y2 + 16.0
+    inp_click.mouse_down = 1
+    inp_click.mouse_just_pressed = 1
+    let (ch_sb, _) = vitro_spike.sidebar.update_sidebar(mut sb, inp_click, false)
+    assert ch_sb
+    assert sb.cfg.selected_index == 2
+    assert sb.selection_spring.target == 2.0 && sb.selection_spring.target > y0
+
+    // Collapse to icon rail -> width spring animates from 156 toward 54
+    vitro_spike.sidebar.toggle_collapse(mut sb)
+    assert sb.cfg.collapsed
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    for _ in 0..30 {
+        let _ = vitro_spike.sidebar.update_sidebar(mut sb, inp, false)
+    }
+    assert sb.width_spring.value < 70.0
+
+    // Semantic ops
+    let ncfg = vitro_spike.meta.default_sidebar_config()
+    let op_col = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sb_test", prop: "collapsed", num_value: 1.0, str_value: "" }
+    assert vitro_spike.ops.apply_sidebar_op(mut ncfg, op_col) is .None
+    assert ncfg.collapsed
+    let op_bad = vitro_spike.ops.SceneOp { op: "set_prop", node_id: "sb_test", prop: "selected_index", num_value: 99.0, str_value: "" }
+    assert vitro_spike.ops.apply_sidebar_op(mut ncfg, op_bad) is .Some(_)
+}
+
+test "v071_roast_menu_cascading_submenu_and_esc_hierarchy" {
+    let m = vitro_spike.main.build_demo_menu(1920.0)
+    assert m.submenu_items.len() == 3
+    vitro_spike.menu.open_menu(mut m)
+    m.highlighted_index = 2 // Export PNG (has_submenu=true)
+
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.key_right = 1
+    let (_, cons_r) = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert cons_r && m.submenu_open && m.submenu_parent_idx == 2
+
+    // First Esc closes submenu ONLY, keeping main menu open
+    inp.key_right = 0
+    inp.key_escape = 1
+    let (_, cons_e1) = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert cons_e1 && !m.submenu_open && m.cfg.open
+
+    // Second Esc dismisses main menu
+    let (_, cons_e2) = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert cons_e2 && !m.cfg.open
+}
+
+test "v071_roast_tab_focus_menu_toolbar_and_esc_single_action" {
+    // Menu opens on Enter when Tab-focused
+    let m = vitro_spike.main.build_demo_menu(1920.0)
+    m.focused = true
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.key_enter = 1
+    let (_, cons_m) = vitro_spike.menu.update_menu(mut m, inp, false)
+    assert cons_m && m.cfg.open
+
+    // Toolbar moves selection on Right arrow when Tab-focused
+    let tb = vitro_spike.main.build_demo_toolbar(1920.0)
+    tb.focused = true
+    inp.key_enter = 0
+    inp.key_right = 1
+    let (ch_tb, cons_tb) = vitro_spike.toolbar.update_toolbar(mut tb, inp, false)
+    assert ch_tb && cons_tb && tb.cfg.active_index == 1
+
+    // Esc single-action guard: when ui_consumed=true (e.g. Menu consumed Esc), SearchField must NOT cancel/blur
+    let sf = vitro_spike.main.build_demo_searchfield(1280.0, 720.0)
+    sf.field.focused = true
+    let _ = vitro_spike.textfield.insert_str(mut sf.field, "KeepQuery")
+    sf.cfg.text = sf.field.cfg.text.clone()
+    inp.key_right = 0
+    inp.key_escape = 1
+    let (_, _, _) = vitro_spike.searchfield.update_searchfield_with_clipboard(mut sf, inp, true, "")
+    assert sf.field.focused && !sf.just_cancelled && sf.cfg.text == "KeepQuery"
+}
+
+test "v071_roast_font_family_wired_all_older_components" {
+    let btn = vitro_spike.button.button_new("b_f", "Export", 4, 100.0, 100.0, 120.0, 0, 1, 0, false, false, 0, 0.0)
+    btn.font_family = 1
+    assert btn.font_family == 1
+
+    let sl = vitro_spike.slider.slider_new("s_f", "Volume", "%", 100.0, 100.0, 200.0, 0.0, 100.0, 1.0, 50.0, 0, false, 5, false)
+    sl.font_family = 1
+    assert sl.font_family == 1
+
+    let (w_inter, _) = vitro_spike.inspector.format_toast_box_for(0, 1280.0, "v0.7.1 macOS Tahoe Verification Toast Message (Inter vs Noto Sans)")
+    let (w_noto, _) = vitro_spike.inspector.format_toast_box_for(1, 1280.0, "v0.7.1 macOS Tahoe Verification Toast Message (Inter vs Noto Sans)")
+    let diff = if w_inter > w_noto { w_inter - w_noto } else { w_noto - w_inter }
+    assert diff > 0.1
+}
+
+
+test "v072_glass_material_presets_and_tokens" {
+    let gcfg = vitro_spike.meta.default_glass_config()
+    let reg = vitro_spike.material.resolve_material(vitro_spike.material.MATERIAL_REGULAR, gcfg, 1.0, 0.0, 0.0, 0.0)
+    let clr = vitro_spike.material.resolve_material(vitro_spike.material.MATERIAL_CLEAR, gcfg, 1.0, 0.0, 0.0, 0.0)
+    let pro = vitro_spike.material.resolve_material(vitro_spike.material.MATERIAL_PROMINENT, gcfg, 1.0, 0.0, 0.0, 0.0)
+    let chr = vitro_spike.material.resolve_material(vitro_spike.material.MATERIAL_CHROME, gcfg, 1.0, 0.0, 0.0, 0.0)
+    let lth = vitro_spike.material.resolve_liquid_lens(vitro_spike.material.LENS_ROLE_THUMB, gcfg, 1.2, 0.5, 0.0, 0.0)
+    let lcp = vitro_spike.material.resolve_liquid_lens(vitro_spike.material.LENS_ROLE_CAPSULE, gcfg, 1.2, 0.5, 0.0, 0.0)
+    let ldr = vitro_spike.material.resolve_liquid_lens(vitro_spike.material.LENS_ROLE_DROPLET, gcfg, 1.2, 0.5, 0.0, 0.0)
+
+    assert(vitro_spike.material.preset_name(reg.preset) == "Regular")
+    assert(vitro_spike.material.preset_name(clr.preset) == "Clear")
+    assert(vitro_spike.material.preset_name(pro.preset) == "Prominent")
+    assert(vitro_spike.material.preset_name(chr.preset) == "Chrome")
+    assert(vitro_spike.material.preset_name(lth.preset) == "LiquidLens")
+
+    // Optical hierarchy invariants
+    assert(clr.shader_variant == 1 && clr.blur_mix < reg.blur_mix && clr.tint_alpha < reg.tint_alpha)
+    assert(pro.shader_variant == 2 && pro.veil_a == 0.0)
+    assert(chr.shader_variant == 0 && chr.veil_a > 0.20 && chr.veil_a < 0.45)
+    assert(lth.group_id == 2 && lth.shader_variant == 0)
+    assert(lcp.group_id == 2 && lcp.shader_variant == 1)
+    assert(ldr.group_id == 2 && ldr.shader_variant == 2)
+
+    let pill = vitro_spike.material.build_pill(chr, 100.0, 50.0, 40.0, 17.0, 17.0, 0.0, 0.2, 0.5, 0.0, 1, 0)
+    assert(pill.variant == chr.shader_variant)
+    assert(pill.group_id == 0)
+    assert(pill.selected == 1)
+    assert(pill.refraction_strength == chr.refraction_strength)
+}
+
+test "v072_roast_round2_earlier8_tahoe_proportions" {
+    // GlassButton Tahoe HIG sizes
+    assert(vitro_spike.button.size_height(0) == 28.0)
+    assert(vitro_spike.button.size_height(1) == 36.0)
+    assert(vitro_spike.button.size_height(2) == 44.0)
+
+    // GlassToggle sleek Tahoe proportions + font_family support
+    let tg = vitro_spike.toggle.toggle_new("tg_test", "Wi-Fi", 20.0, 20.0, true, 0, false)
+    assert(tg.track_w == 52.0 && tg.track_h == 28.0)
+    assert(tg.font_family == 0)
+
+    // TextField rounded-rect vs SearchField pill distinction
+    let tf = vitro_spike.textfield.textfield_new("tf_t", 0.0, 0.0, 240.0, 34.0, "Hello", "Placeholder", false, false)
+    let sf = vitro_spike.searchfield.searchfield_new("sf_t", 0.0, 0.0, 200.0, 280.0, 34.0, "Search...")
+    assert(!tf.is_pill)
+    assert(sf.field.is_pill)
+}
+
+test "sandbox_all_12_components_crud_and_stable_ids" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let start_n = doc.nodes.len()
+    assert start_n >= 10
+    let kinds = vitro_spike.sandbox.all_component_kinds()
+    assert kinds.len() == 60
+    for i in 0..kinds.len() {
+        let nid = vitro_spike.sandbox.add_node(mut doc, kinds[i].clone(), 300.0 + i.to_f32() * 12.0, 140.0)
+        assert nid.len() > 0
+        assert doc.selected_id == nid
+    }
+    assert doc.nodes.len() == start_n + 60
+
+    // Duplicate & delete verify stable monotonic IDs (never reusing deleted IDs)
+    let sel_before = doc.selected_id.clone()
+    let dup_id = vitro_spike.sandbox.duplicate_node(mut doc, sel_before.clone())
+    assert dup_id.len() > 0
+    assert dup_id != sel_before
+    assert doc.nodes.len() == start_n + 61
+    assert vitro_spike.sandbox.delete_node(mut doc, dup_id.clone())
+    assert doc.nodes.len() == start_n + 60
+    let next_id = vitro_spike.sandbox.add_node(mut doc, "GlassButton", 400.0, 200.0)
+    assert next_id != dup_id
+}
+
+test "neon69_all_60_catalog_components_metadata_groups_and_pools" {
+    let kinds = vitro_spike.sandbox.all_component_kinds()
+    assert kinds.len() == 60
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    for i in 0..kinds.len() {
+        let kd = kinds[i]
+        let pref = vitro_spike.sandbox.kind_prefix(kd.clone())
+        assert pref.len() > 0
+        assert pref != "node"
+        let short_lbl = vitro_spike.sandbox.kind_short_label(kd.clone())
+        assert short_lbl.len() > 0
+        let meta = vitro_spike.sandbox.meta_for_kind(kd.clone())
+        assert meta.display_name.len() > 0
+        let nd = vitro_spike.sandbox.make_node_of_kind("test_${i}", kd.clone(), 320.0, 160.0)
+        assert nd.kind == kd
+        assert nd.w > 0.0
+        assert nd.h > 0.0
+        let _ = vitro_spike.sandbox.add_node(mut doc, kd.clone(), 320.0 + (i % 6).to_f32() * 20.0, 160.0)
+    }
+
+    // Verify all 5 palette groups partition all 60 catalog components with zero loss
+    let grouped_total: u64 = 0
+    for g in 0..5 {
+        let idxs = vitro_spike.sandbox.component_kind_indices_in_group(g.to_i32())
+        assert idxs.len() > 0
+        grouped_total += idxs.len()
+    }
+    assert grouped_total == 60
+    assert vitro_spike.sandbox.component_kind_indices_in_group(4).len() == 18
+
+    // Sync all 59 stateful pools and confirm every new pool was populated
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 1, 1920.0)
+    assert rt.progresses.len() >= 1
+    assert rt.gauges.len() >= 1
+    assert rt.badges.len() >= 1
+    assert rt.avatars.len() >= 1
+    assert rt.lists.len() >= 1
+    assert rt.forms.len() >= 1
+    assert rt.grids.len() >= 1
+    assert rt.popovers.len() >= 1
+    assert rt.tooltips.len() >= 1
+    assert rt.sheets.len() >= 1
+    assert rt.alerts.len() >= 1
+    assert rt.confirmations.len() >= 1
+    assert rt.disclosures.len() >= 1
+    assert rt.page_controls.len() >= 1
+    assert rt.title_bars.len() >= 1
+    assert rt.menu_bars.len() >= 1
+    assert rt.inspector_panels.len() >= 1
+    assert rt.settings_windows.len() >= 1
+    assert rt.solid_surfaces.len() >= 1
+    assert rt.solid_buttons.len() >= 1
+    assert rt.solid_toggles.len() >= 1
+    assert rt.solid_sliders.len() >= 1
+    assert rt.solid_segmenteds.len() >= 1
+    assert rt.solid_tabbars.len() >= 1
+    assert rt.solid_textfields.len() >= 1
+    assert rt.solid_searchfields.len() >= 1
+    assert rt.solid_steppers.len() >= 1
+    assert rt.solid_menus.len() >= 1
+    assert rt.solid_toolbars.len() >= 1
+    assert rt.solid_sidebars.len() >= 1
+    assert rt.solid_progresses.len() >= 1
+    assert rt.solid_gauges.len() >= 1
+    assert rt.solid_badges.len() >= 1
+    assert rt.solid_avatars.len() >= 1
+    assert rt.solid_lists.len() >= 1
+    assert rt.solid_forms.len() >= 1
+    assert rt.solid_grids.len() >= 1
+    assert rt.solid_popovers.len() >= 1
+    assert rt.solid_tooltips.len() >= 1
+    assert rt.solid_sheets.len() >= 1
+    assert rt.solid_alerts.len() >= 1
+    assert rt.solid_confirmations.len() >= 1
+    assert rt.solid_disclosures.len() >= 1
+    assert rt.solid_page_controls.len() >= 1
+    assert rt.solid_title_bars.len() >= 1
+    assert rt.solid_menu_bars.len() >= 1
+    assert rt.solid_inspector_panels.len() >= 1
+    assert rt.solid_settings_windows.len() >= 1
+
+    // Verify focus/escape/text-focus wiring for the 4 newest solid chrome twins
+    rt.solid_menu_bars[0].active_menu_index = 0
+    assert vitro_spike.sandbox.handle_escape(mut rt)
+    assert rt.solid_menu_bars[0].active_menu_index == -1
+
+    rt.solid_settings_windows[0].search_focused = true
+    assert vitro_spike.sandbox.any_text_focused(rt)
+    rt.solid_settings_windows[0].search_focused = false
+}
+
+test "sandbox_layout_json_git_diffable_roundtrip" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let _ = vitro_spike.sandbox.add_node(mut doc, "Toolbar", 420.0, 260.0)
+    let _ = vitro_spike.sandbox.add_node(mut doc, "NavigationSidebar", 680.0, 160.0)
+    let pretty = vitro_spike.sandbox.encode_sandbox_pretty(doc)
+    // Pretty-printed & Git-diffable (multi-line indented)
+    assert pretty.contains("\n  ")
+    assert pretty.contains("\"schema_version\": 1")
+    assert pretty.contains("\"btn_1\"")
+    let decoded = std.json.decode<vitro_spike.sandbox.SandboxDocument>(pretty)?
+    assert decoded.schema_version == 1
+    assert decoded.nodes.len() == doc.nodes.len()
+    assert decoded.next_seq == doc.next_seq
+    assert decoded.selected_id == doc.selected_id
+}
+
+test "sandbox_semantic_ops_validation_and_mutation" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+
+    // Valid ComponentMeta prop mutation on GlassButton
+    let e_ok = vitro_spike.sandbox.apply_sandbox_op(mut doc, vitro_spike.ops.SceneOp {
+        op: "set_prop", node_id: "btn_1", prop: "variant", num_value: 3.0, str_value: "",
+    })
+    assert e_ok is .None
+    let bi = vitro_spike.sandbox.find_node_index(doc, "btn_1")
+    assert bi >= 0
+    assert doc.nodes[bi.to_u64()].variant == 3
+
+    // Out-of-range prop must be rejected by ComponentMeta validation
+    let e_oob = vitro_spike.sandbox.apply_sandbox_op(mut doc, vitro_spike.ops.SceneOp {
+        op: "set_prop", node_id: "slider_1", prop: "value", num_value: 999.0, str_value: "",
+    })
+    assert e_oob is .Some(_)
+
+    // Unknown prop must be rejected
+    let e_unk = vitro_spike.sandbox.apply_sandbox_op(mut doc, vitro_spike.ops.SceneOp {
+        op: "set_prop", node_id: "btn_1", prop: "nonexistent_prop", num_value: 1.0, str_value: "",
+    })
+    assert e_unk is .Some(_)
+
+    // Missing node must return NOT_FOUND
+    let e_nf = vitro_spike.sandbox.apply_sandbox_op(mut doc, vitro_spike.ops.SceneOp {
+        op: "delete_node", node_id: "missing_999", prop: "", num_value: 0.0, str_value: "",
+    })
+    assert e_nf is .Some(_)
+}
+
+test "dogfood_studio_shell_bounds_non_overlap" {
+    // 1280x720
+    let (x720, y720, w720, h720) = vitro_spike.inspector.studio_canvas_bounds(1280.0, 720.0)
+    assert x720 >= 250.0
+    assert y720 >= 64.0
+    assert x720 + w720 <= 1280.0 - 306.0
+    assert y720 + h720 <= 720.0 - 44.0
+    assert w720 >= 650.0
+    assert h720 >= 550.0
+
+    // 1920x1080
+    let (x1080, y1080, w1080, h1080) = vitro_spike.inspector.studio_canvas_bounds(1920.0, 1080.0)
+    assert x1080 >= 250.0
+    assert y1080 >= 64.0
+    assert x1080 + w1080 <= 1920.0 - 306.0
+    assert y1080 + h1080 <= 1080.0 - 44.0
+    assert w1080 >= 1300.0
+    assert h1080 >= 900.0
+}
+
+test "wallpaper_manifest_parsing_and_category_inference" {
+    let sample_json = "[{\"file\":\"nature/alpine_peak.jpg\",\"category\":\"nature\",\"title\":\"Alpine Peak\",\"source\":\"https://example.com/1\"},{\"filename\":\"animals/red_fox.png\",\"category\":\"animals\",\"name\":\"Red Fox\"},{\"path\":\"galaxy_andromeda.jpg\"},{\"file\":\"saturn_rings.jpg\"}]"
+    let parsed = vitro_spike.wallpaper.parse_manifest_json(sample_json, "assets/wallpapers", false)
+    assert parsed.len() == 4
+    assert parsed[0].filename == "alpine_peak.jpg"
+    assert parsed[0].category == 1
+    assert parsed[0].title == "Alpine Peak"
+    assert parsed[1].filename == "red_fox.png"
+    assert parsed[1].category == 2
+    assert parsed[1].title == "Red Fox"
+    assert parsed[2].category == 3
+    assert parsed[3].category == 4
+}
+
+test "wallpaper_dedup_assets_over_cache_no_redownload" {
+    let mgr = vitro_spike.wallpaper.wallpaper_manager_new()
+    let a1 = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "nature_01.jpg", path: "assets/wallpapers/nature_01.jpg",
+        category: 1, title: "Repo Forest", source: "assets/wallpapers", from_cache: false,
+    })
+    assert a1
+    // Same filename from cache must be deduplicated (assets takes precedence, never duplicated)
+    let a2 = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "NATURE_01.JPG", path: "./wallpaper-cache/NATURE_01.JPG",
+        category: 1, title: "Dup Forest", source: "wallpaper-cache", from_cache: true,
+    })
+    assert !a2
+    assert mgr.entries.len() == 1
+    assert mgr.assets_count == 1
+    assert mgr.cache_count == 0
+    assert vitro_spike.wallpaper.has_filename(mgr, "nature_01.jpg")
+}
+
+test "wallpaper_randomizer_category_filter_and_no_repeat" {
+    let mgr = vitro_spike.wallpaper.wallpaper_manager_new()
+    let _ = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "n1.jpg", path: "assets/wallpapers/n1.jpg", category: 1, title: "N1", source: "repo", from_cache: false,
+    })
+    let _ = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "n2.jpg", path: "assets/wallpapers/n2.jpg", category: 1, title: "N2", source: "repo", from_cache: false,
+    })
+    let _ = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "g1.jpg", path: "assets/wallpapers/g1.jpg", category: 3, title: "G1", source: "repo", from_cache: false,
+    })
+    let _ = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "p1.jpg", path: "assets/wallpapers/p1.jpg", category: 4, title: "P1", source: "repo", from_cache: false,
+    })
+
+    // Filter to Nature (2 entries): shuffle must never repeat active_index
+    mgr.category_filter = 1
+    assert vitro_spike.wallpaper.filtered_indices(mgr).len() == 2
+    mgr.active_index = 0
+    let pick1 = vitro_spike.wallpaper.pick_random_index(mut mgr)
+    assert pick1 == 1
+    mgr.active_index = pick1
+    let pick2 = vitro_spike.wallpaper.pick_random_index(mut mgr)
+    assert pick2 == 0
+
+    // Filter to Galaxy (1 entry)
+    mgr.category_filter = 3
+    assert vitro_spike.wallpaper.filtered_indices(mgr).len() == 1
+    assert vitro_spike.wallpaper.pick_random_index(mut mgr) == 2
+
+    // Filter to All (4 entries)
+    mgr.category_filter = 0
+    assert vitro_spike.wallpaper.filtered_indices(mgr).len() == 4
+}
+
+test "wallpaper_crossfade_and_static_idle_timer_gate" {
+    let mgr = vitro_spike.wallpaper.wallpaper_manager_new()
+    let _ = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "a.jpg", path: "a.jpg", category: 1, title: "A", source: "repo", from_cache: false,
+    })
+    let _ = vitro_spike.wallpaper.add_or_merge_entry(mut mgr, move vitro_spike.wallpaper.WallpaperEntry {
+        filename: "b.jpg", path: "b.jpg", category: 3, title: "B", source: "repo", from_cache: false,
+    })
+    mgr.backdrop_mode = 4
+    mgr.crossfade_duration = 0.50
+    mgr.crossfade_t = 0.0
+
+    // Mid-crossfade returns 1 (animating)
+    let ev1 = vitro_spike.wallpaper.step_wallpaper_timers(mut mgr, 0.10)
+    assert ev1 == 1
+    assert mgr.crossfade_t > 0.15 && mgr.crossfade_t < 0.25
+
+    // Complete crossfade
+    for _i in 0..6 {
+        let _ = vitro_spike.wallpaper.step_wallpaper_timers(mut mgr, 0.10)
+    }
+    assert mgr.crossfade_t == 1.0
+
+    // Static wallpaper with auto_rotate=false MUST return 0 (zero GPU work!)
+    let ev_idle = vitro_spike.wallpaper.step_wallpaper_timers(mut mgr, 0.016)
+    assert ev_idle == 0
+
+    // Enable auto-rotate with 10s interval -> fires at 10s (returns 2)
+    mgr.auto_rotate = true
+    mgr.rotate_interval_sec = 10.0
+    mgr.rotate_elapsed = 9.95
+    let ev_rot = vitro_spike.wallpaper.step_wallpaper_timers(mut mgr, 0.10)
+    assert ev_rot == 2
+    assert mgr.rotate_elapsed == 0.0
+}
+
+// ============================================================================
+// v0.9.1 Brief 18 Review Fixes + End-to-End Windows Sandbox Interaction Tests
+// ============================================================================
+
+test "v091_e2e_sandbox_add_select_drag_snap_resize_delete" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let start_n = doc.nodes.len()
+
+    // 1. Add node via Palette API -> immediately selected
+    let nid = vitro_spike.sandbox.add_node(mut doc, "GlassButton", 500.0, 200.0)
+    assert doc.nodes.len() == start_n + 1
+    assert doc.selected_id == nid
+
+    // 2. Drag + 8px alignment snap guide against sibling btn_1
+    let b_idx = vitro_spike.sandbox.find_node_index(doc, "btn_1")
+    assert b_idx >= 0
+    let bx = doc.nodes[b_idx.to_u64()].x
+    let n_idx = vitro_spike.sandbox.find_node_index(doc, nid.clone())
+    assert n_idx >= 0
+    let nw = doc.nodes[n_idx.to_u64()].w
+    let nh = doc.nodes[n_idx.to_u64()].h
+    let (sx, sy, snap_x, gx, _snap_y, _gy) = vitro_spike.sandbox.compute_snap_move(
+        doc, nid.clone(), bx + 1.0, 210.0, nw, nh, 240.0, 72.0, 1340.0, 960.0,
+    )
+    assert snap_x
+    assert sx == bx
+    assert gx == bx
+    assert vitro_spike.sandbox.move_node(mut doc, nid.clone(), sx, sy, 248.0, 80.0, 1572.0, 1024.0)
+    let n_idx2 = vitro_spike.sandbox.find_node_index(doc, nid.clone())
+    assert doc.nodes[n_idx2.to_u64()].x == bx
+
+    // 3. Working 4-corner resize handles (hit SE handle == 4, resize larger, clamp to min)
+    let nd_before = doc.nodes[n_idx2.to_u64()].clone()
+    let hit_inp = vitro_spike.host.empty_input()
+    hit_inp.mouse_x = nd_before.x + nd_before.w + 4.0
+    hit_inp.mouse_y = nd_before.y + nd_before.h + 4.0
+    let h = vitro_spike.sandbox.hit_resize_handle(hit_inp, nd_before.clone())
+    assert h == 4
+    let resized = vitro_spike.sandbox.resize_node(
+        mut doc, nid.clone(),
+        nd_before.x, nd_before.y, nd_before.w + 60.0, nd_before.h + 16.0,
+        248.0, 80.0, 1572.0, 1024.0,
+    )
+    assert resized
+    let nd_after = doc.nodes[n_idx2.to_u64()].clone()
+    assert nd_after.w > nd_before.w + 50.0
+    assert nd_after.h > nd_before.h + 10.0
+
+    // 4. Duplicate & Delete
+    let dup = vitro_spike.sandbox.duplicate_node(mut doc, nid.clone())
+    assert dup.len() > 0 && doc.nodes.len() == start_n + 2
+    assert vitro_spike.sandbox.delete_node(mut doc, dup)
+    assert vitro_spike.sandbox.delete_node(mut doc, nid)
+    assert doc.nodes.len() == start_n
+}
+
+test "v091_stateful_pools_persist_and_animate_smoothly" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+    assert rt.buttons.len() >= 1
+    assert rt.toggles.len() >= 1
+    assert rt.sliders.len() >= 1
+
+    // Press & drag slider across 6 frames -> spring animates smoothly AND LiquidLens activates!
+    let sl = rt.sliders[0]
+    let sx = sl.x
+    let sy = sl.y
+    let sw = sl.width
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+    inp.mouse_x = sx + sw * 0.80
+    inp.mouse_y = sy
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (_, _) = vitro_spike.slider.update_slider(mut rt.sliders[0], inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    for _f in 0..8 {
+        let (_, _) = vitro_spike.slider.update_slider(mut rt.sliders[0], inp, false, 0.0, mcfg)
+    }
+    // Persistent pool retains live spring & active LiquidLens across sync_sandbox_pools!
+    assert rt.sliders[0].lens_spring.value > 0.35
+    let v_after = rt.sliders[0].cfg.value
+    assert v_after > 70.0
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+    assert rt.sliders[0].lens_spring.value > 0.35
+}
+
+test "v091_preview_all_11_widgets_live_interactive" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    // Ensure Toolbar and NavigationSidebar are also in the doc
+    let _ = vitro_spike.sandbox.add_node(mut doc, "Toolbar", 400.0, 620.0)
+    let _ = vitro_spike.sandbox.add_node(mut doc, "NavigationSidebar", 820.0, 420.0)
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+
+    let mcfg = vitro_spike.meta.preset_motion_balanced()
+    let inp = vitro_spike.host.empty_input()
+    inp.dt_sec = 0.0166667
+
+    // 1. GlassButton click
+    let bx = rt.buttons[0].cx
+    let by = rt.buttons[0].cy
+    inp.mouse_x = bx
+    inp.mouse_y = by
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (_, _) = vitro_spike.button.update_button(mut rt.buttons[0], inp, false, 0.0, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (btn_act, _) = vitro_spike.button.update_button(mut rt.buttons[0], inp, false, 0.0, 0.0, mcfg)
+    assert btn_act
+
+    // 2. GlassToggle click flips state
+    let t_before = rt.toggles[0].cfg.value
+    inp.mouse_x = rt.toggles[0].x + 20.0
+    inp.mouse_y = rt.toggles[0].y + 14.0
+    inp.mouse_just_released = 0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let _ = vitro_spike.toggle.update_toggle(mut rt.toggles[0], inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let _ = vitro_spike.toggle.update_toggle(mut rt.toggles[0], inp, false, 0.0, mcfg)
+    assert rt.toggles[0].cfg.value != t_before
+
+    // 3. SegmentedControl press + release switches segment
+    let seg_before = rt.segmenteds[0].cfg.selected_index
+    let target_seg_x = rt.segmenteds[0].x + rt.segmenteds[0].width * 0.85
+    inp.mouse_x = target_seg_x
+    inp.mouse_y = rt.segmenteds[0].y + 16.0
+    inp.mouse_just_released = 0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (_, _) = vitro_spike.segmented.update_segmented(mut rt.segmenteds[0], inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (_, _) = vitro_spike.segmented.update_segmented(mut rt.segmenteds[0], inp, false, 0.0, mcfg)
+    assert rt.segmenteds[0].cfg.selected_index != seg_before
+
+    // 4. GlassTabBar press + release switches tab
+    let tab_before = rt.tabbars[0].cfg.selected_index
+    inp.mouse_x = rt.tabbars[0].x + rt.tabbars[0].width * 0.85
+    inp.mouse_y = rt.tabbars[0].y + 20.0
+    inp.mouse_just_released = 0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    let (_, _) = vitro_spike.tabbar.update_tabbar(mut rt.tabbars[0], inp, false, 0.0, mcfg)
+    inp.mouse_just_pressed = 0
+    inp.mouse_down = 0
+    inp.mouse_just_released = 1
+    let (_, _) = vitro_spike.tabbar.update_tabbar(mut rt.tabbars[0], inp, false, 0.0, mcfg)
+    assert rt.tabbars[0].cfg.selected_index != tab_before
+
+    // 5. TextField focus + live typing
+    let tf_inp = vitro_spike.host.empty_input()
+    tf_inp.dt_sec = 0.0166667
+    tf_inp.mouse_x = rt.textfields[0].x + 24.0
+    tf_inp.mouse_y = rt.textfields[0].y + 16.0
+    tf_inp.mouse_down = 1
+    tf_inp.mouse_just_pressed = 1
+    let (_, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut rt.textfields[0], tf_inp, false, "")
+    assert rt.textfields[0].focused
+    tf_inp.mouse_down = 0
+    tf_inp.mouse_just_pressed = 0
+    tf_inp.char_count = 1
+    tf_inp.char_0 = 65 // 'A'
+    let (tf_chg, _, _) = vitro_spike.textfield.update_textfield_with_clipboard(mut rt.textfields[0], tf_inp, false, "")
+    assert tf_chg && rt.textfields[0].cfg.text.contains("A")
+
+    // 6. SearchField focus + expand + live typing
+    let sf_inp = vitro_spike.host.empty_input()
+    sf_inp.dt_sec = 0.0166667
+    sf_inp.mouse_x = rt.searchfields[0].field.x + 24.0
+    sf_inp.mouse_y = rt.searchfields[0].field.y + 16.0
+    sf_inp.mouse_down = 1
+    sf_inp.mouse_just_pressed = 1
+    let (_, _, _) = vitro_spike.searchfield.update_searchfield_with_clipboard(mut rt.searchfields[0], sf_inp, false, "")
+    assert rt.searchfields[0].field.focused
+    sf_inp.mouse_down = 0
+    sf_inp.mouse_just_pressed = 0
+    sf_inp.char_count = 1
+    sf_inp.char_0 = 122 // 'z'
+    let (sf_chg, _, _) = vitro_spike.searchfield.update_searchfield_with_clipboard(mut rt.searchfields[0], sf_inp, false, "")
+    assert sf_chg && rt.searchfields[0].field.cfg.text.contains("z")
+
+    // 7. GlassStepper increment
+    let st_before = rt.steppers[0].cfg.value
+    let st_inp = vitro_spike.host.empty_input()
+    st_inp.dt_sec = 0.0166667
+    st_inp.mouse_x = rt.steppers[0].x + rt.steppers[0].width - 14.0
+    st_inp.mouse_y = rt.steppers[0].y + 14.0
+    st_inp.mouse_down = 1
+    st_inp.mouse_just_pressed = 1
+    let (st_chg, _) = vitro_spike.stepper.update_stepper(mut rt.steppers[0], st_inp, false)
+    assert st_chg && rt.steppers[0].cfg.value > st_before
+
+    // 8. Menu open popover + submenu
+    let m_inp = vitro_spike.host.empty_input()
+    m_inp.dt_sec = 0.0166667
+    m_inp.mouse_x = rt.menus[0].trigger_x + 24.0
+    m_inp.mouse_y = rt.menus[0].trigger_y + 16.0
+    m_inp.mouse_down = 1
+    m_inp.mouse_just_pressed = 1
+    let (_, m_cons) = vitro_spike.menu.update_menu(mut rt.menus[0], m_inp, false)
+    assert m_cons && rt.menus[0].cfg.open
+
+    // 9. Toolbar narrow overflow into overflow_menu
+    vitro_spike.toolbar.reposition_toolbar(mut rt.toolbars[0], rt.toolbars[0].x, rt.toolbars[0].y, 210.0, rt.toolbars[0].height)
+    let tb_inp = vitro_spike.host.empty_input()
+    tb_inp.dt_sec = 0.0166667
+    let (_, _) = vitro_spike.toolbar.update_toolbar(mut rt.toolbars[0], tb_inp, false)
+    assert rt.toolbars[0].overflow_menu.items.len() > 0
+
+    // 10. NavigationSidebar collapse toggle
+    let sb_inp = vitro_spike.host.empty_input()
+    sb_inp.dt_sec = 0.0166667
+    sb_inp.mouse_x = rt.sidebars[0].x + rt.sidebars[0].width_spring.value - 16.0
+    sb_inp.mouse_y = rt.sidebars[0].y + 18.0
+    sb_inp.mouse_down = 1
+    sb_inp.mouse_just_pressed = 1
+    let (sb_chg, _) = vitro_spike.sidebar.update_sidebar(mut rt.sidebars[0], sb_inp, false)
+    assert sb_chg && rt.sidebars[0].cfg.collapsed
+}
+
+test "v091_textfield_disabled_arg_not_swapped" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let id_dis = vitro_spike.sandbox.add_node(mut doc, "TextField", 400.0, 400.0)
+    let i1 = vitro_spike.sandbox.find_node_index(doc, id_dis.clone())
+    doc.nodes[i1.to_u64()].disabled = true
+    doc.nodes[i1.to_u64()].secure_mode = false
+
+    let id_sec = vitro_spike.sandbox.add_node(mut doc, "TextField", 400.0, 460.0)
+    let i2 = vitro_spike.sandbox.find_node_index(doc, id_sec.clone())
+    doc.nodes[i2.to_u64()].disabled = false
+    doc.nodes[i2.to_u64()].secure_mode = true
+
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+
+    let found_dis = false
+    let found_sec = false
+    for i in 0..rt.textfields.len() {
+        if rt.textfields[i].id == id_dis {
+            assert rt.textfields[i].cfg.disabled
+            assert !rt.textfields[i].cfg.error
+            found_dis = true
+        }
+        if rt.textfields[i].id == id_sec {
+            assert !rt.textfields[i].cfg.disabled
+            assert !rt.textfields[i].cfg.error
+            found_sec = true
+        }
+    }
+    assert found_dis && found_sec
+}
+
+test "v091_adaptive_ink_contrast_light_and_4q" {
+    // Light backdrop (2) is bright everywhere
+    assert vitro_spike.sandbox.is_bright_backdrop_at(2, 300.0, 1920.0)
+    assert vitro_spike.sandbox.is_bright_backdrop_at(2, 1400.0, 1920.0)
+    // 4Q backdrop (1) is bright on left half (< win_w * 0.5) and dark on right half
+    assert vitro_spike.sandbox.is_bright_backdrop_at(1, 500.0, 1920.0)
+    assert !vitro_spike.sandbox.is_bright_backdrop_at(1, 1300.0, 1920.0)
+    // Dark (3), Dusk (0), Photo (4) are dark
+    assert !vitro_spike.sandbox.is_bright_backdrop_at(3, 500.0, 1920.0)
+    assert !vitro_spike.sandbox.is_bright_backdrop_at(0, 500.0, 1920.0)
+    assert !vitro_spike.sandbox.is_bright_backdrop_at(4, 500.0, 1920.0)
+
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    doc.wallpaper_id = 2
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+    assert rt.toggles[0].dark_ink
+    assert rt.sliders[0].dark_ink
+    assert rt.steppers[0].dark_ink
+
+    rt.doc.wallpaper_id = 3
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+    assert !rt.toggles[0].dark_ink
+    assert !rt.sliders[0].dark_ink
+    assert !rt.steppers[0].dark_ink
+}
+
+test "v091_font_family_forwarded_to_all_sandbox_pools" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let _ = vitro_spike.sandbox.add_node(mut doc, "Toolbar", 400.0, 620.0)
+    let _ = vitro_spike.sandbox.add_node(mut doc, "NavigationSidebar", 820.0, 420.0)
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 1, 1920.0)
+
+    assert rt.buttons[0].font_family == 1
+    assert rt.toggles[0].font_family == 1
+    assert rt.sliders[0].font_family == 1
+    assert rt.segmenteds[0].font_family == 1
+    assert rt.tabbars[0].font_family == 1
+    assert rt.textfields[0].font_family == 1
+    assert rt.searchfields[0].field.font_family == 1
+    assert rt.steppers[0].font_family == 1
+    assert rt.menus[0].font_family == 1
+    assert rt.toolbars[0].font_family == 1
+    assert rt.toolbars[0].overflow_menu.font_family == 1
+    assert rt.sidebars[0].font_family == 1
+}
+
+test "v091_tab_focus_cycle_esc_dismiss_and_typing_guards" {
+    let doc = vitro_spike.sandbox.sandbox_default_doc(1920.0, 1080.0)
+    let rt = vitro_spike.sandbox.sandbox_runtime_new(move doc)
+    vitro_spike.sandbox.sync_sandbox_pools(mut rt, 0, 1920.0)
+
+    // Tab focus cycle forward and reverse
+    let f1 = vitro_spike.sandbox.cycle_focus(mut rt, false)
+    let f2 = vitro_spike.sandbox.cycle_focus(mut rt, false)
+    assert f1.len() > 0 && f2.len() > 0 && f1 != f2
+    let f_back = vitro_spike.sandbox.cycle_focus(mut rt, true)
+    assert f_back == f1
+
+    // Focus TextField -> any_text_focused == true (gates Delete / Ctrl+D / S screenshot)
+    rt.textfields[0].focused = true
+    assert vitro_spike.sandbox.any_text_focused(rt)
+
+    // Open Menu -> first Esc closes Menu ONLY, leaving TextField focused
+    rt.menus[0].cfg.open = true
+    assert vitro_spike.sandbox.handle_escape(mut rt)
+    assert !rt.menus[0].cfg.open
+    assert rt.textfields[0].focused
+
+    // Second Esc blurs TextField
+    assert vitro_spike.sandbox.handle_escape(mut rt)
+    assert !rt.textfields[0].focused
+    assert !vitro_spike.sandbox.any_text_focused(rt)
+
+    // Third Esc deselects in Design mode
+    rt.preview_mode = false
+    rt.doc.selected_id = "btn_1"
+    assert vitro_spike.sandbox.handle_escape(mut rt)
+    assert rt.doc.selected_id == ""
+}

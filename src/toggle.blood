@@ -18,6 +18,54 @@ pub const TOGGLE_SIZE_SMALL: i32 = 0
 pub const TOGGLE_SIZE_REGULAR: i32 = 1
 pub const TOGGLE_SIZE_LARGE: i32 = 2
 
+// Dedicated rich styling controls for GlassToggle Track (ON/OFF colors) and Handle (thumb geometry, tint, frost, rim).
+@derive(std.Json, Copy)
+pub struct ToggleStyleProps {
+    // Track ON/OFF color controls
+    pub on_tint_alpha: f32,
+    pub use_custom_off_color: bool,
+    pub off_r: f32,
+    pub off_g: f32,
+    pub off_b: f32,
+    pub off_tint_alpha: f32,
+    // Handle (Thumb) controls
+    pub handle_pad_px: f32,
+    pub handle_corner_radius: f32,
+    pub handle_press_scale: f32,
+    pub handle_blur_rest: f32,
+    pub handle_blur_press: f32,
+    pub handle_rim: f32,
+    pub handle_glass_mode: bool,
+    pub use_custom_handle_color: bool,
+    pub handle_r: f32,
+    pub handle_g: f32,
+    pub handle_b: f32,
+    pub handle_alpha: f32,
+}
+
+pub fn default_toggle_style_props() -> ToggleStyleProps {
+    ToggleStyleProps {
+        on_tint_alpha: 0.78,
+        use_custom_off_color: false,
+        off_r: 0.24,
+        off_g: 0.27,
+        off_b: 0.34,
+        off_tint_alpha: 0.42,
+        handle_pad_px: 2.5,
+        handle_corner_radius: 16.0,
+        handle_press_scale: 0.14,
+        handle_blur_rest: 0.20,
+        handle_blur_press: 0.0,
+        handle_rim: 1.38,
+        handle_glass_mode: true,
+        use_custom_handle_color: false,
+        handle_r: 0.98,
+        handle_g: 0.99,
+        handle_b: 1.00,
+        handle_alpha: 0.82,
+    }
+}
+
 pub const TOGGLE_MIN_HIT_PX: f32 = 44.0
 pub const TOGGLE_THUMB_ASPECT: f32 = 1.24
 
@@ -646,8 +694,9 @@ pub fn update_toggle(
     (changed, consumed)
 }
 
-pub fn draw_toggle(
+pub fn draw_toggle_styled(
     tg: GlassToggleState,
+    st: ToggleStyleProps,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     mcfg: vitro_spike.meta.MotionLensConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
@@ -679,27 +728,19 @@ pub fn draw_toggle(
         glass_cfg
     }
 
-    // 1. Liquid Glass Track Pill (or clean flat fallback when glass_enabled == false)
+    // Resolve OFF -> ON track colors (force shader_variant=2 when tinting so GPU shader renders true RGB!)
+    let off_base_r: f32 = if st.use_custom_off_color { st.off_r } else if light_bg { 0.45 } else { 0.22 }
+    let off_base_g: f32 = if st.use_custom_off_color { st.off_g } else if light_bg { 0.47 } else { 0.25 }
+    let off_base_b: f32 = if st.use_custom_off_color { st.off_b } else if light_bg { 0.52 } else { 0.32 }
+    let off_base_a: f32 = if st.use_custom_off_color { clamp_f32(st.off_tint_alpha, 0.0, 1.0) } else if light_bg { 0.26 } else { clamp_f32(st.off_tint_alpha, 0.0, 1.0) }
+    let on_target_a: f32 = clamp_f32(st.on_tint_alpha, 0.0, 1.0)
+    let mix_r = off_base_r + (on_r - off_base_r) * t
+    let mix_g = off_base_g + (on_g - off_base_g) * t
+    let mix_b = off_base_b + (on_b - off_base_b) * t
+    let mix_a = off_base_a + (on_target_a - off_base_a) * t
+
+    // 1. Pure GPU Liquid Glass Track Pill (or clean flat fallback when glass_enabled == false)
     if tg.glass_enabled {
-        let is_clear = tg.glass_variant == vitro_spike.material.MATERIAL_CLEAR
-        vitro_spike.material.push_glass_shadow_tuned(
-            tg.x,
-            tg.y,
-            tg.track_w,
-            tg.track_h,
-            track_rad,
-            hov * 0.35,
-            0.0,
-            tg.cfg.disabled,
-            is_clear,
-            env,
-            tg.shadow_enabled,
-            tg.shadow_ambient_opacity,
-            tg.shadow_ambient_spread_px,
-            tg.shadow_ambient_offset_y_px,
-            tg.shadow_contact_opacity,
-            tg.shadow_contact_offset_y_px,
-        )
         let track_mat = vitro_spike.material.resolve_glass_track_material(
             tg.glass_variant,
             t,
@@ -713,7 +754,16 @@ pub fn draw_toggle(
             tg.cfg.disabled,
             env,
         )
+        track_mat.bevel_width_px = min_f32(track_mat.bevel_width_px, tg.track_h * 0.42)
         track_mat.group_id = tg.group_id
+        // Always apply true GPU RGB blending for ON/OFF states (shaders.h only reads tint_r/g/b when variant == 2 or 3!)
+        if t > 0.01 || st.use_custom_off_color || tg.glass_variant != vitro_spike.material.MATERIAL_CLEAR {
+            track_mat.shader_variant = 2
+            track_mat.tint_r = mix_r
+            track_mat.tint_g = mix_g
+            track_mat.tint_b = mix_b
+            track_mat.tint_alpha = if tg.cfg.disabled { mix_a * 0.42 } else { mix_a }
+        }
         let track_pill = vitro_spike.material.build_pill(
             track_mat,
             tg.x + tg.track_w * 0.5,
@@ -730,60 +780,20 @@ pub fn draw_toggle(
         )
         vitro_spike.host.VitroHost.push_pill(track_pill)
 
-        let track_border_px: f32 = if env.increase_contrast { 1.5 } else { 0.9 }
-        vitro_spike.material.push_material_veil(
-            track_mat,
-            tg.x,
-            tg.y,
-            tg.track_w,
-            tg.track_h,
-            track_rad,
-            1.0,
-            track_border_px,
-        )
-        vitro_spike.material.push_specular_rim_tuned(
-            tg.x,
-            tg.y,
-            tg.track_w,
-            tg.track_h,
-            track_rad,
-            track_mat.rim_intensity * 0.88,
-            hov,
-            lens_eff * 0.30,
-            tg.cfg.disabled,
-            env,
-            tg.rim_top_lobe_alpha,
-            tg.rim_bottom_lobe_ratio,
-        )
-        vitro_spike.material.push_pointer_shimmer_tuned(
-            tg.x,
-            tg.y,
-            tg.track_w,
-            tg.track_h,
-            tg.ptr_norm_x,
-            tg.ptr_norm_y,
-            hov * 0.65,
-            lens_eff * 0.40,
-            env,
-            tg.pointer_shimmer_enabled,
-            tg.pointer_shimmer_strength,
-        )
+        if env.increase_contrast {
+            let br: f32 = if light_bg && !tg.value { 0.08 } else { 1.0 }
+            let bg: f32 = if light_bg && !tg.value { 0.10 } else { 1.0 }
+            let bb: f32 = if light_bg && !tg.value { 0.14 } else { 1.0 }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: tg.x, y: tg.y, w: tg.track_w, h: tg.track_h, radius: track_rad,
+                r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                border_px: 1.5, br: br, bg: bg, bb: bb, ba: 0.85,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
     } else {
         // Non-glass fallback (SwiftUI .glassEffect(isEnabled: false))
-        let off_r: f32 = if light_bg { 0.47 } else { 0.28 }
-        let off_g: f32 = if light_bg { 0.47 } else { 0.31 }
-        let off_b: f32 = if light_bg { 0.50 } else { 0.38 }
-        let off_a: f32 = if env.reduce_transparency || env.increase_contrast {
-            if light_bg { 0.42 } else { 0.72 }
-        } else {
-            if light_bg { 0.24 } else { 0.50 }
-        }
-        let tr = off_r + (on_r - off_r) * t
-        let tg_c = off_g + (on_g - off_g) * t
-        let tb = off_b + (on_b - off_b) * t
-        let on_a: f32 = if env.reduce_transparency || env.increase_contrast { 0.96 } else { 0.92 }
-        let base_ta = off_a + (on_a - off_a) * t + hov * 0.05 * (1.0 - t)
-        let ta: f32 = if tg.cfg.disabled { base_ta * 0.42 } else { clamp_f32(base_ta, 0.0, 1.0) }
+        let ta: f32 = if tg.cfg.disabled { mix_a * 0.42 } else { clamp_f32(mix_a + hov * 0.05 * (1.0 - t), 0.0, 1.0) }
         let border_px: f32 = if env.increase_contrast { 1.5 } else { 0.9 }
         let border_r: f32 = if light_bg && !tg.value { 0.08 } else { 1.0 }
         let border_g: f32 = if light_bg && !tg.value { 0.10 } else { 1.0 }
@@ -794,14 +804,9 @@ pub fn draw_toggle(
             (0.22 - 0.06 * t + 0.08 * hov) * (if tg.cfg.disabled { 0.45 } else { 1.0 })
         }
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-            x: tg.x,
-            y: tg.y,
-            w: tg.track_w,
-            h: tg.track_h,
-            radius: track_rad,
-            r: tr, g: tg_c, b: tb, a: ta,
-            border_px: border_px,
-            br: border_r, bg: border_g, bb: border_b, ba: border_a,
+            x: tg.x, y: tg.y, w: tg.track_w, h: tg.track_h, radius: track_rad,
+            r: mix_r, g: mix_g, b: mix_b, a: ta,
+            border_px: border_px, br: border_r, bg: border_g, bb: border_b, ba: border_a,
             _pad0: 0.0, _pad1: 0.0,
         })
     }
@@ -853,9 +858,15 @@ pub fn draw_toggle(
     }
     vitro_spike.host.draw_text(label_x, lbl_y, lbl_scale, tg.label, lr, lg, lb, l_alpha)
 
-    // 4. Concentric Tahoe LiquidLens Thumb (frosted white at rest -> clear magnifying lens on press/drag)
-    let (rest_hw, rest_hh) = toggle_thumb_rest_radii(tg)
-    let (min_cx, max_cx) = toggle_travel_bounds(tg)
+    // 4. Concentric Tahoe Handle (Thumb) with full geometry, frost, rim & custom color controls
+    let pad = clamp_f32(st.handle_pad_px, 0.5, 8.0)
+    let rest_hh = max_f32((tg.track_h - pad * 2.0) * 0.5, 4.0)
+    let max_rest_hw = max_f32((tg.track_w - pad * 2.0) * 0.42, rest_hh)
+    let rest_hw = min_f32(rest_hh * clamp_f32(tg.thumb_aspect, 1.0, 1.8), max_rest_hw)
+    let min_cx = tg.x + pad + rest_hw
+    let max_cx = tg.x + tg.track_w - pad - rest_hw
+    let safe_max_cx = if max_cx < min_cx { min_cx } else { max_cx }
+
     let spring_norm = clamp_f32(tg.thumb_spring.value, -0.06, 1.06)
     let press_hold = clamp_f32(tg.press_hold_spring.value, 0.0, 1.0)
     let vel_stretch = if tg.reduce_motion {
@@ -868,98 +879,62 @@ pub fn draw_toggle(
         )
     }
 
-    // Press-hold gently elongates thumb inward toward center before release toggles
     let hold_elong = press_hold * 2.4
     let inward_dir: f32 = 1.0 - 2.0 * t
-    let thumb_cx = min_cx + (max_cx - min_cx) * spring_norm + inward_dir * (hold_elong * 0.5)
+    let thumb_cx = min_cx + (safe_max_cx - min_cx) * spring_norm + inward_dir * (hold_elong * 0.5)
     let thumb_cy = tg.y + tg.track_h * 0.5
 
-    // LiquidLens geometry expansion on press/drag + area-preserving velocity squash/stretch
-    let thumb_hw = rest_hw * (1.0 + 0.14 * lens_eff + vel_stretch * 0.42) + hold_elong * 0.5
-    let thumb_hh = rest_hh * (1.0 + 0.08 * lens_eff - vel_stretch * 0.14)
-    let thumb_rad = thumb_hh
-    let thumb_x = thumb_cx - thumb_hw
-    let thumb_y = thumb_cy - thumb_hh
-    let thumb_w = thumb_hw * 2.0
-    let thumb_h = thumb_hh * 2.0
+    let press_sc = clamp_f32(st.handle_press_scale, 0.0, 0.40)
+    let thumb_hw = rest_hw * (1.0 + press_sc * lens_eff + vel_stretch * 0.42) + hold_elong * 0.5
+    let thumb_hh = rest_hh * (1.0 + (press_sc * 0.57) * lens_eff - vel_stretch * 0.14)
+    let thumb_rad = clamp_f32(st.handle_corner_radius, 0.0, min_f32(thumb_hw, thumb_hh))
 
-    // Grounded contact + ambient thumb shadow (subtle at rest, lifts smoothly during LiquidLens)
-    vitro_spike.material.push_glass_shadow_tuned(
-        thumb_x,
-        thumb_y,
-        thumb_w,
-        thumb_h,
-        thumb_rad,
-        max_f32(hov * 0.5, lens_eff * 0.85),
-        0.0,
-        tg.cfg.disabled,
-        false,
-        env,
-        tg.shadow_enabled,
-        tg.shadow_ambient_opacity,
-        tg.shadow_ambient_spread_px,
-        tg.shadow_ambient_offset_y_px,
-        tg.shadow_contact_opacity,
-        tg.shadow_contact_offset_y_px,
-    )
-
-    let lens_blend = clamp_f32(lens_amt, 0.0, 1.0)
-    let mat = vitro_spike.material.resolve_adaptive_liquid_lens(
-        vitro_spike.material.LENS_ROLE_THUMB,
-        lens_blend,
-        eff_glass_cfg,
-        mcfg.lens_refraction_gain,
-        lens_amt,
-        hov,
-        foc,
-        env,
-    )
-
-    let pill = vitro_spike.material.build_pill(
-        mat,
-        thumb_cx,
-        thumb_cy,
-        thumb_hw,
-        thumb_hh,
-        thumb_rad,
-        lens_amt,
-        hov,
-        foc,
-        vel_stretch,
-        if reg.selected_id == tg.id { 1 } else { 0 },
-        if tg.cfg.disabled { 1 } else { 0 },
-    )
-    vitro_spike.host.VitroHost.push_pill(pill)
-
-    // Dual-lobe specular catch-light + Increase Contrast outline on LiquidLens thumb
-    vitro_spike.material.push_specular_rim_tuned(
-        thumb_x,
-        thumb_y,
-        thumb_w,
-        thumb_h,
-        thumb_rad,
-        mat.rim_intensity,
-        hov * 0.6,
-        lens_eff,
-        tg.cfg.disabled,
-        env,
-        tg.rim_top_lobe_alpha,
-        tg.rim_bottom_lobe_ratio,
-    )
-    // Interactive LiquidLens touch/pointer shimmer (0 rects at idle)
-    vitro_spike.material.push_pointer_shimmer_tuned(
-        thumb_x,
-        thumb_y,
-        thumb_w,
-        thumb_h,
-        0.5,
-        0.35,
-        0.0,
-        lens_eff * 0.75,
-        env,
-        tg.pointer_shimmer_enabled,
-        tg.pointer_shimmer_strength,
-    )
+    if st.handle_glass_mode {
+        let lens_blend = clamp_f32(lens_amt, 0.0, 1.0)
+        let mat = vitro_spike.material.resolve_adaptive_liquid_lens(
+            vitro_spike.material.LENS_ROLE_THUMB,
+            lens_blend,
+            eff_glass_cfg,
+            mcfg.lens_refraction_gain,
+            lens_amt,
+            hov,
+            foc,
+            env,
+        )
+        mat.bevel_width_px = min_f32(mat.bevel_width_px, thumb_hh * 0.72)
+        mat.blur_mix = clamp_f32(st.handle_blur_rest + (st.handle_blur_press - st.handle_blur_rest) * lens_blend, 0.0, 1.0)
+        mat.rim_intensity = clamp_f32(st.handle_rim, 0.0, 2.5)
+        if st.use_custom_handle_color {
+            mat.shader_variant = 2
+            mat.tint_r = clamp_f32(st.handle_r, 0.0, 1.0)
+            mat.tint_g = clamp_f32(st.handle_g, 0.0, 1.0)
+            mat.tint_b = clamp_f32(st.handle_b, 0.0, 1.0)
+            mat.tint_alpha = if tg.cfg.disabled { st.handle_alpha * 0.50 } else { clamp_f32(st.handle_alpha, 0.0, 1.0) }
+        }
+        let pill = vitro_spike.material.build_pill(
+            mat,
+            thumb_cx,
+            thumb_cy,
+            thumb_hw,
+            thumb_hh,
+            thumb_rad,
+            lens_amt,
+            hov,
+            foc,
+            vel_stretch,
+            if reg.selected_id == tg.id { 1 } else { 0 },
+            if tg.cfg.disabled { 1 } else { 0 },
+        )
+        vitro_spike.host.VitroHost.push_pill(pill)
+    } else {
+        let ha = if tg.cfg.disabled { st.handle_alpha * 0.50 } else { clamp_f32(st.handle_alpha, 0.0, 1.0) }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: thumb_cx - thumb_hw, y: thumb_cy - thumb_hh, w: thumb_hw * 2.0, h: thumb_hh * 2.0, radius: thumb_rad,
+            r: clamp_f32(st.handle_r, 0.0, 1.0), g: clamp_f32(st.handle_g, 0.0, 1.0), b: clamp_f32(st.handle_b, 0.0, 1.0), a: ha,
+            border_px: 1.0, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.45 * clamp_f32(st.handle_rim, 0.0, 2.0) * 0.5,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
 
     // 5. Contrast-safe concentric Apple HIG outer focus ring (0 rects at idle)
     vitro_spike.material.push_focus_ring(
@@ -976,6 +951,16 @@ pub fn draw_toggle(
     // Register >= 44x44pt Apple HIG hit target in SceneRegistry
     let (rx, ry, rw, rh) = toggle_hit_rect(tg)
     vitro_spike.meta.register_node(mut reg, tg.id, "GlassToggle", rx, ry, rw, rh)
+}
+
+pub fn draw_toggle(
+    tg: GlassToggleState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    label_x: f32,
+) needs { vitro_spike.host.VitroHost } {
+    draw_toggle_styled(tg, default_toggle_style_props(), glass_cfg, mcfg, mut reg, label_x)
 }
 
 

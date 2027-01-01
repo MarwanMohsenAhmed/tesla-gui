@@ -1,0 +1,936 @@
+namespace vitro_spike.text_editor
+
+// Catalog Round 8 Stage 1 — Foundation #8: TextEditor (Multi-Line SwiftUI TextEditor)
+// macOS 26 Tahoe / iOS 26 Liquid Glass HIG multi-line text editor foundation:
+// - Hard newline ('\n') multi-line buffer with line/column offset mapping & preferred-X navigation
+// - Up/Down/Left/Right, Ctrl+Left/Right word jump, Home/End (line) & Ctrl+Home/End (document)
+// - Selection (Shift+Arrows/Home/End, drag, Ctrl+A Select All), multi-line selection highlight rects
+// - Enter inserts '\n', optional Tab indentation (4 spaces), Backspace/Delete, Ctrl+Backspace/Delete
+// - Multi-line clipboard sanitization (Ctrl+C/V/X with \r\n -> \n normalization)
+// - Coalesced 64-entry Undo/Redo (Ctrl+Z/Y) with caret & anchor restoration
+// - Internal vertical scroll with smooth spring, auto-scroll to keep caret visible, and
+//   macOS 26 Tahoe ScrollEdgeEffect at top/bottom edges
+// - Optional line-number gutter, placeholder, read-only/disabled modes, max_chars counter badge,
+//   FocusRing integration, full GlassAppearanceEnv A11y (Dark/Light, Reduce Transparency,
+//   Increase Contrast, Reduce Motion, Tinted Mode, RTL), and tight damage rect.
+
+pub const TEXT_EDITOR_MIN_WIDTH: f32 = 160.0
+pub const TEXT_EDITOR_MIN_HEIGHT: f32 = 84.0
+pub const TEXT_EDITOR_UNDO_CAP: i32 = 64
+pub const TEXT_EDITOR_UNDO_COALESCE_SEC: f32 = 0.60
+pub const TEXT_EDITOR_BLINK_PERIOD_SEC: f32 = 0.54
+pub const TEXT_EDITOR_GUTTER_WIDTH: f32 = 34.0
+
+pub struct TextEditorState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub corner_radius: f32,
+    pub padding_px: f32,
+    pub text: str,
+    pub placeholder: str,
+    pub max_chars: i32, // 0 = unlimited
+    pub show_line_numbers: bool,
+    pub show_char_count: bool,
+    pub accepts_tab: bool,
+    pub read_only: bool,
+    pub disabled: bool,
+    pub error: bool,
+    pub rtl: bool,
+    pub font_family: i32,
+    pub text_scale: f32,
+    pub line_height_px: f32,
+    pub cfg: vitro_spike.meta.GlassSurfaceConfig,
+    pub glass_enabled: bool,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub pointer_x: f32,
+    pub pointer_y: f32,
+    pub scroll_edge_style: i32,
+    // Interactive editing state
+    pub focused: bool,
+    pub hovered: bool,
+    pub selecting: bool,
+    pub caret: i32,
+    pub sel_anchor: i32,
+    pub preferred_col: i32,
+    pub scroll_y: f32,
+    pub blink_timer: f32,
+    pub blink_on: bool,
+    // Coalesced Undo/Redo history
+    pub undo_texts: Vec<str>,
+    pub undo_carets: Vec<i32>,
+    pub undo_anchors: Vec<i32>,
+    pub redo_texts: Vec<str>,
+    pub redo_carets: Vec<i32>,
+    pub redo_anchors: Vec<i32>,
+    pub undo_last_op: i32,
+    pub undo_coalesce_timer: f32,
+    // Springs
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub scroll_spring: vitro_spike.spring.Spring1D,
+    pub caret_y_spring: vitro_spike.spring.Spring1D,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+}
+
+fn clamp_te_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn clamp_te_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_te_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn min_te_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn is_te_word_byte(b: i32) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+// Multi-line clipboard sanitizer: normalizes \r\n and \r to \n, converts tabs to 4 spaces.
+pub fn sanitize_multiline_text(raw: str) -> str {
+    let n = raw.len().to_i32()
+    if n == 0 { return "" }
+    let out: str = ""
+    let i = 0
+    while i < n {
+        let b = raw.byte(i.to_u64()).to_i32()
+        if b == 13 {
+            out = "${out}\n"
+            if i + 1 < n && raw.byte((i + 1).to_u64()).to_i32() == 10 {
+                i += 1
+            }
+        } else if b == 10 {
+            out = "${out}\n"
+        } else if b == 9 {
+            out = "${out}    "
+        } else if b >= 32 && b <= 126 {
+            let ch = vitro_spike.textfield.ascii_codepoint_to_str(b)
+            out = "${out}${ch}"
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn text_editor_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    placeholder: str,
+    initial_text: str,
+) -> TextEditorState {
+    let w = max_te_f32(TEXT_EDITOR_MIN_WIDTH, width)
+    let h = max_te_f32(TEXT_EDITOR_MIN_HEIGHT, height)
+    let clean = sanitize_multiline_text(initial_text)
+    let len_i = clean.len().to_i32()
+    let ut: Vec<str> = []
+    let uc: Vec<i32> = []
+    let ua: Vec<i32> = []
+    let rt: Vec<str> = []
+    let rc: Vec<i32> = []
+    let ra: Vec<i32> = []
+    TextEditorState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: w,
+        height: h,
+        corner_radius: 14.0,
+        padding_px: 12.0,
+        text: clean,
+        placeholder: placeholder.clone(),
+        max_chars: 0,
+        show_line_numbers: false,
+        show_char_count: false,
+        accepts_tab: true,
+        read_only: false,
+        disabled: false,
+        error: false,
+        rtl: false,
+        font_family: 0,
+        text_scale: 1.0,
+        line_height_px: 19.0,
+        cfg: vitro_spike.meta.default_glass_config(),
+        glass_enabled: true,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.52,
+        tint_b: 1.00,
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        pointer_x: x + w * 0.5,
+        pointer_y: y + h * 0.5,
+        scroll_edge_style: vitro_spike.material.SCROLL_EDGE_SOFT,
+        focused: false,
+        hovered: false,
+        selecting: false,
+        caret: len_i,
+        sel_anchor: len_i,
+        preferred_col: 0,
+        scroll_y: 0.0,
+        blink_timer: 0.0,
+        blink_on: true,
+        undo_texts: ut,
+        undo_carets: uc,
+        undo_anchors: ua,
+        redo_texts: rt,
+        redo_carets: rc,
+        redo_anchors: ra,
+        undo_last_op: 0,
+        undo_coalesce_timer: 0.0,
+        hover_spring: vitro_spike.spring.preset_text_editor_hover(0.0),
+        focus_spring: vitro_spike.spring.preset_text_editor_focus(0.0),
+        scroll_spring: vitro_spike.spring.preset_text_editor_scroll(0.0),
+        caret_y_spring: vitro_spike.spring.preset_text_editor_caret(0.0),
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+    }
+}
+
+// --- Line / Column Navigation Utilities ---
+pub fn split_hard_lines(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let n = text.len().to_i32()
+    let start = 0
+    for i in 0..n {
+        if text.byte(i.to_u64()).to_i32() == 10 {
+            lines.push(text[start.to_u64()..i.to_u64()].clone())
+            start = i + 1
+        }
+    }
+    lines.push(text[start.to_u64()..n.to_u64()].clone())
+    lines
+}
+
+pub fn line_count(text: str) -> i32 {
+    let c: i32 = 1
+    let n = text.len().to_i32()
+    for i in 0..n {
+        if text.byte(i.to_u64()).to_i32() == 10 {
+            c += 1
+        }
+    }
+    c
+}
+
+pub fn offset_to_line_col(text: str, offset: i32) -> (i32, i32) {
+    let n = text.len().to_i32()
+    let p = clamp_te_i32(offset, 0, n)
+    let line: i32 = 0
+    let col: i32 = 0
+    for i in 0..p {
+        if text.byte(i.to_u64()).to_i32() == 10 {
+            line += 1
+            col = 0
+        } else {
+            col += 1
+        }
+    }
+    (line, col)
+}
+
+pub fn line_start_offset(text: str, target_line: i32) -> i32 {
+    if target_line <= 0 { return 0 }
+    let n = text.len().to_i32()
+    let line: i32 = 0
+    for i in 0..n {
+        if text.byte(i.to_u64()).to_i32() == 10 {
+            line += 1
+            if line == target_line {
+                return i + 1
+            }
+        }
+    }
+    n
+}
+
+pub fn line_end_offset(text: str, target_line: i32) -> i32 {
+    let start = line_start_offset(text, target_line)
+    let n = text.len().to_i32()
+    let i = start
+    while i < n && text.byte(i.to_u64()).to_i32() != 10 {
+        i += 1
+    }
+    i
+}
+
+pub fn line_col_to_offset(text: str, target_line: i32, target_col: i32) -> i32 {
+    let total = line_count(text)
+    let ln = clamp_te_i32(target_line, 0, total - 1)
+    let ls = line_start_offset(text, ln)
+    let le = line_end_offset(text, ln)
+    let len = le - ls
+    ls + clamp_te_i32(target_col, 0, len)
+}
+
+// --- Selection & Undo/Redo Helpers ---
+pub fn te_has_selection(te: TextEditorState) -> bool {
+    te.caret != te.sel_anchor
+}
+
+pub fn te_selection_bounds(te: TextEditorState) -> (i32, i32) {
+    let n = te.text.len().to_i32()
+    let a = clamp_te_i32(te.sel_anchor, 0, n)
+    let b = clamp_te_i32(te.caret, 0, n)
+    if a < b { (a, b) } else { (b, a) }
+}
+
+pub fn te_selected_text(te: TextEditorState) -> str {
+    let (lo, hi) = te_selection_bounds(te)
+    if lo >= hi { return "" }
+    te.text[lo.to_u64()..hi.to_u64()].clone()
+}
+
+fn push_te_undo(mut te: TextEditorState, op_kind: i32, allow_coalesce: bool) {
+    if allow_coalesce && op_kind != 0 && te.undo_last_op == op_kind && te.undo_coalesce_timer <= TEXT_EDITOR_UNDO_COALESCE_SEC && te.undo_texts.len() > 0 {
+        te.undo_coalesce_timer = 0.0
+        return
+    }
+    if te.undo_texts.len().to_i32() >= TEXT_EDITOR_UNDO_CAP {
+        let nt: Vec<str> = []
+        let nc: Vec<i32> = []
+        let na: Vec<i32> = []
+        for i in 1..te.undo_texts.len() {
+            nt.push(te.undo_texts[i].clone())
+            nc.push(te.undo_carets[i])
+            na.push(te.undo_anchors[i])
+        }
+        te.undo_texts = nt
+        te.undo_carets = nc
+        te.undo_anchors = na
+    }
+    te.undo_texts.push(te.text.clone())
+    te.undo_carets.push(te.caret)
+    te.undo_anchors.push(te.sel_anchor)
+    let rt: Vec<str> = []
+    let rc: Vec<i32> = []
+    let ra: Vec<i32> = []
+    te.redo_texts = rt
+    te.redo_carets = rc
+    te.redo_anchors = ra
+    te.undo_last_op = op_kind
+    te.undo_coalesce_timer = 0.0
+}
+
+pub fn te_undo(mut te: TextEditorState) -> bool {
+    let n = te.undo_texts.len().to_i32()
+    if n <= 0 || te.read_only || te.disabled { return false }
+    te.redo_texts.push(te.text.clone())
+    te.redo_carets.push(te.caret)
+    te.redo_anchors.push(te.sel_anchor)
+    let idx = (n - 1).to_u64()
+    te.text = te.undo_texts[idx].clone()
+    te.caret = te.undo_carets[idx]
+    te.sel_anchor = te.undo_anchors[idx]
+    let nt: Vec<str> = []
+    let nc: Vec<i32> = []
+    let na: Vec<i32> = []
+    for i in 0..(n - 1) {
+        nt.push(te.undo_texts[i.to_u64()].clone())
+        nc.push(te.undo_carets[i.to_u64()])
+        na.push(te.undo_anchors[i.to_u64()])
+    }
+    te.undo_texts = nt
+    te.undo_carets = nc
+    te.undo_anchors = na
+    te.undo_last_op = 0
+    true
+}
+
+pub fn te_redo(mut te: TextEditorState) -> bool {
+    let n = te.redo_texts.len().to_i32()
+    if n <= 0 || te.read_only || te.disabled { return false }
+    te.undo_texts.push(te.text.clone())
+    te.undo_carets.push(te.caret)
+    te.undo_anchors.push(te.sel_anchor)
+    let idx = (n - 1).to_u64()
+    te.text = te.redo_texts[idx].clone()
+    te.caret = te.redo_carets[idx]
+    te.sel_anchor = te.redo_anchors[idx]
+    let nt: Vec<str> = []
+    let nc: Vec<i32> = []
+    let na: Vec<i32> = []
+    for i in 0..(n - 1) {
+        nt.push(te.redo_texts[i.to_u64()].clone())
+        nc.push(te.redo_carets[i.to_u64()])
+        na.push(te.redo_anchors[i.to_u64()])
+    }
+    te.redo_texts = nt
+    te.redo_carets = nc
+    te.redo_anchors = na
+    te.undo_last_op = 0
+    true
+}
+
+pub fn te_delete_selection(mut te: TextEditorState) -> bool {
+    let (lo, hi) = te_selection_bounds(te)
+    if lo >= hi || te.read_only || te.disabled { return false }
+    push_te_undo(mut te, 2, false)
+    let n = te.text.len().to_i32()
+    let left = te.text[0..lo.to_u64()].clone()
+    let right = te.text[hi.to_u64()..n.to_u64()].clone()
+    te.text = "${left}${right}"
+    te.caret = lo
+    te.sel_anchor = lo
+    true
+}
+
+pub fn te_insert_str(mut te: TextEditorState, raw: str) -> bool {
+    if te.read_only || te.disabled { return false }
+    let s = sanitize_multiline_text(raw)
+    if s.len() == 0 { return false }
+    let allow_c = !te_has_selection(te) && s.len().to_i32() == 1
+    push_te_undo(mut te, 1, allow_c)
+    let (lo, hi) = te_selection_bounds(te)
+    let n = te.text.len().to_i32()
+    let left = te.text[0..lo.to_u64()].clone()
+    let right = te.text[hi.to_u64()..n.to_u64()].clone()
+    let candidate = "${left}${s}${right}"
+    if te.max_chars > 0 && candidate.len().to_i32() > te.max_chars {
+        let budget = te.max_chars - (left.len().to_i32() + right.len().to_i32())
+        if budget <= 0 { return false }
+        let trimmed = s[0..budget.to_u64()].clone()
+        te.text = "${left}${trimmed}${right}"
+        te.caret = lo + trimmed.len().to_i32()
+        te.sel_anchor = te.caret
+        return true
+    }
+    te.text = candidate
+    te.caret = lo + s.len().to_i32()
+    te.sel_anchor = te.caret
+    true
+}
+
+pub fn te_backspace(mut te: TextEditorState) -> bool {
+    if te.read_only || te.disabled { return false }
+    if te_has_selection(te) { return te_delete_selection(mut te) }
+    if te.caret <= 0 { return false }
+    push_te_undo(mut te, 2, true)
+    let n = te.text.len().to_i32()
+    let p = te.caret
+    let left = te.text[0..(p - 1).to_u64()].clone()
+    let right = te.text[p.to_u64()..n.to_u64()].clone()
+    te.text = "${left}${right}"
+    te.caret = p - 1
+    te.sel_anchor = te.caret
+    true
+}
+
+pub fn te_delete_forward(mut te: TextEditorState) -> bool {
+    if te.read_only || te.disabled { return false }
+    if te_has_selection(te) { return te_delete_selection(mut te) }
+    let n = te.text.len().to_i32()
+    if te.caret >= n { return false }
+    push_te_undo(mut te, 2, true)
+    let p = te.caret
+    let left = te.text[0..p.to_u64()].clone()
+    let right = te.text[(p + 1).to_u64()..n.to_u64()].clone()
+    te.text = "${left}${right}"
+    te.sel_anchor = te.caret
+    true
+}
+
+pub fn te_select_all(mut te: TextEditorState) {
+    te.sel_anchor = 0
+    te.caret = te.text.len().to_i32()
+}
+
+fn te_max_scroll_y(te: TextEditorState) -> f32 {
+    let lines = line_count(te.text)
+    let content_h = lines.to_f32() * te.line_height_px + te.padding_px * 2.0
+    max_te_f32(0.0, content_h - te.height)
+}
+
+fn te_ensure_caret_visible(mut te: TextEditorState) {
+    let (ln, _) = offset_to_line_col(te.text, te.caret)
+    let caret_top = te.padding_px + ln.to_f32() * te.line_height_px
+    let caret_bot = caret_top + te.line_height_px
+    let sy = te.scroll_spring.target
+    if caret_top - 4.0 < sy {
+        sy = max_te_f32(0.0, caret_top - 4.0)
+    } else if caret_bot + 6.0 > sy + te.height {
+        sy = min_te_f32(te_max_scroll_y(te), caret_bot + 6.0 - te.height)
+    }
+    vitro_spike.spring.retarget(mut te.scroll_spring, clamp_te_f32(sy, 0.0, te_max_scroll_y(te)))
+    vitro_spike.spring.retarget(mut te.caret_y_spring, ln.to_f32() * te.line_height_px)
+}
+
+pub fn te_delete_word_backward(mut te: TextEditorState) -> bool {
+    if te.read_only || te.disabled { return false }
+    if te_has_selection(te) { return te_delete_selection(mut te) }
+    if te.caret <= 0 { return false }
+    let prev = vitro_spike.textfield.find_prev_word_boundary(te.text, te.caret)
+    if prev >= te.caret { return te_backspace(mut te) }
+    te.sel_anchor = te.caret
+    te.caret = prev
+    te_delete_selection(mut te)
+}
+
+pub fn te_delete_word_forward(mut te: TextEditorState) -> bool {
+    if te.read_only || te.disabled { return false }
+    if te_has_selection(te) { return te_delete_selection(mut te) }
+    let n = te.text.len().to_i32()
+    if te.caret >= n { return false }
+    let next = vitro_spike.textfield.find_next_word_boundary(te.text, te.caret)
+    if next <= te.caret { return te_delete_forward(mut te) }
+    te.sel_anchor = te.caret
+    te.caret = next
+    te_delete_selection(mut te)
+}
+
+pub fn text_editor_scroll_wheel(mut te: TextEditorState, wheel_dy: f32) {
+    if te.disabled { return }
+    let max_sy = te_max_scroll_y(te)
+    let ny = clamp_te_f32(te.scroll_spring.target + wheel_dy, 0.0, max_sy)
+    vitro_spike.spring.retarget(mut te.scroll_spring, ny)
+}
+
+pub fn text_editor_bounds(te: TextEditorState) -> (f32, f32, f32, f32) {
+    (te.x, te.y, max_te_f32(TEXT_EDITOR_MIN_WIDTH, te.width), max_te_f32(TEXT_EDITOR_MIN_HEIGHT, te.height))
+}
+
+pub fn text_editor_is_animating(te: TextEditorState) -> bool {
+    vitro_spike.spring.is_moving(te.hover_spring)
+        || vitro_spike.spring.is_moving(te.focus_spring)
+        || vitro_spike.spring.is_moving(te.scroll_spring)
+        || vitro_spike.spring.is_moving(te.caret_y_spring)
+        || vitro_spike.spring.is_moving(te.merge_spring)
+}
+
+pub fn text_editor_damage_rect(te: TextEditorState) -> (f32, f32, f32, f32) {
+    let pad: f32 = 12.0
+    (te.x - pad, te.y - pad, te.width + pad * 2.0, te.height + pad * 2.0)
+}
+
+pub fn update_text_editor(
+    mut te: TextEditorState,
+    inp: vitro_spike.host.VitroInput,
+    clip_in: str,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> (bool, str) {
+    let dt = clamp_te_f32(inp.dt_sec, 0.0, 0.1)
+    let changed = false
+    let clip_out: str = ""
+    te.undo_coalesce_timer += dt
+
+    te.pointer_x = inp.mouse_x
+    te.pointer_y = inp.mouse_y
+    let inside = inp.mouse_x >= te.x && inp.mouse_x <= te.x + te.width && inp.mouse_y >= te.y && inp.mouse_y <= te.y + te.height
+    te.hovered = inside && !te.disabled
+
+    if !te.disabled {
+        if inp.mouse_just_pressed != 0 {
+            if inside {
+                te.focused = true
+                te.selecting = true
+                te.blink_timer = 0.0
+                te.blink_on = true
+                let rel_y = inp.mouse_y - te.y - te.padding_px + te.scroll_y
+                let ln = clamp_te_i32((rel_y / te.line_height_px).to_i64().to_i32(), 0, line_count(te.text) - 1)
+                let gutter = if te.show_line_numbers { TEXT_EDITOR_GUTTER_WIDTH } else { 0.0 }
+                let text_w = max_te_f32(24.0, te.width - te.padding_px * 2.0 - gutter)
+                let ls = line_start_offset(te.text, ln)
+                let le = line_end_offset(te.text, ln)
+                let line_str = te.text[ls.to_u64()..le.to_u64()].clone()
+                let line_w = vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, line_str)
+                let line_origin_x = if te.rtl {
+                    te.x + te.padding_px + gutter + max_te_f32(0.0, text_w - line_w)
+                } else {
+                    te.x + te.padding_px + gutter
+                }
+                let rel_x = max_te_f32(0.0, inp.mouse_x - line_origin_x)
+                let best_col = 0
+                let best_dist = rel_x
+                let llen = line_str.len().to_i32()
+                for c in 1..(llen + 1) {
+                    let px = vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, line_str[0..c.to_u64()].clone())
+                    let d = if px > rel_x { px - rel_x } else { rel_x - px }
+                    if d <= best_dist {
+                        best_dist = d
+                        best_col = c
+                    }
+                }
+                te.caret = ls + best_col
+                te.preferred_col = best_col
+                if inp.key_shift == 0 {
+                    te.sel_anchor = te.caret
+                }
+            } else {
+                te.focused = false
+                te.selecting = false
+            }
+        }
+        // Stage 2: Continuous mouse-drag text selection while pointer is held
+        if te.selecting && inp.mouse_down != 0 && inp.mouse_just_pressed == 0 {
+            let rel_y = inp.mouse_y - te.y - te.padding_px + te.scroll_y
+            let ln = clamp_te_i32((rel_y / te.line_height_px).to_i64().to_i32(), 0, line_count(te.text) - 1)
+            let gutter = if te.show_line_numbers { TEXT_EDITOR_GUTTER_WIDTH } else { 0.0 }
+            let text_w = max_te_f32(24.0, te.width - te.padding_px * 2.0 - gutter)
+            let ls = line_start_offset(te.text, ln)
+            let le = line_end_offset(te.text, ln)
+            let line_str = te.text[ls.to_u64()..le.to_u64()].clone()
+            let line_w = vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, line_str)
+            let line_origin_x = if te.rtl {
+                te.x + te.padding_px + gutter + max_te_f32(0.0, text_w - line_w)
+            } else {
+                te.x + te.padding_px + gutter
+            }
+            let rel_x = max_te_f32(0.0, inp.mouse_x - line_origin_x)
+            let best_col = 0
+            let best_dist = rel_x
+            let llen = line_str.len().to_i32()
+            for c in 1..(llen + 1) {
+                let px = vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, line_str[0..c.to_u64()].clone())
+                let d = if px > rel_x { px - rel_x } else { rel_x - px }
+                if d <= best_dist {
+                    best_dist = d
+                    best_col = c
+                }
+            }
+            te.caret = ls + best_col
+            te.preferred_col = best_col
+            te_ensure_caret_visible(mut te)
+        }
+        if inp.mouse_just_released != 0 {
+            te.selecting = false
+        }
+
+        if te.focused {
+            let n = te.text.len().to_i32()
+            let shift = inp.key_shift != 0
+            let ctrl = inp.key_ctrl != 0
+
+            if inp.key_escape != 0 {
+                te.focused = false
+            } else if inp.key_select_all != 0 {
+                te_select_all(mut te)
+            } else if inp.key_copy != 0 && te_has_selection(te) {
+                clip_out = te_selected_text(te)
+            } else if inp.key_cut != 0 && te_has_selection(te) && !te.read_only {
+                clip_out = te_selected_text(te)
+                if te_delete_selection(mut te) { changed = true }
+            } else if inp.key_paste != 0 && !te.read_only {
+                if te_insert_str(mut te, clip_in) { changed = true }
+            } else if inp.key_undo != 0 {
+                if te_undo(mut te) { changed = true }
+            } else if inp.key_redo != 0 {
+                if te_redo(mut te) { changed = true }
+            } else {
+                if inp.key_left != 0 {
+                    let np = if ctrl { vitro_spike.textfield.find_prev_word_boundary(te.text, te.caret) } else { clamp_te_i32(te.caret - 1, 0, n) }
+                    te.caret = np
+                    if !shift { te.sel_anchor = np }
+                    let (_, col) = offset_to_line_col(te.text, np)
+                    te.preferred_col = col
+                }
+                if inp.key_right != 0 {
+                    let np = if ctrl { vitro_spike.textfield.find_next_word_boundary(te.text, te.caret) } else { clamp_te_i32(te.caret + 1, 0, n) }
+                    te.caret = np
+                    if !shift { te.sel_anchor = np }
+                    let (_, col) = offset_to_line_col(te.text, np)
+                    te.preferred_col = col
+                }
+                if inp.key_up != 0 {
+                    let (ln, _) = offset_to_line_col(te.text, te.caret)
+                    let np = if ln > 0 { line_col_to_offset(te.text, ln - 1, te.preferred_col) } else { 0 }
+                    te.caret = np
+                    if !shift { te.sel_anchor = np }
+                }
+                if inp.key_down != 0 {
+                    let (ln, _) = offset_to_line_col(te.text, te.caret)
+                    let np = if ln + 1 < line_count(te.text) { line_col_to_offset(te.text, ln + 1, te.preferred_col) } else { n }
+                    te.caret = np
+                    if !shift { te.sel_anchor = np }
+                }
+                if inp.key_home != 0 {
+                    let (ln, _) = offset_to_line_col(te.text, te.caret)
+                    let np = if ctrl { 0 } else { line_start_offset(te.text, ln) }
+                    te.caret = np
+                    if !shift { te.sel_anchor = np }
+                    te.preferred_col = 0
+                }
+                if inp.key_end != 0 {
+                    let (ln, _) = offset_to_line_col(te.text, te.caret)
+                    let np = if ctrl { n } else { line_end_offset(te.text, ln) }
+                    te.caret = np
+                    if !shift { te.sel_anchor = np }
+                    let (_, col) = offset_to_line_col(te.text, np)
+                    te.preferred_col = col
+                }
+                if inp.key_backspace != 0 {
+                    let ok = if ctrl { te_delete_word_backward(mut te) } else { te_backspace(mut te) }
+                    if ok { changed = true }
+                }
+                if inp.key_delete != 0 {
+                    let ok = if ctrl { te_delete_word_forward(mut te) } else { te_delete_forward(mut te) }
+                    if ok { changed = true }
+                }
+                if inp.key_enter != 0 && !te.read_only {
+                    if te_insert_str(mut te, "\n") { changed = true }
+                }
+                if inp.key_tab != 0 && te.accepts_tab && !te.read_only {
+                    if te_insert_str(mut te, "    ") { changed = true }
+                }
+                if inp.char_count > 0 && !te.read_only {
+                    let cps: Vec<i32> = []
+                    if inp.char_count >= 1 { cps.push(inp.char_0) }
+                    if inp.char_count >= 2 { cps.push(inp.char_1) }
+                    if inp.char_count >= 3 { cps.push(inp.char_2) }
+                    if inp.char_count >= 4 { cps.push(inp.char_3) }
+                    for ci in 0..cps.len() {
+                        let cp = cps[ci]
+                        if cp >= 32 && cp <= 126 {
+                            let s = vitro_spike.textfield.ascii_codepoint_to_str(cp)
+                            if te_insert_str(mut te, s) { changed = true }
+                        }
+                    }
+                }
+            }
+
+            if changed || inp.key_left != 0 || inp.key_right != 0 || inp.key_up != 0 || inp.key_down != 0 || inp.key_home != 0 || inp.key_end != 0 {
+                te.blink_timer = 0.0
+                te.blink_on = true
+                te_ensure_caret_visible(mut te)
+            }
+
+            if !env.reduce_motion {
+                te.blink_timer += dt
+                if te.blink_timer >= TEXT_EDITOR_BLINK_PERIOD_SEC {
+                    te.blink_timer -= TEXT_EDITOR_BLINK_PERIOD_SEC
+                    te.blink_on = !te.blink_on
+                }
+            } else {
+                te.blink_on = true
+            }
+        }
+    } else {
+        te.focused = false
+        te.selecting = false
+    }
+
+    vitro_spike.spring.retune_accessible(mut te.hover_spring, 0.20, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut te.focus_spring, 0.18, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut te.scroll_spring, 0.24, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut te.caret_y_spring, 0.12, 0.0, env.reduce_motion)
+
+    vitro_spike.spring.retarget(mut te.hover_spring, if te.hovered { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut te.focus_spring, if te.focused { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut te.hover_spring, dt)
+    vitro_spike.spring.step(mut te.focus_spring, dt)
+    vitro_spike.spring.step(mut te.scroll_spring, dt)
+    vitro_spike.spring.step(mut te.caret_y_spring, dt)
+    vitro_spike.spring.step(mut te.merge_spring, dt)
+    te.scroll_y = te.scroll_spring.value
+
+    (changed, clip_out)
+}
+
+pub fn draw_text_editor(
+    te: TextEditorState,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let w = max_te_f32(TEXT_EDITOR_MIN_WIDTH, te.width)
+    let h = max_te_f32(TEXT_EDITOR_MIN_HEIGHT, te.height)
+    let rad = clamp_te_f32(te.corner_radius, 0.0, min_te_f32(w, h) * 0.5)
+    vitro_spike.meta.register_node(mut reg, te.id, "TextEditor", te.x, te.y, w, h)
+
+    let hv = te.hover_spring.value
+    let fv = te.focus_spring.value
+    let is_identity = !te.glass_enabled || te.cfg.variant == vitro_spike.surface.SURFACE_IDENTITY
+
+    if !is_identity {
+        let preset = match te.cfg.variant {
+            1 => vitro_spike.material.MATERIAL_CLEAR,
+            2 => vitro_spike.material.MATERIAL_PROMINENT,
+            3 => vitro_spike.material.MATERIAL_CHROME,
+            _ => vitro_spike.material.MATERIAL_REGULAR,
+        }
+        let mat = vitro_spike.material.resolve_adaptive_material(
+            preset, te.cfg, mcfg.lens_refraction_gain, 0.0, hv, fv, env,
+        )
+        if te.use_custom_tint {
+            mat = vitro_spike.material.with_tint(mat, te.tint_r, te.tint_g, te.tint_b)
+        }
+        vitro_spike.material.push_glass_shadow(te.x, te.y, w, h, rad, hv, 0.0, te.disabled, false, env)
+        mat.group_id = te.group_id
+        let eff_k: f32 = if te.in_group { max_te_f32(te.smooth_min_k, te.merge_spring.value) } else { te.merge_spring.value }
+        let pill = vitro_spike.material.build_pill(
+            mat, te.x + w * 0.5, te.y + h * 0.5, w * 0.5, h * 0.5, rad,
+            0.0, hv, fv, eff_k,
+            if te.focused { 1 } else { 0 },
+            if te.disabled { 1 } else { 0 },
+        )
+        vitro_spike.host.VitroHost.push_pill(pill)
+        vitro_spike.material.push_material_veil(mat, te.x, te.y, w, h, rad, 1.0, 1.0)
+        vitro_spike.material.push_specular_rim(te.x, te.y, w, h, rad, mat.rim_intensity, hv, fv, false, env)
+        if !te.disabled && hv > 0.02 {
+            vitro_spike.material.push_pointer_shimmer(te.x, te.y, w, h, rad, te.pointer_x, te.pointer_y, hv, env)
+        }
+    }
+
+    // Error border tint
+    if te.error {
+        let (er, eg, eb) = vitro_spike.material.adaptive_destructive_rgb(env)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: te.x, y: te.y, w: w, h: h, radius: rad,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.75, br: er, bg: eg, bb: eb, ba: 0.92,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    let gutter_w = if te.show_line_numbers { TEXT_EDITOR_GUTTER_WIDTH } else { 0.0 }
+    let text_x = te.x + te.padding_px + gutter_w
+    let text_w = max_te_f32(24.0, w - te.padding_px * 2.0 - gutter_w)
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
+    let (sg_r, sg_g, sg_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
+    let alpha: f32 = if te.disabled { vitro_spike.tokens.OPACITY_DISABLED } else { 0.95 }
+
+    vitro_spike.host.VitroHost.set_ui_clip(te.x + 2.0, te.y + 2.0, w - 4.0, h - 4.0)
+    vitro_spike.host.VitroHost.set_font_family(te.font_family)
+
+    if te.show_line_numbers {
+        vitro_spike.layout.draw_divider(
+            te.x + te.padding_px + gutter_w - 6.0, te.y + 6.0, h - 12.0,
+            vitro_spike.layout.AXIS_VERTICAL, 0.0, 0.0, env,
+        )
+    }
+
+    if te.text.len() == 0 {
+        if te.placeholder.len() > 0 {
+            vitro_spike.host.draw_text(
+                text_x, te.y + te.padding_px + 2.0, te.text_scale,
+                te.placeholder, sg_r, sg_g, sg_b, alpha * 0.65,
+            )
+        }
+    } else {
+        let lines = split_hard_lines(te.text)
+        let (sel_lo, sel_hi) = te_selection_bounds(te)
+        let has_sel = sel_lo < sel_hi
+        let (ar, ag, ab) = vitro_spike.material.adaptive_active_accent_rgb(te.tint_r, te.tint_g, te.tint_b, env)
+        let line_offset = 0
+
+        for i in 0..lines.len() {
+            let ln = i.to_i32()
+            let line = lines[i].clone()
+            let ly = te.y + te.padding_px + ln.to_f32() * te.line_height_px - te.scroll_y
+            let line_len = line.len().to_i32()
+
+            if ly + te.line_height_px >= te.y && ly <= te.y + h {
+                if te.show_line_numbers {
+                    let num_s = "${ln + 1}"
+                    vitro_spike.host.draw_text(te.x + te.padding_px, ly + 2.0, te.text_scale * 0.85, num_s, sg_r, sg_g, sg_b, alpha * 0.58)
+                }
+                let line_origin_x = if te.rtl {
+                    let lw = vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, line)
+                    text_x + max_te_f32(0.0, text_w - lw)
+                } else {
+                    text_x
+                }
+                if has_sel {
+                    let l_start = line_offset
+                    let l_end = line_offset + line_len
+                    let ov_lo = if sel_lo > l_start { sel_lo } else { l_start }
+                    let ov_hi = if sel_hi < l_end { sel_hi } else { l_end }
+                    if ov_lo < ov_hi {
+                        let pre = line[0..(ov_lo - l_start).to_u64()].clone()
+                        let mid = line[(ov_lo - l_start).to_u64()..(ov_hi - l_start).to_u64()].clone()
+                        let sx = line_origin_x + vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, pre)
+                        let sw = max_te_f32(4.0, vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, mid))
+                        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                            x: sx, y: ly, w: sw, h: te.line_height_px - 2.0, radius: 3.0,
+                            r: ar, g: ag, b: ab, a: 0.34,
+                            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                            _pad0: 0.0, _pad1: 0.0,
+                        })
+                    }
+                }
+                if line.len() > 0 {
+                    if te.cfg.variant == vitro_spike.surface.SURFACE_CLEAR {
+                        vitro_spike.host.draw_text(line_origin_x, ly + 3.0, te.text_scale, line, 0.0, 0.0, 0.0, alpha * 0.40)
+                    }
+                    vitro_spike.host.draw_text(line_origin_x, ly + 2.0, te.text_scale, line, fg_r, fg_g, fg_b, alpha)
+                }
+            }
+            line_offset += line_len + 1
+        }
+    }
+
+    // Caret (hidden during selection or when unfocused/disabled; RTL-aligned to line origin)
+    if te.focused && !te.disabled && !te.read_only && !te_has_selection(te) && te.blink_on {
+        let (cln, ccol) = offset_to_line_col(te.text, te.caret)
+        let ls = line_start_offset(te.text, cln)
+        let le = line_end_offset(te.text, cln)
+        let full_line = te.text[ls.to_u64()..le.to_u64()].clone()
+        let prefix = te.text[ls.to_u64()..(ls + ccol).to_u64()].clone()
+        let caret_origin_x = if te.rtl {
+            let lw = vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, full_line)
+            text_x + max_te_f32(0.0, text_w - lw)
+        } else {
+            text_x
+        }
+        let cx = caret_origin_x + vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, prefix)
+        let cy = te.y + te.padding_px + cln.to_f32() * te.line_height_px - te.scroll_y
+        let (ar, ag, ab) = vitro_spike.material.adaptive_active_accent_rgb(te.tint_r, te.tint_g, te.tint_b, env)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx, y: cy + 1.0, w: 1.75, h: te.line_height_px - 3.0, radius: 0.85,
+            r: ar, g: ag, b: ab, a: 0.96,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // macOS 26 Tahoe ScrollEdgeEffect at top & bottom of editor viewport
+    let max_sy = te_max_scroll_y(te)
+    if max_sy > 0.5 {
+        let top_i = clamp_te_f32(te.scroll_y / 24.0, 0.0, 1.0)
+        let bot_i = clamp_te_f32((max_sy - te.scroll_y) / 24.0, 0.0, 1.0)
+        vitro_spike.material.push_scroll_edge_effect(0, te.scroll_edge_style, te.x, te.y, w, h, top_i, env)
+        vitro_spike.material.push_scroll_edge_effect(1, te.scroll_edge_style, te.x, te.y, w, h, bot_i, env)
+    }
+
+    vitro_spike.host.VitroHost.clear_ui_clip()
+
+    if te.show_char_count {
+        let cur_n = te.text.len().to_i32()
+        let label = if te.max_chars > 0 { "${cur_n}/${te.max_chars}" } else { "${cur_n} ch" }
+        let lw = vitro_spike.font_metrics.measure_text_width_for(te.font_family, 0.78, label)
+        vitro_spike.host.draw_text(te.x + w - lw - 10.0, te.y + h - 16.0, 0.78, label, sg_r, sg_g, sg_b, 0.72)
+    }
+
+    if fv > 0.01 {
+        vitro_spike.material.push_focus_ring(te.x, te.y, w, h, rad, fv, false, env)
+    }
+}
+
+pub fn text_editor_a11y_role() -> str {
+    "textarea"
+}
+
+pub fn text_editor_a11y_value(te: TextEditorState) -> str {
+    let lines = line_count(te.text)
+    let chars = te.text.len().to_i32()
+    "${lines} lines, ${chars} chars"
+}

@@ -1,0 +1,590 @@
+namespace vitro_spike.solid_skeleton
+
+// Component #36c (Catalog Round 7, Stage 2): Skeleton (SwiftUI .redacted(reason: .placeholder) Twin)
+// macOS 26 Tahoe / iOS 26 Liquid Glass Twin matching Apple HIG & SwiftUI:
+// - 4 distinct layout presets: Card (media + lines + footer pills), ListRow (avatar + 2 lines),
+//   Profile (centered avatar + name + bio), and Article (author meta row + headline + hero + body),
+// - 3 shimmer styles (Sweep, Pulse, Static) with wave-staggered feathered dual-layer Liquid Glass
+//   shimmer sweep (RTL-mirrored) that freezes cleanly under Reduce Motion or Static mode for <1% idle GPU,
+// - Increase Contrast adds crisp 1px bone outlines for clear placeholder affordance,
+// - Smooth spring reveal/cross-fade between loading (active) and loaded states,
+// - 100% opaque macOS Sequoia surfaces via SolidAppearanceEnv (vibrancy-free, zero push_pill, zero glass shaders),
+// - Lint-clean: zero needless clones, zero bool-flag parameters, zero redundant branches.
+
+// --- Layout Preset Constants ---
+pub const SKELETON_PRESET_CARD: i32 = 0
+pub const SKELETON_PRESET_LIST_ROW: i32 = 1
+pub const SKELETON_PRESET_PROFILE: i32 = 2
+pub const SKELETON_PRESET_ARTICLE: i32 = 3
+
+// --- Avatar Shape Constants ---
+pub const SKELETON_AVATAR_NONE: i32 = 0
+pub const SKELETON_AVATAR_CIRCLE: i32 = 1
+pub const SKELETON_AVATAR_ROUNDED: i32 = 2
+
+// --- Shimmer Style Constants ---
+pub const SKELETON_SHIMMER_SWEEP: i32 = 0
+pub const SKELETON_SHIMMER_PULSE: i32 = 1
+pub const SKELETON_SHIMMER_STATIC: i32 = 2
+
+// --- Layout Direction Constants ---
+pub const LAYOUT_DIR_LTR: i32 = 0
+pub const LAYOUT_DIR_RTL: i32 = 1
+
+fn clamp_s_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_s_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_s_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn wrap_phase_01(p: f32) -> f32 {
+    let v = p
+    while v >= 1.0 {
+        v = v - 1.0
+    }
+    while v < 0.0 {
+        v = v + 1.0
+    }
+    v
+}
+
+pub fn solid_skeleton_preset_name(preset: i32) -> str {
+    match preset {
+        1 => "ListRow",
+        2 => "Profile",
+        3 => "Article",
+        _ => "Card",
+    }
+}
+
+pub struct SolidSkeletonState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub cfg: vitro_spike.meta.SolidSkeletonConfig,
+    pub active: bool,
+    pub shimmer_phase: f32,
+    pub shimmer_style: i32,
+    pub reveal_spring: vitro_spike.spring.Spring1D,
+    pub shimmer_spring: vitro_spike.spring.Spring1D,
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+    pub solid_enabled: bool,
+    pub window_active: bool,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+}
+
+pub fn solid_skeleton_new(id: str, x: f32, y: f32) -> SolidSkeletonState {
+    let cfg = vitro_spike.meta.default_solid_skeleton_config()
+    SolidSkeletonState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        cfg: cfg,
+        active: true,
+        shimmer_phase: 0.0,
+        shimmer_style: SKELETON_SHIMMER_SWEEP,
+        reveal_spring: vitro_spike.spring.preset_skeleton_reveal(1.0),
+        shimmer_spring: vitro_spike.spring.preset_skeleton_shimmer(1.0),
+        env: vitro_spike.solid_material.default_solid_env(),
+        solid_enabled: true,
+        window_active: true,
+        shadow_enabled: true,
+        shadow_ambient_opacity: 0.12,
+        shadow_ambient_spread_px: 3.0,
+        shadow_ambient_offset_y_px: 3.0,
+        shadow_contact_opacity: 0.16,
+        shadow_contact_offset_y_px: 1.5,
+        damage_pad_px: 20.0,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.52,
+        tint_b: 1.00,
+        rtl: false,
+    }
+}
+
+pub fn set_solid_skeleton_env(mut s: SolidSkeletonState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    s.env = env
+}
+
+pub fn set_solid_skeleton_variant(mut s: SolidSkeletonState, variant: i32) {
+    s.cfg.solid_variant = if variant < 0 { 0 } else if variant > 3 { 3 } else { variant }
+}
+
+pub fn set_solid_skeleton_window_active(mut s: SolidSkeletonState, active: bool) {
+    s.window_active = active
+}
+
+pub fn enable_solid_skeleton_custom_tint(mut s: SolidSkeletonState, r: f32, g: f32, b: f32) {
+    s.use_custom_tint = true
+    s.tint_r = clamp_s_f32(r, 0.0, 1.0)
+    s.tint_g = clamp_s_f32(g, 0.0, 1.0)
+    s.tint_b = clamp_s_f32(b, 0.0, 1.0)
+}
+
+pub fn clear_solid_skeleton_custom_tint(mut s: SolidSkeletonState) {
+    s.use_custom_tint = false
+}
+
+pub fn set_solid_skeleton_layout_direction(mut s: SolidSkeletonState, dir: i32) {
+    s.rtl = dir == LAYOUT_DIR_RTL
+}
+
+pub fn set_solid_skeleton_preset(mut s: SolidSkeletonState, preset: i32) {
+    s.cfg.layout_preset = if preset < 0 { 0 } else if preset > 3 { 3 } else { preset }
+}
+
+pub fn set_solid_skeleton_shimmer_style(mut s: SolidSkeletonState, style: i32) {
+    s.shimmer_style = if style < 0 { 0 } else if style > 2 { 2 } else { style }
+}
+
+pub fn start_solid_skeleton_loading(mut s: SolidSkeletonState) {
+    s.active = true
+    vitro_spike.spring.retarget(mut s.reveal_spring, 1.0)
+    vitro_spike.spring.retarget(mut s.shimmer_spring, 1.0)
+}
+
+pub fn finish_solid_skeleton_loading(mut s: SolidSkeletonState) {
+    s.active = false
+    vitro_spike.spring.retarget(mut s.reveal_spring, 0.0)
+    vitro_spike.spring.retarget(mut s.shimmer_spring, 0.0)
+}
+
+pub fn solid_skeleton_bounds(s: SolidSkeletonState) -> (f32, f32, f32, f32) {
+    let w = clamp_s_f32(s.cfg.width, 160.0, 800.0)
+    let h = clamp_s_f32(s.cfg.height, 64.0, 560.0)
+    (s.x, s.y, w, h)
+}
+
+pub fn solid_skeleton_damage_rect(s: SolidSkeletonState) -> (f32, f32, f32, f32) {
+    let (sx, sy, sw, sh) = solid_skeleton_bounds(s)
+    let pad: f32 = 20.0
+    let rx = max_s_f32(sx - pad, 0.0)
+    let ry = max_s_f32(sy - pad, 0.0)
+    (rx, ry, sw + pad * 2.0, sh + pad * 2.0 + 6.0)
+}
+
+pub fn is_solid_skeleton_animating(s: SolidSkeletonState) -> bool {
+    let shimmer_running = s.active &&
+        s.cfg.shimmer_enabled &&
+        s.shimmer_style != SKELETON_SHIMMER_STATIC &&
+        !s.env.reduce_motion &&
+        !s.cfg.disabled
+    shimmer_running ||
+    vitro_spike.spring.is_moving(s.reveal_spring) ||
+    vitro_spike.spring.is_moving(s.shimmer_spring) 
+}
+
+pub fn update_solid_skeleton(mut s: SolidSkeletonState, inp: vitro_spike.host.VitroInput) {
+    let env_c = s.env
+    update_solid_skeleton_with_env(mut s, inp, env_c)
+}
+
+pub fn update_solid_skeleton_with_env(
+    mut s: SolidSkeletonState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) {
+    s.env = env
+    vitro_spike.spring.retune_accessible(mut s.reveal_spring, 0.28, 0.08, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.shimmer_spring, 0.40, 0.0, env.reduce_motion)
+
+    vitro_spike.spring.retarget(mut s.reveal_spring, if s.active { 1.0 } else { 0.0 })
+    let shimmer_on = s.active &&
+        s.cfg.shimmer_enabled &&
+        s.shimmer_style != SKELETON_SHIMMER_STATIC &&
+        !env.reduce_motion &&
+        !s.cfg.disabled
+    vitro_spike.spring.retarget(mut s.shimmer_spring, if shimmer_on { 1.0 } else { 0.0 })
+
+    if shimmer_on {
+        let dt = clamp_s_f32(inp.dt_sec, 0.0, 0.05)
+        let spd = clamp_s_f32(s.cfg.shimmer_speed, 0.2, 3.0)
+        s.shimmer_phase = wrap_phase_01(s.shimmer_phase + dt * spd)
+    }
+
+    vitro_spike.spring.step(mut s.reveal_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut s.shimmer_spring, inp.dt_sec)
+}
+
+fn draw_solid_skeleton_bone(
+    bx: f32,
+    by: f32,
+    bw: f32,
+    bh: f32,
+    rad: f32,
+    rev_t: f32,
+    shimmer_amt: f32,
+    shimmer_style: i32,
+    phase: f32,
+    bone_index: i32,
+    rtl_dir: i32,
+    tok: vitro_spike.solid_material.SolidSkeletonTokens,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    if bw <= 1.0 || bh <= 1.0 {
+        return
+    }
+    let stag_phase = wrap_phase_01(phase + bone_index.to_f32() * 0.075)
+    let pulse_mul: f32 = if shimmer_style == SKELETON_SHIMMER_PULSE && shimmer_amt > 0.02 && !env.reduce_motion {
+        let tri = if stag_phase < 0.5 { stag_phase * 2.0 } else { (1.0 - stag_phase) * 2.0 }
+        0.74 + 0.26 * tri * shimmer_amt
+    } else {
+        1.0
+    }
+    let bone_rad = min_s_f32(rad, min_s_f32(bw, bh) * 0.5)
+    let bpx: f32 = if env.increase_contrast { 1.0 } else { 0.5 }
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: bx, y: by, w: bw, h: bh, radius: bone_rad,
+        r: tok.bone_r, g: tok.bone_g, b: tok.bone_b, a: tok.bone_a * pulse_mul * rev_t,
+        border_px: bpx, br: tok.bone_border_r, bg: tok.bone_border_g, bb: tok.bone_border_b, ba: tok.bone_border_a * rev_t,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    // Subtle vibrancy-free directional sheen band (Sweep mode, frozen under Reduce Motion)
+    if shimmer_style == SKELETON_SHIMMER_SWEEP && shimmer_amt > 0.02 && !env.reduce_motion && tok.sheen_a > 0.005 {
+        let p = if rtl_dir == LAYOUT_DIR_RTL { 1.0 - stag_phase } else { stag_phase }
+        let band_w = clamp_s_f32(bw * 0.38, 24.0, 104.0)
+        let travel = bw + band_w
+        let raw_x = bx - band_w + travel * p
+        let clip_x0 = max_s_f32(raw_x, bx)
+        let clip_x1 = min_s_f32(raw_x + band_w, bx + bw)
+        let vis_w = clip_x1 - clip_x0
+        let hi_a: f32 = tok.sheen_a * shimmer_amt * rev_t
+        if vis_w > 1.5 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: clip_x0, y: by, w: vis_w, h: bh,
+                radius: min_s_f32(bone_rad, min_s_f32(vis_w, bh) * 0.5),
+                r: tok.sheen_r, g: tok.sheen_g, b: tok.sheen_b, a: hi_a * 0.55,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            let core_w = band_w * 0.42
+            let core_raw_x = raw_x + (band_w - core_w) * 0.5
+            let core_x0 = max_s_f32(core_raw_x, bx)
+            let core_x1 = min_s_f32(core_raw_x + core_w, bx + bw)
+            let core_vis = core_x1 - core_x0
+            if core_vis > 1.5 {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: core_x0, y: by, w: core_vis, h: bh,
+                    radius: min_s_f32(bone_rad, min_s_f32(core_vis, bh) * 0.5),
+                    r: tok.sheen_r, g: tok.sheen_g, b: tok.sheen_b, a: hi_a * 0.85,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+    }
+}
+
+pub fn draw_solid_skeleton(
+    s: SolidSkeletonState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_skeleton_with_env(s, s.env, mut reg)
+}
+
+pub fn draw_solid_skeleton_with_env(
+    s: SolidSkeletonState,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let rev_t = clamp_s_f32(s.reveal_spring.value, 0.0, 1.0)
+    if rev_t <= 0.015 {
+        return
+    }
+
+    let (sx, sy, sw, sh) = solid_skeleton_bounds(s)
+    let rad = clamp_s_f32(s.cfg.corner_radius, 8.0, 28.0)
+    vitro_spike.meta.register_node(mut reg, s.id, "SolidSkeleton", sx, sy, sw, sh)
+
+    let tok = vitro_spike.solid_material.resolve_solid_skeleton_tokens(
+        s.cfg.solid_variant, env, s.use_custom_tint, s.tint_r, s.tint_g, s.tint_b, s.window_active, s.cfg.disabled,
+    )
+
+    if s.cfg.show_surface && s.solid_enabled {
+        if s.shadow_enabled && tok.has_shadow {
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                sx, sy, sw, sh, rad, 0.0, 0.0, s.cfg.disabled, env,
+                s.shadow_enabled, s.shadow_ambient_opacity, s.shadow_ambient_spread_px,
+                s.shadow_ambient_offset_y_px, s.shadow_contact_opacity, s.shadow_contact_offset_y_px,
+            )
+        }
+        let bpx: f32 = if env.increase_contrast { max_s_f32(s.cfg.border_width_px, 1.5) } else { s.cfg.border_width_px }
+        let ba: f32 = clamp_s_f32(if env.increase_contrast { tok.border_a } else { max_s_f32(tok.border_a, s.cfg.border_opacity) }, 0.0, 1.0)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: sx, y: sy, w: sw, h: sh, radius: rad,
+            r: tok.bg_r, g: tok.bg_g, b: tok.bg_b, a: tok.bg_a * rev_t,
+            border_px: bpx, br: tok.border_r, bg: tok.border_g, bb: tok.border_b, ba: ba * rev_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let hl_a = min_s_f32(tok.top_highlight_a, s.cfg.top_highlight_alpha)
+        if hl_a > 0.005 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: sx + rad * 0.5, y: sy + 1.0, w: max_s_f32(sw - rad, 12.0), h: 1.0, radius: 0.5,
+                r: 1.0, g: 1.0, b: 1.0, a: hl_a * rev_t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    let pad: f32 = 16.0
+    let bone_r = clamp_s_f32(s.cfg.bone_radius, 3.0, 14.0)
+    let gap = clamp_s_f32(s.cfg.line_spacing_px, 6.0, 20.0)
+    let shimmer_amt = clamp_s_f32(s.shimmer_spring.value, 0.0, 1.0)
+    let rtl_dir: i32 = if s.rtl { LAYOUT_DIR_RTL } else { LAYOUT_DIR_LTR }
+    let inner_x = sx + pad
+    let inner_w = max_s_f32(sw - pad * 2.0, 60.0)
+    let cur_y = sy + pad
+
+    if s.cfg.layout_preset == SKELETON_PRESET_LIST_ROW {
+        let av_sz: f32 = if s.cfg.avatar_shape == SKELETON_AVATAR_NONE { 0.0 } else { 40.0 }
+        let av_rad: f32 = if s.cfg.avatar_shape == SKELETON_AVATAR_CIRCLE { 20.0 } else { 10.0 }
+        if av_sz > 1.0 {
+            let av_x: f32 = if s.rtl { inner_x + inner_w - av_sz } else { inner_x }
+            draw_solid_skeleton_bone(av_x, sy + (sh - av_sz) * 0.5, av_sz, av_sz, av_rad, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, 0, rtl_dir, tok, env)
+        }
+        let text_off: f32 = if av_sz > 1.0 { av_sz + 12.0 } else { 0.0 }
+        let tx_base: f32 = if s.rtl { inner_x } else { inner_x + text_off }
+        let tw_avail = max_s_f32(inner_w - text_off, 48.0)
+        let title_w = tw_avail * 0.62
+        let sub_w = tw_avail * 0.86
+        let t_x: f32 = if s.rtl { tx_base + tw_avail - title_w } else { tx_base }
+        let s_x: f32 = if s.rtl { tx_base + tw_avail - sub_w } else { tx_base }
+        draw_solid_skeleton_bone(t_x, sy + sh * 0.5 - 14.0, title_w, 12.0, bone_r, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, 1, rtl_dir, tok, env)
+        draw_solid_skeleton_bone(s_x, sy + sh * 0.5 + 4.0, sub_w, 10.0, bone_r, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, 2, rtl_dir, tok, env)
+        return
+    }
+
+    if s.cfg.layout_preset == SKELETON_PRESET_PROFILE {
+        let av_sz: f32 = 56.0
+        let av_rad: f32 = if s.cfg.avatar_shape == SKELETON_AVATAR_ROUNDED { 14.0 } else { 28.0 }
+        draw_solid_skeleton_bone(sx + (sw - av_sz) * 0.5, cur_y, av_sz, av_sz, av_rad, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, 0, rtl_dir, tok, env)
+        cur_y = cur_y + av_sz + 14.0
+        let name_w = inner_w * 0.52
+        draw_solid_skeleton_bone(sx + (sw - name_w) * 0.5, cur_y, name_w, 14.0, bone_r, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, 1, rtl_dir, tok, env)
+        cur_y = cur_y + 14.0 + gap
+        let bio_w = inner_w * 0.78
+        draw_solid_skeleton_bone(sx + (sw - bio_w) * 0.5, cur_y, bio_w, 10.0, bone_r, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, 2, rtl_dir, tok, env)
+        return
+    }
+
+    if s.cfg.layout_preset == SKELETON_PRESET_ARTICLE {
+        let av_sz: f32 = 26.0
+        let av_rad: f32 = if s.cfg.avatar_shape == SKELETON_AVATAR_ROUNDED { 7.0 } else { 13.0 }
+        let av_x: f32 = if s.rtl { inner_x + inner_w - av_sz } else { inner_x }
+        draw_solid_skeleton_bone(av_x, cur_y, av_sz, av_sz, av_rad, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, 0, rtl_dir, tok, env)
+        let auth_w = clamp_s_f32(inner_w * 0.34, 48.0, 120.0)
+        let date_w = clamp_s_f32(inner_w * 0.20, 34.0, 76.0)
+        let auth_x: f32 = if s.rtl { av_x - 10.0 - auth_w } else { inner_x + av_sz + 10.0 }
+        let date_x: f32 = if s.rtl { inner_x } else { inner_x + inner_w - date_w }
+        draw_solid_skeleton_bone(auth_x, cur_y + 3.0, auth_w, 10.0, bone_r, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, 1, rtl_dir, tok, env)
+        draw_solid_skeleton_bone(date_x, cur_y + 15.0, date_w, 8.0, bone_r, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, 1, rtl_dir, tok, env)
+        cur_y = cur_y + av_sz + 12.0
+
+        let head_w = inner_w * 0.84
+        let head_x: f32 = if s.rtl { inner_x + inner_w - head_w } else { inner_x }
+        draw_solid_skeleton_bone(head_x, cur_y, head_w, 16.0, bone_r, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, 2, rtl_dir, tok, env)
+        cur_y = cur_y + 16.0 + gap
+
+        if s.cfg.show_media_header && cur_y + 52.0 < sy + sh - pad {
+            let hero_h = clamp_s_f32(sh * 0.28, 44.0, 110.0)
+            let hero_rad = vitro_spike.solid_material.solid_concentric_inner_radius(rad, pad * 0.5, 6.0)
+            draw_solid_skeleton_bone(inner_x, cur_y, inner_w, hero_h, hero_rad, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, 3, rtl_dir, tok, env)
+            cur_y = cur_y + hero_h + 12.0
+        }
+
+        let lines = if s.cfg.line_count < 1 { 1 } else if s.cfg.line_count > 8 { 8 } else { s.cfg.line_count }
+        for i in 0..lines {
+            if cur_y + 10.0 > sy + sh - pad {
+                break
+            }
+            let ratio: f32 = if i == lines - 1 { 0.62 } else { 0.96 }
+            let lw = inner_w * ratio
+            let lx: f32 = if s.rtl { inner_x + inner_w - lw } else { inner_x }
+            draw_solid_skeleton_bone(lx, cur_y, lw, 10.0, bone_r, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, i + 4, rtl_dir, tok, env)
+            cur_y = cur_y + 10.0 + gap
+        }
+        return
+    }
+
+    // Card preset
+    let bone_idx: i32 = 0
+    if s.cfg.show_media_header {
+        let media_h = clamp_s_f32(sh * 0.40, 54.0, 144.0)
+        let media_rad = vitro_spike.solid_material.solid_concentric_inner_radius(rad, pad * 0.5, 6.0)
+        draw_solid_skeleton_bone(inner_x, cur_y, inner_w, media_h, media_rad, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, bone_idx, rtl_dir, tok, env)
+        cur_y = cur_y + media_h + 14.0
+        bone_idx += 1
+    }
+
+    let lines = if s.cfg.line_count < 1 { 1 } else if s.cfg.line_count > 8 { 8 } else { s.cfg.line_count }
+    for i in 0..lines {
+        if cur_y + 12.0 > sy + sh - pad {
+            break
+        }
+        let ratio: f32 = if i == 0 { 0.72 } else if i == lines - 1 { 0.54 } else { 0.96 }
+        let lh: f32 = if i == 0 { 14.0 } else { 10.0 }
+        let lw = inner_w * ratio
+        let lx: f32 = if s.rtl { inner_x + inner_w - lw } else { inner_x }
+        draw_solid_skeleton_bone(lx, cur_y, lw, lh, bone_r, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, bone_idx, rtl_dir, tok, env)
+        cur_y = cur_y + lh + gap
+        bone_idx += 1
+    }
+
+    if cur_y + 24.0 <= sy + sh - pad {
+        let pill_w = min_s_f32(inner_w * 0.30, 84.0)
+        let pill_x: f32 = if s.rtl { inner_x + inner_w - pill_w } else { inner_x }
+        draw_solid_skeleton_bone(pill_x, sy + sh - pad - 22.0, pill_w, 22.0, 8.0, rev_t, shimmer_amt, s.shimmer_style, s.shimmer_phase, bone_idx, rtl_dir, tok, env)
+    }
+}
+
+// --- Unity-Style EditorProps Bridges (54 props, 10 groups) ---
+pub fn solid_skeleton_to_editor_props(s: SolidSkeletonState) -> vitro_spike.meta.SolidSkeletonEditorProps {
+    let p = vitro_spike.meta.default_solid_skeleton_editor_props()
+    p.width = s.cfg.width
+    p.height = s.cfg.height
+    p.corner_radius = s.cfg.corner_radius
+    p.bone_radius = s.cfg.bone_radius
+    p.line_spacing_px = s.cfg.line_spacing_px
+    p.layout_preset = s.cfg.layout_preset
+    p.avatar_shape = s.cfg.avatar_shape
+    p.line_count = s.cfg.line_count
+    p.show_media_header = s.cfg.show_media_header
+    p.show_surface = s.cfg.show_surface
+    p.shimmer_enabled = s.cfg.shimmer_enabled
+    p.shimmer_style = s.shimmer_style
+    p.shimmer_speed = s.cfg.shimmer_speed
+    p.solid_variant = s.cfg.solid_variant
+    p.solid_enabled = s.solid_enabled
+    p.border_width_px = s.cfg.border_width_px
+    p.border_opacity = s.cfg.border_opacity
+    p.top_highlight_alpha = s.cfg.top_highlight_alpha
+    p.use_custom_tint = s.use_custom_tint
+    p.custom_tint_r = s.tint_r
+    p.custom_tint_g = s.tint_g
+    p.custom_tint_b = s.tint_b
+    p.active = s.active
+    p.window_active = s.window_active
+    p.disabled = s.cfg.disabled
+    p.shadow_enabled = s.shadow_enabled
+    p.shadow_ambient_opacity = s.shadow_ambient_opacity
+    p.shadow_ambient_spread_px = s.shadow_ambient_spread_px
+    p.shadow_ambient_offset_y_px = s.shadow_ambient_offset_y_px
+    p.shadow_contact_opacity = s.shadow_contact_opacity
+    p.shadow_contact_offset_y_px = s.shadow_contact_offset_y_px
+    p.rtl = s.rtl
+    p.backdrop_luma = s.env.backdrop_luma
+    p.reduce_transparency = s.env.reduce_transparency
+    p.increase_contrast = s.env.increase_contrast
+    p.reduce_motion = s.env.reduce_motion
+    p.x = s.x
+    p.y = s.y
+    p.damage_pad_px = s.damage_pad_px
+    p
+}
+
+pub fn solid_skeleton_apply_editor_props(mut s: SolidSkeletonState, p: vitro_spike.meta.SolidSkeletonEditorProps) {
+    s.cfg.width = clamp_s_f32(p.width, 120.0, 720.0)
+    s.cfg.height = clamp_s_f32(p.height, 44.0, 560.0)
+    s.cfg.corner_radius = clamp_s_f32(p.corner_radius, 8.0, 28.0)
+    s.cfg.bone_radius = clamp_s_f32(p.bone_radius, 3.0, 14.0)
+    s.cfg.line_spacing_px = clamp_s_f32(p.line_spacing_px, 6.0, 20.0)
+    set_solid_skeleton_preset(mut s, p.layout_preset)
+    s.cfg.avatar_shape = if p.avatar_shape < 0 { 0 } else if p.avatar_shape > 2 { 2 } else { p.avatar_shape }
+    s.cfg.line_count = if p.line_count < 1 { 1 } else if p.line_count > 8 { 8 } else { p.line_count }
+    s.cfg.show_media_header = p.show_media_header
+    s.cfg.show_surface = p.show_surface
+    s.cfg.shimmer_enabled = p.shimmer_enabled
+    set_solid_skeleton_shimmer_style(mut s, p.shimmer_style)
+    s.cfg.shimmer_speed = clamp_s_f32(p.shimmer_speed, 0.25, 3.0)
+    set_solid_skeleton_variant(mut s, p.solid_variant)
+    s.solid_enabled = p.solid_enabled
+    s.cfg.border_width_px = clamp_s_f32(p.border_width_px, 0.0, 4.0)
+    s.cfg.border_opacity = clamp_s_f32(p.border_opacity, 0.0, 1.0)
+    s.cfg.top_highlight_alpha = clamp_s_f32(p.top_highlight_alpha, 0.0, 0.35)
+    if p.use_custom_tint {
+        enable_solid_skeleton_custom_tint(mut s, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+    } else {
+        clear_solid_skeleton_custom_tint(mut s)
+    }
+    s.active = p.active
+    set_solid_skeleton_window_active(mut s, p.window_active)
+    s.cfg.disabled = p.disabled
+    s.shadow_enabled = p.shadow_enabled
+    s.shadow_ambient_opacity = clamp_s_f32(p.shadow_ambient_opacity, 0.0, 0.40)
+    s.shadow_ambient_spread_px = clamp_s_f32(p.shadow_ambient_spread_px, 0.0, 12.0)
+    s.shadow_ambient_offset_y_px = clamp_s_f32(p.shadow_ambient_offset_y_px, 0.0, 16.0)
+    s.shadow_contact_opacity = clamp_s_f32(p.shadow_contact_opacity, 0.0, 0.45)
+    s.shadow_contact_offset_y_px = clamp_s_f32(p.shadow_contact_offset_y_px, 0.0, 6.0)
+    set_solid_skeleton_layout_direction(mut s, if p.rtl { LAYOUT_DIR_RTL } else { LAYOUT_DIR_LTR })
+    set_solid_skeleton_env(mut s, vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_s_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    })
+    s.x = p.x
+    s.y = p.y
+    s.damage_pad_px = clamp_s_f32(p.damage_pad_px, 4.0, 64.0)
+    vitro_spike.spring.retarget(mut s.reveal_spring, if s.active { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut s.shimmer_spring, if s.active && s.cfg.shimmer_enabled { 1.0 } else { 0.0 })
+}
+
+pub fn solid_skeleton_from_editor_props(
+    id: str,
+    p: vitro_spike.meta.SolidSkeletonEditorProps,
+) -> SolidSkeletonState {
+    let s = solid_skeleton_new(id, p.x, p.y)
+    solid_skeleton_apply_editor_props(mut s, p)
+    s
+}
+
+pub fn solid_skeleton_get_editor_prop(s: SolidSkeletonState, key: str) -> f32 {
+    vitro_spike.meta.get_solid_skeleton_editor_prop(solid_skeleton_to_editor_props(s), key)
+}
+
+pub fn solid_skeleton_set_editor_prop(mut s: SolidSkeletonState, key: str, val: f32) -> bool {
+    let p = solid_skeleton_to_editor_props(s)
+    if !vitro_spike.meta.set_solid_skeleton_editor_prop(mut p, key, val) {
+        return false
+    }
+    solid_skeleton_apply_editor_props(mut s, p)
+    true
+}
+
+pub fn solid_skeleton_get_editor_str(s: SolidSkeletonState, key: str) -> str {
+    vitro_spike.meta.get_solid_skeleton_editor_str(solid_skeleton_to_editor_props(s), key)
+}
+
+pub fn solid_skeleton_set_editor_str(mut s: SolidSkeletonState, key: str, val: str) -> bool {
+    let p = solid_skeleton_to_editor_props(s)
+    if !vitro_spike.meta.set_solid_skeleton_editor_str(mut p, key, val) {
+        return false
+    }
+    solid_skeleton_apply_editor_props(mut s, p)
+    true
+}
+
+pub fn solid_skeleton_editor_props_json(s: SolidSkeletonState) -> str {
+    vitro_spike.meta.dump_solid_skeleton_editor_props_json(solid_skeleton_to_editor_props(s))
+}
+
+pub fn solid_skeleton_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_skeleton_meta_json()
+}

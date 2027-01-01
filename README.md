@@ -1,6 +1,23 @@
-# Vitro (`tesla-gui`) — v0.9.0
+# Vitro (`tesla-gui`) — v0.9.1
 
 GPU-accelerated Liquid Glass UI component library & interactive **Tesla Studio** sandbox written in **Blood** (`v0.0.28`) with a C11 + `wgpu-native` host (`Vulkan` / `DX12` / `Metal`).
+
+## What's New in v0.9.1 (0% Idle GPU + Spatial Tile-Hash Damage + Analytical SDF Shaders)
+- **True 0% GPU Idle Fix (`src/main.blood`, `native/vitro_host.c`)**:
+  - Fixed a self-invalidating status bar feedback loop where `stats.scene_rebuilt` (`Backdrop Cached` / `Damage Scissor` / `Idle 0 GPU`) and `hud_fps`/`p50`/`p95` telemetry were fed back into the hashed frame, preventing `settled_presents` from ever reaching `3` and blocking `MsgWaitForMultipleObjects` idle sleep.
+  - Short-circuited zero-diff interactive frames (`dmg == -1`) so settling backbuffers only blit the cached `offscreen_tex → swap_view` without re-uploading buffers or re-running the composite pass.
+  - Gated `hud_tick` updates to active rendered frames (`stats.scene_rebuilt >= 0`) so idle stays asleep.
+  - Verified on Windows Vulkan (**AMD Radeon RX Vega 11**): idle GPU dropped from **>30% → `0.00%`**.
+- **64×64 Spatial Tile-Hash Damage & Scissored `LiquidLens` (`native/vitro_host.c`)**:
+  - Replaced index-based rect/glyph `memcmp` diffing (which shifted and blew up damage rects whenever hover washes, focus rings, or readouts were inserted/removed) with an order-preserving **64×64 spatial tile hash** (`tile_hash` / `prev_tile_hash`).
+  - Added 2-region split damage (`y < height - 48` vs bottom status strip) and shared dirty-batch upload (`build_dirty_batches_multi`) so distant changes don't merge into a full-screen redraw.
+  - Scissored active `LiquidLens` 2-pass snapshots (`ui_snap_tex` with `CopyDst` + padded `compute_lens_snap_rect()`) so active lens presses no longer force a full-screen 2-pass redraw.
+  - Synthetic hover sweep GPU usage dropped from **`7.48%` → `0.00%`** (`128×64` scissor, `0/15` pills, `8/264` rects vs `1430×884` full redraw before).
+- **Analytical Glass SDF Gradients & `fs_rect` Fast Path (`native/shaders.h`)**:
+  - Aligned `GlassUniforms.pills` from `array<GlassPill, 48>` to `array<GlassPill, 64>` to match `VITRO_MAX_PILLS`.
+  - Replaced 4× finite-difference SDF taps in `fs_instanced` and `fs_lens` with exact analytical `sd_rounded_box_grad()` and `smin_poly_g()`.
+  - Collapsed `fs_group` smooth-min clusters from 2 loops (5× SDF per pill) to **1 single pass (1× SDF per pill)**.
+  - Added sharp/interior fast paths in `fs_rect` to skip `length()`, `smoothstep()`, and border blending where unnecessary.
 
 ## What's New in v0.9.0 (Wallpaper Backdrop + Randomizer + Local Cache + Crossfade)
 - **Runtime Wallpaper Discovery & Photo Backdrop (`src/wallpaper.blood`, `native/vitro_host.c`, `native/shaders.h`)**:

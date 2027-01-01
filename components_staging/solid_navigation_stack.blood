@@ -1,0 +1,1544 @@
+namespace vitro_spike.solid_navigation_stack
+
+// Component #23: SolidNavigationStack (Catalog Round 6 Stage 4 — Separate macOS Sequoia Solid Twin)
+// - SwiftUI NavigationStack + NavigationPath + .navigationTitle(_:) + .navigationSubtitle(_:)
+//   + .navigationBarTitleDisplayMode(.automatic / .inline / .large) + .navigationBarBackButtonHidden
+//   + .toolbar grouped Liquid Glass trailing accessories + interactive .searchable bar
+//   + interactive macOS clickable breadcrumbs + route badge pills.
+// - 100% opaque macOS Sequoia / iOS 18 style (Default/Elevated/Prominent/Plain), vibrancy-free:
+//   ZERO VitroHost.push_pill, ZERO LENS_ROLE_CAPSULE, ZERO GlassEffectContainer, ZERO pointer shimmer.
+// - Full behavioral parity with NavigationStack Stage 2:
+//   * GAP-N1: Dedicated non-overlapping breadcrumb strip with RTL-aware hit-testing, hover pill, and pop-to-index.
+//   * GAP-N2: Interactive .searchable bar (click-to-focus, ASCII char input, Backspace, clear pill, Escape-to-clear).
+//   * GAP-N3: Sequoia opaque elevation shadows on back/toolbar buttons, ToolbarItemGroup cluster backing, custom .tint(_:).
+//   * GAP-N4: SolidNavRouteEntry.badge_count rendered as macOS 26 accent capsule badge pill ("99+" cap).
+//   * GAP-N5: Interactive back-swipe parallax underlying previous-route preview + progressive scrim + commit highlight.
+//   * GAP-N6: Per-route SolidNavRouteEntry.searchable honored alongside global cfg.show_search_bar.
+
+pub const SOLID_NAV_TITLE_AUTOMATIC: i32 = 0
+pub const SOLID_NAV_TITLE_INLINE: i32 = 1
+pub const SOLID_NAV_TITLE_LARGE: i32 = 2
+
+pub const SOLID_NAV_BAR_MIN_HEIGHT_PX: f32 = 44.0
+pub const SOLID_NAV_BAR_DEFAULT_HEIGHT_PX: f32 = 52.0
+pub const SOLID_NAV_LARGE_TITLE_DEFAULT_PX: f32 = 96.0
+pub const SOLID_NAV_MIN_HIT_TARGET_PX: f32 = 44.0
+pub const SOLID_NAV_EDGE_SWIPE_ZONE_PX: f32 = 28.0
+pub const SOLID_NAV_SWIPE_COMMIT_RATIO: f32 = 0.35
+pub const SOLID_NAV_SEARCH_BAR_HEIGHT_PX: f32 = 34.0
+pub const SOLID_NAV_BREADCRUMB_BAR_HEIGHT_PX: f32 = 26.0
+
+pub struct SolidNavRouteEntry {
+    pub id: str,
+    pub title: str,
+    pub subtitle: str,
+    pub badge_count: i32,
+    pub hides_back_button: bool,
+    pub display_mode: i32,
+    pub searchable: bool,
+    pub disabled: bool,
+}
+
+pub struct SolidNavToolbarAction {
+    pub id: str,
+    pub label: str,
+    pub icon: str,
+    pub prominent: bool,
+    pub disabled: bool,
+}
+
+pub struct SolidNavigationStackState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub cfg: vitro_spike.meta.SolidNavigationStackConfig,
+    pub stack: Vec<SolidNavRouteEntry>,
+    pub actions: Vec<SolidNavToolbarAction>,
+    pub font_family: i32,
+    pub scroll_offset_y: f32,
+    pub search_query: str,
+    pub search_focused: bool,
+    pub focused: bool,
+    pub back_hovered: bool,
+    pub back_pressed: bool,
+    pub hovered_action_idx: i32,
+    pub pressed_action_idx: i32,
+    pub hovered_crumb_idx: i32,
+    pub just_popped_id: str,
+    pub just_pushed_id: str,
+    pub just_triggered_action_id: str,
+    // Interactive edge-swipe back gesture state
+    pub swiping_back: bool,
+    pub swipe_start_x: f32,
+    pub swipe_progress: f32,
+    pub transition_dir: i32, // 1 = push, -1 = pop, 0 = idle
+    // Springs
+    pub transition_spring: vitro_spike.spring.Spring1D,
+    pub large_title_spring: vitro_spike.spring.Spring1D,
+    pub back_hover_spring: vitro_spike.spring.Spring1D,
+    pub back_press_spring: vitro_spike.spring.Spring1D,
+    pub action_hover_spring: vitro_spike.spring.Spring1D,
+    pub action_press_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    // Accessibility & macOS Sequoia Solid Twin state
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+    pub solid_enabled: bool,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub rtl: bool,
+    pub window_active: bool,
+    // Typography, shadow, geometry & spring tuning
+    pub search_placeholder: str,
+    pub search_bar_height_px: f32,
+    pub breadcrumb_bar_height_px: f32,
+    pub edge_swipe_zone_px: f32,
+    pub swipe_commit_ratio: f32,
+    pub large_title_scale: f32,
+    pub inline_title_scale: f32,
+    pub subtitle_scale: f32,
+    pub back_label_scale: f32,
+    pub use_custom_springs: bool,
+    pub transition_spring_duration: f32,
+    pub transition_spring_bounce: f32,
+    pub large_title_spring_duration: f32,
+    pub large_title_spring_bounce: f32,
+    pub hover_spring_duration: f32,
+    pub hover_spring_bounce: f32,
+    pub press_spring_duration: f32,
+    pub press_spring_bounce: f32,
+    pub focus_spring_duration: f32,
+    pub focus_spring_bounce: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn decode_printable_ascii(code: i32) -> str {
+    let table: str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    if code >= 32 && code <= 126 {
+        let idx = (code - 32).to_u64()
+        table[idx..idx + 1].clone()
+    } else {
+        ""
+    }
+}
+
+pub fn solid_nav_route_ex(
+    id: str,
+    title: str,
+    subtitle: str,
+    badge_count: i32,
+    hides_back_button: bool,
+    display_mode: i32,
+    searchable: bool,
+    disabled: bool,
+) -> SolidNavRouteEntry {
+    SolidNavRouteEntry {
+        id: id.clone(),
+        title: title.clone(),
+        subtitle: subtitle.clone(),
+        badge_count: badge_count,
+        hides_back_button: hides_back_button,
+        display_mode: display_mode,
+        searchable: searchable,
+        disabled: disabled,
+    }
+}
+
+pub fn solid_nav_route(id: str, title: str, subtitle: str) -> SolidNavRouteEntry {
+    solid_nav_route_ex(id, title, subtitle, 0, false, SOLID_NAV_TITLE_AUTOMATIC, false, false)
+}
+
+pub fn solid_nav_toolbar_action(
+    id: str,
+    label: str,
+    icon: str,
+    prominent: bool,
+    disabled: bool,
+) -> SolidNavToolbarAction {
+    SolidNavToolbarAction {
+        id: id.clone(),
+        label: label.clone(),
+        icon: icon.clone(),
+        prominent: prominent,
+        disabled: disabled,
+    }
+}
+
+fn clone_route(r: SolidNavRouteEntry) -> SolidNavRouteEntry {
+    SolidNavRouteEntry {
+        id: r.id.clone(),
+        title: r.title.clone(),
+        subtitle: r.subtitle.clone(),
+        badge_count: r.badge_count,
+        hides_back_button: r.hides_back_button,
+        display_mode: r.display_mode,
+        searchable: r.searchable,
+        disabled: r.disabled,
+    }
+}
+
+pub fn solid_nav_stack_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    root_title: str,
+    root_subtitle: str,
+) -> SolidNavigationStackState {
+    let cfg = vitro_spike.meta.default_solid_navigation_stack_config()
+    if width > 0.0 { cfg.width = max_f32(width, 240.0) }
+    if height > 0.0 { cfg.height = max_f32(height, 240.0) }
+    let init_stack: Vec<SolidNavRouteEntry> = []
+    init_stack.push(solid_nav_route("root", root_title, root_subtitle))
+    let init_actions: Vec<SolidNavToolbarAction> = []
+    SolidNavigationStackState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        cfg: cfg,
+        stack: move init_stack,
+        actions: move init_actions,
+        font_family: 0,
+        scroll_offset_y: 0.0,
+        search_query: "",
+        search_focused: false,
+        focused: false,
+        back_hovered: false,
+        back_pressed: false,
+        hovered_action_idx: -1,
+        pressed_action_idx: -1,
+        hovered_crumb_idx: -1,
+        just_popped_id: "",
+        just_pushed_id: "",
+        just_triggered_action_id: "",
+        swiping_back: false,
+        swipe_start_x: 0.0,
+        swipe_progress: 0.0,
+        transition_dir: 0,
+        transition_spring: vitro_spike.spring.preset_nav_stack_transition(0.0),
+        large_title_spring: vitro_spike.spring.preset_nav_stack_large_title(1.0),
+        back_hover_spring: vitro_spike.spring.preset_nav_stack_hover(0.0),
+        back_press_spring: vitro_spike.spring.preset_nav_stack_press(0.0),
+        action_hover_spring: vitro_spike.spring.preset_nav_stack_hover(0.0),
+        action_press_spring: vitro_spike.spring.preset_nav_stack_press(0.0),
+        hover_spring: vitro_spike.spring.preset_nav_stack_hover(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        env: vitro_spike.solid_material.default_solid_env(),
+        solid_enabled: true,
+        use_custom_tint: false,
+        custom_tint_r: 0.039,
+        custom_tint_g: 0.518,
+        custom_tint_b: 1.00,
+        rtl: false,
+        window_active: true,
+        search_placeholder: "Search",
+        search_bar_height_px: SOLID_NAV_SEARCH_BAR_HEIGHT_PX,
+        breadcrumb_bar_height_px: SOLID_NAV_BREADCRUMB_BAR_HEIGHT_PX,
+        edge_swipe_zone_px: SOLID_NAV_EDGE_SWIPE_ZONE_PX,
+        swipe_commit_ratio: SOLID_NAV_SWIPE_COMMIT_RATIO,
+        large_title_scale: 1.92,
+        inline_title_scale: 1.24,
+        subtitle_scale: 0.90,
+        back_label_scale: 1.02,
+        use_custom_springs: false,
+        transition_spring_duration: 0.35,
+        transition_spring_bounce: 0.06,
+        large_title_spring_duration: 0.28,
+        large_title_spring_bounce: 0.08,
+        hover_spring_duration: 0.20,
+        hover_spring_bounce: 0.14,
+        press_spring_duration: 0.16,
+        press_spring_bounce: 0.24,
+        focus_spring_duration: 0.26,
+        focus_spring_bounce: 0.0,
+        shadow_enabled: true,
+        shadow_ambient_opacity: 0.18,
+        shadow_ambient_spread_px: 14.0,
+        shadow_ambient_offset_y_px: 6.0,
+        shadow_contact_opacity: 0.14,
+        shadow_contact_offset_y_px: 2.0,
+        damage_pad_px: 24.0,
+    }
+}
+
+pub fn set_solid_nav_stack_env(mut ns: SolidNavigationStackState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    ns.env = env
+}
+
+pub fn set_solid_nav_stack_variant(mut ns: SolidNavigationStackState, solid_variant: i32) {
+    ns.cfg.solid_variant = if solid_variant < 0 { 0 } else if solid_variant > 3 { 3 } else { solid_variant }
+}
+
+pub fn set_solid_nav_stack_tint(mut ns: SolidNavigationStackState, use_custom: bool, r: f32, g: f32, b: f32) {
+    ns.use_custom_tint = use_custom
+    ns.custom_tint_r = clamp_f32(r, 0.0, 1.0)
+    ns.custom_tint_g = clamp_f32(g, 0.0, 1.0)
+    ns.custom_tint_b = clamp_f32(b, 0.0, 1.0)
+}
+
+pub fn set_solid_nav_stack_rtl(mut ns: SolidNavigationStackState, rtl: bool) {
+    ns.rtl = rtl
+}
+
+pub fn set_solid_nav_stack_window_active(mut ns: SolidNavigationStackState, active: bool) {
+    ns.window_active = active
+}
+
+pub fn set_solid_nav_stack_disabled(mut ns: SolidNavigationStackState, disabled: bool) {
+    ns.cfg.disabled = disabled
+    if disabled {
+        ns.back_hovered = false
+        ns.back_pressed = false
+        ns.search_focused = false
+        ns.hovered_action_idx = -1
+        ns.pressed_action_idx = -1
+        ns.hovered_crumb_idx = -1
+        ns.swiping_back = false
+        ns.swipe_progress = 0.0
+    }
+}
+
+pub fn set_solid_nav_stack_scroll(mut ns: SolidNavigationStackState, scroll_y: f32) {
+    ns.scroll_offset_y = max_f32(scroll_y, 0.0)
+}
+
+pub fn solid_nav_stack_add_action(mut ns: SolidNavigationStackState, action: SolidNavToolbarAction) {
+    if ns.actions.len() < 3 {
+        ns.actions.push(action.clone())
+    }
+}
+
+pub fn solid_nav_stack_depth(ns: SolidNavigationStackState) -> i32 {
+    ns.stack.len().to_i32()
+}
+
+pub fn solid_nav_stack_can_go_back(ns: SolidNavigationStackState) -> bool {
+    let n = ns.stack.len()
+    if n <= 1 {
+        return false
+    }
+    let top = ns.stack[n - 1]
+    !top.hides_back_button
+}
+
+pub fn solid_nav_stack_current_title(ns: SolidNavigationStackState) -> str {
+    let n = ns.stack.len()
+    if n == 0 { return "" }
+    ns.stack[n - 1].title.clone()
+}
+
+pub fn solid_nav_stack_current_subtitle(ns: SolidNavigationStackState) -> str {
+    let n = ns.stack.len()
+    if n == 0 { return "" }
+    ns.stack[n - 1].subtitle.clone()
+}
+
+pub fn solid_nav_stack_current_badge(ns: SolidNavigationStackState) -> i32 {
+    let n = ns.stack.len()
+    if n == 0 { return 0 }
+    ns.stack[n - 1].badge_count
+}
+
+pub fn solid_nav_stack_previous_title(ns: SolidNavigationStackState) -> str {
+    let n = ns.stack.len()
+    if n <= 1 { return "" }
+    ns.stack[n - 2].title.clone()
+}
+
+pub fn solid_nav_stack_previous_subtitle(ns: SolidNavigationStackState) -> str {
+    let n = ns.stack.len()
+    if n <= 1 { return "" }
+    ns.stack[n - 2].subtitle.clone()
+}
+
+pub fn solid_nav_stack_search_visible(ns: SolidNavigationStackState) -> bool {
+    if ns.cfg.show_search_bar {
+        return true
+    }
+    let n = ns.stack.len()
+    if n > 0 && ns.stack[n - 1].searchable {
+        return true
+    }
+    false
+}
+
+pub fn solid_nav_stack_breadcrumbs_visible(ns: SolidNavigationStackState) -> bool {
+    ns.cfg.show_breadcrumbs && ns.stack.len() > 1
+}
+
+pub fn solid_nav_stack_effective_display_mode(ns: SolidNavigationStackState) -> i32 {
+    let n = ns.stack.len()
+    if n == 0 {
+        return SOLID_NAV_TITLE_INLINE
+    }
+    let top_mode = ns.stack[n - 1].display_mode
+    let mode = if top_mode != SOLID_NAV_TITLE_AUTOMATIC { top_mode } else { ns.cfg.title_display_mode }
+    if mode == SOLID_NAV_TITLE_AUTOMATIC {
+        if n == 1 { SOLID_NAV_TITLE_LARGE } else { SOLID_NAV_TITLE_INLINE }
+    } else {
+        mode
+    }
+}
+
+pub fn solid_nav_stack_push(mut ns: SolidNavigationStackState, entry: SolidNavRouteEntry) -> bool {
+    if ns.cfg.disabled || entry.disabled {
+        return false
+    }
+    ns.just_pushed_id = entry.id.clone()
+    ns.just_popped_id = ""
+    ns.stack.push(entry.clone())
+    ns.scroll_offset_y = 0.0
+    ns.search_focused = false
+    ns.transition_dir = 1
+    ns.transition_spring.value = 1.0
+    ns.transition_spring.velocity = 0.0
+    vitro_spike.spring.retarget(mut ns.transition_spring, 0.0)
+    true
+}
+
+pub fn solid_nav_stack_pop(mut ns: SolidNavigationStackState) -> bool {
+    let n = ns.stack.len()
+    if ns.cfg.disabled || n <= 1 {
+        return false
+    }
+    let popped_id = ns.stack[n - 1].id.clone()
+    let next_stack: Vec<SolidNavRouteEntry> = []
+    for i in 0..(n - 1) {
+        next_stack.push(clone_route(ns.stack[i]))
+    }
+    ns.stack = move next_stack
+    ns.just_popped_id = popped_id
+    ns.just_pushed_id = ""
+    ns.scroll_offset_y = 0.0
+    ns.search_focused = false
+    ns.transition_dir = -1
+    ns.transition_spring.value = 0.0 - 1.0
+    ns.transition_spring.velocity = 0.0
+    vitro_spike.spring.retarget(mut ns.transition_spring, 0.0)
+    true
+}
+
+pub fn solid_nav_stack_pop_to_index(mut ns: SolidNavigationStackState, target_idx: i32) -> i32 {
+    let n = ns.stack.len().to_i32()
+    if ns.cfg.disabled || n <= 1 {
+        return 0
+    }
+    let clamped = if target_idx < 0 { 0 } else if target_idx >= n - 1 { n - 1 } else { target_idx }
+    let popped = (n - 1) - clamped
+    if popped <= 0 {
+        return 0
+    }
+    let popped_id = ns.stack[(n - 1).to_u64()].id.clone()
+    let next_stack: Vec<SolidNavRouteEntry> = []
+    let keep = (clamped + 1).to_u64()
+    for i in 0..keep {
+        next_stack.push(clone_route(ns.stack[i]))
+    }
+    ns.stack = move next_stack
+    ns.just_popped_id = popped_id
+    ns.just_pushed_id = ""
+    ns.scroll_offset_y = 0.0
+    ns.search_focused = false
+    ns.transition_dir = -1
+    ns.transition_spring.value = 0.0 - 1.0
+    ns.transition_spring.velocity = 0.0
+    vitro_spike.spring.retarget(mut ns.transition_spring, 0.0)
+    popped
+}
+
+pub fn solid_nav_stack_pop_to_root(mut ns: SolidNavigationStackState) -> i32 {
+    solid_nav_stack_pop_to_index(mut ns, 0)
+}
+
+pub fn solid_nav_stack_bounds(ns: SolidNavigationStackState) -> (f32, f32, f32, f32) {
+    let w = max_f32(ns.cfg.width, 240.0)
+    let h = max_f32(ns.cfg.height, 240.0)
+    (ns.x, ns.y, w, h)
+}
+
+pub fn solid_nav_stack_bar_height(ns: SolidNavigationStackState) -> f32 {
+    let base_bar = max_f32(ns.cfg.bar_height, SOLID_NAV_BAR_MIN_HEIGHT_PX)
+    let large_h = max_f32(ns.cfg.large_title_height, base_bar + 28.0)
+    let lt = clamp_f32(ns.large_title_spring.value, 0.0, 1.0)
+    let bar_h = base_bar + (large_h - base_bar) * lt
+    let crumb_extra: f32 = if solid_nav_stack_breadcrumbs_visible(ns) { SOLID_NAV_BREADCRUMB_BAR_HEIGHT_PX } else { 0.0 }
+    let search_extra: f32 = if solid_nav_stack_search_visible(ns) { SOLID_NAV_SEARCH_BAR_HEIGHT_PX + 10.0 } else { 0.0 }
+    bar_h + crumb_extra + search_extra
+}
+
+pub fn solid_nav_stack_bar_rect(ns: SolidNavigationStackState) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, _bh) = solid_nav_stack_bounds(ns)
+    (bx, by, bw, solid_nav_stack_bar_height(ns))
+}
+
+pub fn solid_nav_stack_search_rect(ns: SolidNavigationStackState) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, _bh) = solid_nav_stack_bounds(ns)
+    let bar_bottom_y = by + solid_nav_stack_bar_height(ns)
+    (bx + 14.0, bar_bottom_y - SOLID_NAV_SEARCH_BAR_HEIGHT_PX - 8.0, bw - 28.0, SOLID_NAV_SEARCH_BAR_HEIGHT_PX)
+}
+
+pub fn solid_nav_stack_search_clear_rect(ns: SolidNavigationStackState) -> (f32, f32, f32, f32) {
+    let (sx, sy, sw, sh) = solid_nav_stack_search_rect(ns)
+    let d: f32 = 20.0
+    let cx = if ns.rtl { sx + 8.0 } else { sx + sw - 8.0 - d }
+    (cx, sy + (sh - d) * 0.5, d, d)
+}
+
+fn solid_nav_stack_breadcrumb_strip_y(ns: SolidNavigationStackState) -> f32 {
+    let (_bx, by, _bw, _bh) = solid_nav_stack_bounds(ns)
+    let base_bar = max_f32(ns.cfg.bar_height, SOLID_NAV_BAR_MIN_HEIGHT_PX)
+    let large_h = max_f32(ns.cfg.large_title_height, base_bar + 28.0)
+    let lt = clamp_f32(ns.large_title_spring.value, 0.0, 1.0)
+    by + base_bar + (large_h - base_bar) * lt + 2.0
+}
+
+pub fn solid_nav_stack_content_rect(ns: SolidNavigationStackState) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, bh) = solid_nav_stack_bounds(ns)
+    let bar_h = solid_nav_stack_bar_height(ns)
+    (bx, by + bar_h, bw, max_f32(bh - bar_h, 0.0))
+}
+
+pub fn solid_nav_stack_back_button_rect(ns: SolidNavigationStackState) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, _bh) = solid_nav_stack_bounds(ns)
+    let inline_h = max_f32(ns.cfg.bar_height, SOLID_NAV_BAR_MIN_HEIGHT_PX)
+    let pill_h: f32 = 32.0
+    let pill_y = by + (inline_h - pill_h) * 0.5
+    let prev_title = solid_nav_stack_previous_title(ns)
+    let label_str = if ns.cfg.show_back_title && prev_title.len() > 0 { prev_title } else { "Back" }
+    let max_back_w = clamp_f32(bw * 0.36, 68.0, 148.0)
+    let text_w = vitro_spike.font_metrics.measure_text_width_for(ns.font_family, 1.05, label_str)
+    let pill_w = clamp_f32(28.0 + text_w + 14.0, 62.0, max_back_w)
+    let pill_x = if ns.rtl { bx + bw - 12.0 - pill_w } else { bx + 12.0 }
+    (pill_x, pill_y, pill_w, pill_h)
+}
+
+pub fn solid_nav_stack_action_rect(ns: SolidNavigationStackState, idx: i32) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, _bh) = solid_nav_stack_bounds(ns)
+    let inline_h = max_f32(ns.cfg.bar_height, SOLID_NAV_BAR_MIN_HEIGHT_PX)
+    let btn_w: f32 = 32.0
+    let btn_h: f32 = 32.0
+    let gap: f32 = 8.0
+    let pill_y = by + (inline_h - btn_h) * 0.5
+    let slot = idx.to_f32()
+    let pill_x = if ns.rtl {
+        bx + 12.0 + slot * (btn_w + gap)
+    } else {
+        bx + bw - 12.0 - btn_w - slot * (btn_w + gap)
+    }
+    (pill_x, pill_y, btn_w, btn_h)
+}
+
+fn solid_rect_edge_distance(
+    ax: f32, ay: f32, ahw: f32, ahh: f32,
+    bx: f32, by: f32, bhw: f32, bhh: f32,
+) -> f32 {
+    let dx = vitro_spike.color_picker.abs_f32(ax - bx) - (ahw + bhw)
+    let dy = vitro_spike.color_picker.abs_f32(ay - by) - (ahh + bhh)
+    let gx = if dx > 0.0 { dx } else { 0.0 }
+    let gy = if dy > 0.0 { dy } else { 0.0 }
+    if gx > 0.0 && gy > 0.0 {
+        // Approximate Euclidean gap without sqrt dependency
+        max_f32(gx, gy) + 0.4142 * min_f32(gx, gy)
+    } else if gx > 0.0 || gy > 0.0 {
+        max_f32(gx, gy)
+    } else {
+        max_f32(dx, dy)
+    }
+}
+
+pub fn solid_nav_stack_edge_distance(a: SolidNavigationStackState, b: SolidNavigationStackState) -> f32 {
+    let (ax, ay, aw, ah) = solid_nav_stack_bounds(a)
+    let (bx, by, bw, bh) = solid_nav_stack_bounds(b)
+    solid_rect_edge_distance(
+        ax + aw * 0.5, ay + ah * 0.5, aw * 0.5, ah * 0.5,
+        bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
+}
+
+pub fn solid_nav_stack_damage_rect(ns: SolidNavigationStackState) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, bh) = solid_nav_stack_bounds(ns)
+    let pad: f32 = ns.damage_pad_px
+    (bx - pad, by - pad, bw + pad * 2.0, bh + pad * 2.0)
+}
+
+pub fn is_solid_nav_stack_animating(ns: SolidNavigationStackState) -> bool {
+    ns.swiping_back ||
+    vitro_spike.spring.is_moving(ns.transition_spring) ||
+    vitro_spike.spring.is_moving(ns.large_title_spring) ||
+    vitro_spike.spring.is_moving(ns.back_hover_spring) ||
+    vitro_spike.spring.is_moving(ns.back_press_spring) ||
+    vitro_spike.spring.is_moving(ns.action_hover_spring) ||
+    vitro_spike.spring.is_moving(ns.action_press_spring) ||
+    vitro_spike.spring.is_moving(ns.hover_spring) ||
+    vitro_spike.spring.is_moving(ns.focus_spring)
+}
+
+fn pt_in_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+    px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+fn hit_test_breadcrumb(ns: SolidNavigationStackState, mx: f32, my: f32) -> i32 {
+    if !solid_nav_stack_breadcrumbs_visible(ns) {
+        return -1
+    }
+    let (bx, _by, bw, _bh) = solid_nav_stack_bounds(ns)
+    let strip_y = solid_nav_stack_breadcrumb_strip_y(ns)
+    if my < strip_y - 2.0 || my > strip_y + SOLID_NAV_BREADCRUMB_BAR_HEIGHT_PX {
+        return -1
+    }
+    let cx = if ns.rtl { bx + bw - 16.0 } else { bx + 16.0 }
+    let n = ns.stack.len()
+    for i in 0..n {
+        let seg = ns.stack[i].title.clone()
+        let seg_w = vitro_spike.font_metrics.measure_text_width_for(ns.font_family, 0.82, seg) + 10.0
+        let sep_w: f32 = if i + 1 < n {
+            vitro_spike.font_metrics.measure_text_width_for(ns.font_family, 0.82, " / ")
+        } else {
+            0.0
+        }
+        let pill_x = if ns.rtl { cx - seg_w } else { cx }
+        if i + 1 < n && mx >= pill_x && mx <= pill_x + seg_w {
+            return i.to_i32()
+        }
+        if ns.rtl {
+            cx = cx - seg_w - sep_w
+        } else {
+            cx = cx + seg_w + sep_w
+        }
+    }
+    -1
+}
+
+pub fn update_solid_nav_stack(
+    mut ns: SolidNavigationStackState,
+    inp: vitro_spike.host.VitroInput,
+) -> bool {
+    let env_c = ns.env.clone()
+    update_solid_nav_stack_with_env(mut ns, inp, env_c)
+}
+
+pub fn update_solid_nav_stack_with_env(
+    mut ns: SolidNavigationStackState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) -> bool {
+    ns.env = env
+    ns.just_popped_id = ""
+    ns.just_pushed_id = ""
+    ns.just_triggered_action_id = ""
+
+    let (bx, by, bw, bh) = solid_nav_stack_bounds(ns)
+    let over_shell = pt_in_rect(inp.mouse_x, inp.mouse_y, bx, by, bw, bh)
+    if over_shell {
+            }
+
+    let can_back = solid_nav_stack_can_go_back(ns)
+    let (back_x, back_y, back_w, back_h) = solid_nav_stack_back_button_rect(ns)
+    let back_hit_pad_y = max_f32((SOLID_NAV_MIN_HIT_TARGET_PX - back_h) * 0.5, 0.0)
+    let over_back = can_back && !ns.cfg.disabled && pt_in_rect(
+        inp.mouse_x, inp.mouse_y, back_x, back_y - back_hit_pad_y, back_w, back_h + back_hit_pad_y * 2.0,
+    )
+
+    let search_vis = solid_nav_stack_search_visible(ns)
+    let (sx, sy, sw, sh) = solid_nav_stack_search_rect(ns)
+    let over_search = search_vis && !ns.cfg.disabled && pt_in_rect(inp.mouse_x, inp.mouse_y, sx, sy, sw, sh)
+    let (scx, scy, scw, sch) = solid_nav_stack_search_clear_rect(ns)
+    let over_search_clear = over_search && ns.search_query.len() > 0 && pt_in_rect(inp.mouse_x, inp.mouse_y, scx - 4.0, scy - 4.0, scw + 8.0, sch + 8.0)
+
+    let mut_changed = false
+
+    // Hit-test toolbar actions
+    let act_n = ns.actions.len().to_i32()
+    let hov_act: i32 = -1
+    if !ns.cfg.disabled {
+        for i in 0..act_n {
+            if !ns.actions[i.to_u64()].disabled {
+                let (ax, ay, aw, ah) = solid_nav_stack_action_rect(ns, i)
+                let apad = max_f32((SOLID_NAV_MIN_HIT_TARGET_PX - ah) * 0.5, 0.0)
+                if pt_in_rect(inp.mouse_x, inp.mouse_y, ax, ay - apad, aw, ah + apad * 2.0) {
+                    hov_act = i
+                }
+            }
+        }
+    }
+    ns.hovered_action_idx = hov_act
+    ns.back_hovered = over_back
+    ns.hovered_crumb_idx = if !ns.cfg.disabled { hit_test_breadcrumb(ns, inp.mouse_x, inp.mouse_y) } else { -1 }
+
+    if !ns.cfg.disabled {
+        // Mouse press
+        if inp.mouse_just_pressed != 0 {
+            if over_shell {
+                ns.focused = true
+                if over_search_clear {
+                    ns.search_query = ""
+                    ns.search_focused = true
+                    mut_changed = true
+                } else if over_search {
+                    ns.search_focused = true
+                } else {
+                    ns.search_focused = false
+                    if over_back {
+                        ns.back_pressed = true
+                    } else if hov_act >= 0 {
+                        ns.pressed_action_idx = hov_act
+                    } else if ns.hovered_crumb_idx >= 0 {
+                        if solid_nav_stack_pop_to_index(mut ns, ns.hovered_crumb_idx) > 0 {
+                            mut_changed = true
+                        }
+                    } else if can_back && ns.cfg.edge_swipe_enabled {
+                        let in_swipe_zone = if ns.rtl {
+                            inp.mouse_x >= bx + bw - SOLID_NAV_EDGE_SWIPE_ZONE_PX && inp.mouse_x <= bx + bw
+                        } else {
+                            inp.mouse_x >= bx && inp.mouse_x <= bx + SOLID_NAV_EDGE_SWIPE_ZONE_PX
+                        }
+                        if in_swipe_zone {
+                            ns.swiping_back = true
+                            ns.swipe_start_x = inp.mouse_x
+                            ns.swipe_progress = 0.0
+                        }
+                    }
+                }
+            } else {
+                ns.focused = false
+                ns.search_focused = false
+            }
+        }
+
+        // Interactive edge back-swipe tracking
+        if ns.swiping_back && inp.mouse_down != 0 {
+            let raw_dx = if ns.rtl { ns.swipe_start_x - inp.mouse_x } else { inp.mouse_x - ns.swipe_start_x }
+            let prog = clamp_f32(raw_dx / max_f32(bw, 1.0), 0.0, 1.0)
+            ns.swipe_progress = prog
+        }
+
+        // Mouse release
+        if inp.mouse_just_released != 0 {
+            if ns.back_pressed {
+                ns.back_pressed = false
+                if over_back {
+                    if solid_nav_stack_pop(mut ns) {
+                        mut_changed = true
+                    }
+                }
+            }
+            if ns.pressed_action_idx >= 0 {
+                let pi = ns.pressed_action_idx
+                ns.pressed_action_idx = -1
+                if pi == hov_act && pi < act_n {
+                    ns.just_triggered_action_id = ns.actions[pi.to_u64()].id.clone()
+                    mut_changed = true
+                }
+            }
+            if ns.swiping_back {
+                ns.swiping_back = false
+                if ns.swipe_progress >= SOLID_NAV_SWIPE_COMMIT_RATIO {
+                    if solid_nav_stack_pop(mut ns) {
+                        mut_changed = true
+                    }
+                }
+                ns.swipe_progress = 0.0
+            }
+        }
+
+        // Interactive .searchable text input when search field is focused
+        if ns.search_focused && search_vis {
+            if inp.char_count > 0 && ns.search_query.len() < 64 {
+                let c0 = decode_printable_ascii(inp.char_0)
+                if c0.len() > 0 {
+                    ns.search_query = "${ns.search_query}${c0}"
+                    mut_changed = true
+                }
+                if inp.char_count > 1 && ns.search_query.len() < 64 {
+                    let c1 = decode_printable_ascii(inp.char_1)
+                    if c1.len() > 0 {
+                        ns.search_query = "${ns.search_query}${c1}"
+                        mut_changed = true
+                    }
+                }
+                if inp.char_count > 2 && ns.search_query.len() < 64 {
+                    let c2 = decode_printable_ascii(inp.char_2)
+                    if c2.len() > 0 {
+                        ns.search_query = "${ns.search_query}${c2}"
+                        mut_changed = true
+                    }
+                }
+                if inp.char_count > 3 && ns.search_query.len() < 64 {
+                    let c3 = decode_printable_ascii(inp.char_3)
+                    if c3.len() > 0 {
+                        ns.search_query = "${ns.search_query}${c3}"
+                        mut_changed = true
+                    }
+                }
+            }
+            if inp.key_backspace != 0 && ns.search_query.len() > 0 {
+                let nl = ns.search_query.len() - 1
+                ns.search_query = ns.search_query[0..nl].clone()
+                mut_changed = true
+            } else if inp.key_escape != 0 {
+                if ns.search_query.len() > 0 {
+                    ns.search_query = ""
+                    mut_changed = true
+                } else {
+                    ns.search_focused = false
+                }
+            } else if inp.key_enter != 0 {
+                ns.search_focused = false
+            }
+        } else if ns.focused {
+            // Keyboard navigation when focused (outside search text entry)
+            if inp.key_escape != 0 || inp.key_backspace != 0 {
+                if can_back && solid_nav_stack_pop(mut ns) {
+                    mut_changed = true
+                } else {
+                    ns.focused = false
+                }
+            } else if inp.key_home != 0 {
+                if solid_nav_stack_pop_to_root(mut ns) > 0 {
+                    mut_changed = true
+                }
+            } else if (ns.rtl && inp.key_right != 0 && inp.key_ctrl != 0) || (!ns.rtl && inp.key_left != 0 && inp.key_ctrl != 0) {
+                if can_back && solid_nav_stack_pop(mut ns) {
+                    mut_changed = true
+                }
+            }
+        }
+    }
+
+    // Large title collapse target based on display mode & scroll offset
+    let eff_mode = solid_nav_stack_effective_display_mode(ns)
+    let large_target: f32 = if eff_mode == SOLID_NAV_TITLE_LARGE {
+        clamp_f32(1.0 - ns.scroll_offset_y / 44.0, 0.0, 1.0)
+    } else {
+        0.0
+    }
+
+    let dt = clamp_f32(inp.dt_sec, 0.001, 0.05)
+    vitro_spike.spring.retune_accessible(mut ns.transition_spring, 0.35, 0.06, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut ns.large_title_spring, 0.28, 0.08, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut ns.back_hover_spring, 0.20, 0.14, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut ns.back_press_spring, 0.16, 0.24, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut ns.action_hover_spring, 0.20, 0.14, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut ns.action_press_spring, 0.16, 0.24, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut ns.hover_spring, 0.20, 0.14, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut ns.focus_spring, 0.26, 0.0, env.reduce_motion)
+
+    vitro_spike.spring.retarget(mut ns.large_title_spring, large_target)
+    vitro_spike.spring.retarget(mut ns.back_hover_spring, if ns.back_hovered { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut ns.back_press_spring, if ns.back_pressed { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut ns.action_hover_spring, if ns.hovered_action_idx >= 0 { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut ns.action_press_spring, if ns.pressed_action_idx >= 0 { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut ns.hover_spring, if over_shell && !ns.cfg.disabled { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut ns.focus_spring, if ns.focused && !ns.cfg.disabled { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut ns.transition_spring, dt)
+    vitro_spike.spring.step(mut ns.large_title_spring, dt)
+    vitro_spike.spring.step(mut ns.back_hover_spring, dt)
+    vitro_spike.spring.step(mut ns.back_press_spring, dt)
+    vitro_spike.spring.step(mut ns.action_hover_spring, dt)
+    vitro_spike.spring.step(mut ns.action_press_spring, dt)
+    vitro_spike.spring.step(mut ns.hover_spring, dt)
+    vitro_spike.spring.step(mut ns.focus_spring, dt)
+
+    if !vitro_spike.spring.is_moving(ns.transition_spring) {
+        ns.transition_dir = 0
+    }
+
+    mut_changed
+}
+
+pub fn draw_solid_nav_stack(
+    ns: SolidNavigationStackState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_nav_stack_with_env(ns, ns.env, mut reg)
+}
+
+pub fn draw_solid_nav_stack_with_env(
+    ns: SolidNavigationStackState,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let (bx, by, bw, bh) = solid_nav_stack_bounds(ns)
+    let bar_h = solid_nav_stack_bar_height(ns)
+    let inline_h = max_f32(ns.cfg.bar_height, SOLID_NAV_BAR_MIN_HEIGHT_PX)
+    let rad = clamp_f32(ns.cfg.corner_radius, 0.0, 28.0)
+    let lt = clamp_f32(ns.large_title_spring.value, 0.0, 1.0)
+    let hov = clamp_f32(ns.hover_spring.value, 0.0, 1.0)
+    let foc = clamp_f32(ns.focus_spring.value, 0.0, 1.0)
+    let bhov = clamp_f32(ns.back_hover_spring.value, 0.0, 1.0)
+    let bprs = clamp_f32(ns.back_press_spring.value, 0.0, 1.0)
+
+    let tokens = vitro_spike.solid_material.resolve_solid_navigation_stack_tokens(
+        ns.cfg.solid_variant,
+        ns.use_custom_tint,
+        ns.custom_tint_r,
+        ns.custom_tint_g,
+        ns.custom_tint_b,
+        ns.cfg.border_width_px,
+        ns.cfg.border_opacity,
+        ns.cfg.top_highlight_alpha,
+        ns.window_active,
+        ns.cfg.disabled,
+        env,
+    )
+    let is_prominent = ns.cfg.solid_variant == vitro_spike.solid_material.SOLID_NAV_STACK_PROMINENT
+
+    vitro_spike.meta.register_node(mut reg, ns.id, "SolidNavigationStack", bx, by, bw, bh)
+
+    // 1. Opaque macOS Sequoia container shell + elevation shadow (zero push_pill / vibrancy)
+    if ns.solid_enabled {
+        if tokens.has_shadow && ns.shadow_enabled {
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                bx, by, bw, bh, rad, hov * 0.25, 0.0, ns.cfg.disabled, env,
+                ns.shadow_enabled, ns.shadow_ambient_opacity, ns.shadow_ambient_spread_px,
+                ns.shadow_ambient_offset_y_px, ns.shadow_contact_opacity, ns.shadow_contact_offset_y_px,
+            )
+        }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bx, y: by, w: bw, h: bh, radius: rad,
+            r: tokens.content_r, g: tokens.content_g, b: tokens.content_b, a: tokens.content_a,
+            border_px: tokens.border_px,
+            br: tokens.border_r, bg: tokens.border_g, bb: tokens.border_b, ba: tokens.border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bx + tokens.border_px, y: by + tokens.border_px,
+            w: max_f32(bw - tokens.border_px * 2.0, 4.0), h: max_f32(bar_h - tokens.border_px, 4.0),
+            radius: max_f32(rad - 1.0, 0.0),
+            r: tokens.bar_r, g: tokens.bar_g, b: tokens.bar_b, a: tokens.bar_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if tokens.top_highlight_a > 0.005 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: bx + rad * 0.5, y: by + 1.0, w: max_f32(bw - rad, 4.0), h: 1.0, radius: 0.0,
+                r: 1.0, g: 1.0, b: 1.0, a: tokens.top_highlight_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    vitro_spike.solid_material.push_solid_focus_ring_tinted(
+        bx, by, bw, bh, rad, foc, tokens.accent_r, tokens.accent_g, tokens.accent_b, is_prominent, env,
+    )
+
+    let fg_r = tokens.fg_r
+    let fg_g = tokens.fg_g
+    let fg_b = tokens.fg_b
+    let sec_r = tokens.sub_r
+    let sec_g = tokens.sub_g
+    let sec_b = tokens.sub_b
+    let acc_r = tokens.accent_r
+    let acc_g = tokens.accent_g
+    let acc_b = tokens.accent_b
+    let ink_a: f32 = if ns.cfg.disabled { 0.42 } else if ns.window_active { 0.96 } else { 0.72 }
+
+    // 2. Opaque bar divider (reinforced when scrolled underneath)
+    let bar_bottom_y = by + bar_h
+    if ns.cfg.show_divider || (ns.scroll_offset_y > 1.0 && ns.cfg.scroll_edge_style != 2) {
+        let scroll_boost: f32 = if ns.scroll_offset_y > 1.0 && ns.cfg.scroll_edge_style != 2 { 0.14 } else { 0.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bx + 1.0, y: bar_bottom_y - 1.0, w: max_f32(bw - 2.0, 2.0), h: tokens.div_px, radius: 0.0,
+            r: tokens.div_r, g: tokens.div_g, b: tokens.div_b, a: clamp_f32(tokens.div_a + scroll_boost, 0.0, 0.90),
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 3. Back button opaque Sequoia pill
+    let can_back = solid_nav_stack_can_go_back(ns)
+    if can_back {
+        let (back_x, back_y, back_w, back_h) = solid_nav_stack_back_button_rect(ns)
+        vitro_spike.meta.register_node(mut reg, "${ns.id}_back", "SolidNavBackButton", back_x, back_y, back_w, back_h)
+        let back_rad: f32 = 8.0
+        let swipe_commit = ns.swiping_back && ns.swipe_progress >= ns.swipe_commit_ratio
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: back_x, y: back_y, w: back_w, h: back_h, radius: back_rad,
+            r: if swipe_commit { acc_r } else { tokens.pill_r },
+            g: if swipe_commit { acc_g } else { tokens.pill_g },
+            b: if swipe_commit { acc_b } else { tokens.pill_b },
+            a: if ns.cfg.disabled { 0.45 } else { tokens.pill_a },
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: if swipe_commit { acc_r } else { tokens.pill_border_r },
+            bg: if swipe_commit { acc_g } else { tokens.pill_border_g },
+            bb: if swipe_commit { acc_b } else { tokens.pill_border_b },
+            ba: if swipe_commit { 0.85 } else { tokens.pill_border_a },
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if (bhov > 0.01 || bprs > 0.01) && !ns.cfg.disabled && !swipe_commit {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: back_x, y: back_y, w: back_w, h: back_h, radius: back_rad,
+                r: if bprs > 0.1 { tokens.press_r } else { tokens.hover_r },
+                g: if bprs > 0.1 { tokens.press_g } else { tokens.hover_g },
+                b: if bprs > 0.1 { tokens.press_b } else { tokens.hover_b },
+                a: if bprs > 0.1 { tokens.press_a * bprs } else { tokens.hover_a * bhov },
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let chev_str = if ns.rtl { ">" } else { "<" }
+        let prev_title = solid_nav_stack_previous_title(ns)
+        let raw_back_lbl = if ns.cfg.show_back_title && prev_title.len() > 0 { prev_title } else { "Back" }
+        let back_lbl = vitro_spike.font_metrics.truncate_text_for(ns.font_family, ns.back_label_scale, raw_back_lbl, max_f32(back_w - 30.0, 20.0))
+        let cap_h = vitro_spike.font_metrics.text_cap_height_for(ns.font_family, ns.back_label_scale)
+        let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(ns.font_family, ns.back_label_scale)
+        let ty = back_y + (back_h - cap_h) * 0.5 + opt_y
+        let (br_c, bg_c, bb_c) = if swipe_commit { (1.0f32, 1.0f32, 1.0f32) } else { (acc_r, acc_g, acc_b) }
+        if ns.rtl {
+            let chev_x = back_x + back_w - 16.0
+            vitro_spike.host.draw_text(chev_x, ty, 1.08, chev_str, br_c, bg_c, bb_c, ink_a)
+            vitro_spike.host.draw_text(back_x + 10.0, ty, ns.back_label_scale, back_lbl, br_c, bg_c, bb_c, ink_a)
+        } else {
+            vitro_spike.host.draw_text(back_x + 9.0, ty, 1.08, chev_str, br_c, bg_c, bb_c, ink_a)
+            vitro_spike.host.draw_text(back_x + 22.0, ty, ns.back_label_scale, back_lbl, br_c, bg_c, bb_c, ink_a)
+        }
+    }
+
+    // 4. Trailing toolbar actions (opaque Sequoia ToolbarItemGroup bezel + pills)
+    let act_n = ns.actions.len().to_i32()
+    if act_n >= 2 {
+        let (ax0, ay0, aw0, ah0) = solid_nav_stack_action_rect(ns, 0)
+        let (ax_last, _ay_last, aw_last, _ah_last) = solid_nav_stack_action_rect(ns, act_n - 1)
+        let grp_x = min_f32(ax0, ax_last) - 3.0
+        let grp_r = max_f32(ax0 + aw0, ax_last + aw_last) + 3.0
+        let grp_w = grp_r - grp_x
+        let grp_y = ay0 - 3.0
+        let grp_h = ah0 + 6.0
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: grp_x, y: grp_y, w: grp_w, h: grp_h, radius: 9.0,
+            r: tokens.pill_r, g: tokens.pill_g, b: tokens.pill_b, a: 0.65,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: tokens.pill_border_r, bg: tokens.pill_border_g, bb: tokens.pill_border_b, ba: tokens.pill_border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    for i in 0..act_n {
+        let act = ns.actions[i.to_u64()]
+        let (ax, ay, aw, ah) = solid_nav_stack_action_rect(ns, i)
+        vitro_spike.meta.register_node(mut reg, "${ns.id}_act_${act.id}", "SolidNavToolbarAction", ax, ay, aw, ah)
+        let is_h = ns.hovered_action_idx == i
+        let is_p = ns.pressed_action_idx == i
+        let a_fill_r: f32 = if act.prominent { acc_r } else { tokens.pill_r }
+        let a_fill_g: f32 = if act.prominent { acc_g } else { tokens.pill_g }
+        let a_fill_b: f32 = if act.prominent { acc_b } else { tokens.pill_b }
+        let a_fill_a: f32 = if act.disabled || ns.cfg.disabled { 0.45 } else { 1.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: ax, y: ay, w: aw, h: ah, radius: 7.0,
+            r: a_fill_r, g: a_fill_g, b: a_fill_b, a: a_fill_a,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: if act.prominent { acc_r } else { tokens.pill_border_r },
+            bg: if act.prominent { acc_g } else { tokens.pill_border_g },
+            bb: if act.prominent { acc_b } else { tokens.pill_border_b },
+            ba: if act.prominent { 0.35 } else { tokens.pill_border_a },
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if (is_h || is_p) && !act.disabled && !ns.cfg.disabled {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: ax, y: ay, w: aw, h: ah, radius: 7.0,
+                r: if is_p { tokens.press_r } else { tokens.hover_r },
+                g: if is_p { tokens.press_g } else { tokens.hover_g },
+                b: if is_p { tokens.press_b } else { tokens.hover_b },
+                a: if is_p { tokens.press_a } else { tokens.hover_a },
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let glyph = if act.icon.len() > 0 { act.icon.clone() } else if act.label.len() > 0 { act.label[0..1].clone() } else { "+" }
+        let gw = vitro_spike.font_metrics.measure_text_width_for(ns.font_family, 1.05, glyph)
+        let gh = vitro_spike.font_metrics.text_cap_height_for(ns.font_family, 1.05)
+        let go = vitro_spike.font_metrics.text_optical_y_offset_for(ns.font_family, 1.05)
+        let (gr, gg, gb) = if act.prominent { (1.0f32, 1.0f32, 1.0f32) } else { (fg_r, fg_g, fg_b) }
+        vitro_spike.host.draw_text(ax + (aw - gw) * 0.5, ay + (ah - gh) * 0.5 + go, 1.05, glyph, gr, gg, gb, if act.disabled { 0.40 } else { ink_a })
+    }
+
+    // 5. Navigation title (smooth morph between Large header and Inline centered title) + Route Badge
+    let cur_title = solid_nav_stack_current_title(ns)
+    let cur_sub = solid_nav_stack_current_subtitle(ns)
+    let cur_badge = solid_nav_stack_current_badge(ns)
+    let slide_px: f32 = if env.reduce_motion {
+        0.0
+    } else {
+        let dir_sign: f32 = if ns.rtl { 0.0 - 1.0 } else { 1.0 }
+        (ns.transition_spring.value * bw * 0.32 + ns.swipe_progress * bw * 0.45) * dir_sign
+    }
+    let fade_a: f32 = if env.reduce_motion {
+        clamp_f32(1.0 - vitro_spike.color_picker.abs_f32(ns.transition_spring.value) * 0.85, 0.15, 1.0)
+    } else {
+        clamp_f32(1.0 - vitro_spike.color_picker.abs_f32(ns.transition_spring.value) * 0.45, 0.35, 1.0)
+    }
+
+    vitro_spike.host.VitroHost.set_ui_clip(bx + 6.0, by + 2.0, bw - 12.0, bh - 4.0)
+
+    let inline_a = clamp_f32(1.0 - lt * 1.35, 0.0, 1.0) * ink_a * fade_a
+    if inline_a > 0.02 {
+        let inline_budget = max_f32(bw - 180.0, 80.0)
+        let trunc_title = vitro_spike.font_metrics.truncate_text_for(ns.font_family, ns.inline_title_scale, cur_title, inline_budget)
+        let tw = vitro_spike.font_metrics.measure_text_width_for(ns.font_family, ns.inline_title_scale, trunc_title)
+        let th = vitro_spike.font_metrics.text_cap_height_for(ns.font_family, ns.inline_title_scale)
+        let to = vitro_spike.font_metrics.text_optical_y_offset_for(ns.font_family, ns.inline_title_scale)
+        let tx = bx + (bw - tw) * 0.5 + slide_px * 0.35
+        let ty = if cur_sub.len() > 0 { by + inline_h * 0.30 - th * 0.5 + to } else { by + (inline_h - th) * 0.5 + to }
+        vitro_spike.host.draw_text(tx, ty, ns.inline_title_scale, trunc_title, fg_r, fg_g, fg_b, inline_a)
+        if cur_badge > 0 {
+            let bstr = if cur_badge > 99 { "99+" } else { "${cur_badge}" }
+            let bw_txt = vitro_spike.font_metrics.measure_text_width_for(ns.font_family, 0.78, bstr)
+            let b_pill_w = max_f32(bw_txt + 12.0, 20.0)
+            let b_pill_h: f32 = 18.0
+            let b_pill_x = if ns.rtl { tx - b_pill_w - 6.0 } else { tx + tw + 6.0 }
+            let b_pill_y = ty + (th - b_pill_h) * 0.5
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: b_pill_x, y: b_pill_y, w: b_pill_w, h: b_pill_h, radius: 9.0,
+                r: tokens.badge_r, g: tokens.badge_g, b: tokens.badge_b, a: tokens.badge_a * inline_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            let b_cap = vitro_spike.font_metrics.text_cap_height_for(ns.font_family, 0.78)
+            let b_opt = vitro_spike.font_metrics.text_optical_y_offset_for(ns.font_family, 0.78)
+            vitro_spike.host.draw_text(
+                b_pill_x + (b_pill_w - bw_txt) * 0.5, b_pill_y + (b_pill_h - b_cap) * 0.5 + b_opt,
+                0.78, bstr, tokens.badge_fg_r, tokens.badge_fg_g, tokens.badge_fg_b, inline_a,
+            )
+        }
+        if cur_sub.len() > 0 {
+            let trunc_sub = vitro_spike.font_metrics.truncate_text_for(ns.font_family, ns.subtitle_scale, cur_sub, inline_budget)
+            let sw = vitro_spike.font_metrics.measure_text_width_for(ns.font_family, ns.subtitle_scale, trunc_sub)
+            vitro_spike.host.draw_text(bx + (bw - sw) * 0.5 + slide_px * 0.35, by + inline_h * 0.64, ns.subtitle_scale, trunc_sub, sec_r, sec_g, sec_b, inline_a * 0.85)
+        }
+    }
+
+    let large_a = clamp_f32(lt * 1.25 - 0.15, 0.0, 1.0) * ink_a * fade_a
+    if large_a > 0.02 {
+        let large_budget = max_f32(bw - 64.0, 100.0)
+        let trunc_lg = vitro_spike.font_metrics.truncate_text_for(ns.font_family, ns.large_title_scale, cur_title, large_budget)
+        let lw = vitro_spike.font_metrics.measure_text_width_for(ns.font_family, ns.large_title_scale, trunc_lg)
+        let ltx = if ns.rtl { bx + bw - 18.0 - lw + slide_px } else { bx + 18.0 + slide_px }
+        let lty = by + inline_h + 4.0 + (1.0 - lt) * 10.0
+        vitro_spike.host.draw_text(ltx, lty, ns.large_title_scale, trunc_lg, fg_r, fg_g, fg_b, large_a)
+        if cur_badge > 0 {
+            let bstr = if cur_badge > 99 { "99+" } else { "${cur_badge}" }
+            let bw_txt = vitro_spike.font_metrics.measure_text_width_for(ns.font_family, 0.82, bstr)
+            let b_pill_w = max_f32(bw_txt + 14.0, 22.0)
+            let b_pill_h: f32 = 20.0
+            let b_pill_x = if ns.rtl { ltx - b_pill_w - 8.0 } else { ltx + lw + 8.0 }
+            let b_pill_y = lty + 5.0
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: b_pill_x, y: b_pill_y, w: b_pill_w, h: b_pill_h, radius: 10.0,
+                r: tokens.badge_r, g: tokens.badge_g, b: tokens.badge_b, a: tokens.badge_a * large_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            let b_cap = vitro_spike.font_metrics.text_cap_height_for(ns.font_family, 0.82)
+            let b_opt = vitro_spike.font_metrics.text_optical_y_offset_for(ns.font_family, 0.82)
+            vitro_spike.host.draw_text(
+                b_pill_x + (b_pill_w - bw_txt) * 0.5, b_pill_y + (b_pill_h - b_cap) * 0.5 + b_opt,
+                0.82, bstr, tokens.badge_fg_r, tokens.badge_fg_g, tokens.badge_fg_b, large_a,
+            )
+        }
+    }
+
+    // 5b. Dedicated clickable breadcrumb strip
+    if solid_nav_stack_breadcrumbs_visible(ns) {
+        let crumb_n = ns.stack.len().to_i32()
+        let crumb_y = by + inline_h + (max_f32(ns.cfg.large_title_height, inline_h) - inline_h) * lt + 2.0
+        let sep = if ns.rtl { " < " } else { " > " }
+        let sep_w = vitro_spike.font_metrics.measure_text_width_for(ns.font_family, 0.86, sep)
+        let cursor_x = if ns.rtl { bx + bw - 18.0 } else { bx + 18.0 }
+        let c_cap = vitro_spike.font_metrics.text_cap_height_for(ns.font_family, 0.86)
+        let c_opt = vitro_spike.font_metrics.text_optical_y_offset_for(ns.font_family, 0.86)
+        for i in 0..crumb_n {
+            let ct = vitro_spike.font_metrics.truncate_text_for(ns.font_family, 0.86, ns.stack[i.to_u64()].title, 96.0)
+            let cw = vitro_spike.font_metrics.measure_text_width_for(ns.font_family, 0.86, ct)
+            let is_last = i == crumb_n - 1
+            let is_hov = ns.hovered_crumb_idx == i
+            let seg_x = if ns.rtl { cursor_x - cw } else { cursor_x }
+            if is_hov && !is_last {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: seg_x - 5.0, y: crumb_y + 1.0, w: cw + 10.0, h: SOLID_NAV_BREADCRUMB_BAR_HEIGHT_PX - 4.0, radius: 6.0,
+                    r: tokens.hover_r, g: tokens.hover_g, b: tokens.hover_b, a: tokens.hover_a * 1.6,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+            let (cr, cg, cb) = if is_last { (fg_r, fg_g, fg_b) } else if is_hov { (acc_r, acc_g, acc_b) } else { (sec_r, sec_g, sec_b) }
+            vitro_spike.host.draw_text(seg_x, crumb_y + (SOLID_NAV_BREADCRUMB_BAR_HEIGHT_PX - c_cap) * 0.5 + c_opt, 0.86, ct, cr, cg, cb, ink_a * (if is_last { 0.95 } else { 0.82 }))
+            if !is_last {
+                let sp_x = if ns.rtl { seg_x - sep_w } else { seg_x + cw }
+                vitro_spike.host.draw_text(sp_x, crumb_y + (SOLID_NAV_BREADCRUMB_BAR_HEIGHT_PX - c_cap) * 0.5 + c_opt, 0.86, sep, sec_r, sec_g, sec_b, ink_a * 0.55)
+            }
+            if ns.rtl {
+                cursor_x = seg_x - sep_w
+            } else {
+                cursor_x = seg_x + cw + sep_w
+            }
+        }
+    }
+
+    // 5c. Interactive opaque Sequoia .searchable bar
+    if solid_nav_stack_search_visible(ns) {
+        let (sx, sy, sw, sh) = solid_nav_stack_search_rect(ns)
+        vitro_spike.meta.register_node(mut reg, "${ns.id}_search", "SolidNavSearchBar", sx, sy, sw, sh)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: sx, y: sy, w: sw, h: sh, radius: 8.0,
+            r: tokens.search_r, g: tokens.search_g, b: tokens.search_b, a: tokens.search_a,
+            border_px: if ns.search_focused || env.increase_contrast { 1.5 } else { 1.0 },
+            br: if ns.search_focused { acc_r } else { tokens.search_border_r },
+            bg: if ns.search_focused { acc_g } else { tokens.search_border_g },
+            bb: if ns.search_focused { acc_b } else { tokens.search_border_b },
+            ba: if ns.search_focused { 0.90 } else { tokens.search_border_a },
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let s_text = if ns.search_query.len() > 0 { ns.search_query.clone() } else { ns.search_placeholder.clone() }
+        let s_disp = if ns.search_focused { "${s_text}|" } else { s_text }
+        let s_budget = max_f32(sw - 52.0, 40.0)
+        let s_trunc = vitro_spike.font_metrics.truncate_text_for(ns.font_family, 0.98, s_disp, s_budget)
+        let s_cap = vitro_spike.font_metrics.text_cap_height_for(ns.font_family, 0.98)
+        let s_opt = vitro_spike.font_metrics.text_optical_y_offset_for(ns.font_family, 0.98)
+        let stx = if ns.rtl {
+            let stw = vitro_spike.font_metrics.measure_text_width_for(ns.font_family, 0.98, s_trunc)
+            sx + sw - 14.0 - stw
+        } else {
+            sx + 14.0
+        }
+        vitro_spike.host.draw_text(
+            stx, sy + (sh - s_cap) * 0.5 + s_opt, 0.98, s_trunc,
+            if ns.search_query.len() > 0 || ns.search_focused { fg_r } else { sec_r },
+            if ns.search_query.len() > 0 || ns.search_focused { fg_g } else { sec_g },
+            if ns.search_query.len() > 0 || ns.search_focused { fg_b } else { sec_b },
+            ink_a * 0.92,
+        )
+        if ns.search_query.len() > 0 {
+            let (scx, scy, scw, sch) = solid_nav_stack_search_clear_rect(ns)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: scx, y: scy, w: scw, h: sch, radius: sch * 0.5,
+                r: sec_r, g: sec_g, b: sec_b, a: 0.28,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            let xw = vitro_spike.font_metrics.measure_text_width_for(ns.font_family, 0.80, "x")
+            let xh = vitro_spike.font_metrics.text_cap_height_for(ns.font_family, 0.80)
+            let xo = vitro_spike.font_metrics.text_optical_y_offset_for(ns.font_family, 0.80)
+            vitro_spike.host.draw_text(scx + (scw - xw) * 0.5, scy + (sch - xh) * 0.5 + xo, 0.80, "x", fg_r, fg_g, fg_b, ink_a)
+        }
+    }
+
+    // 6. Content viewport area + parallax underlying route preview during interactive back-swipe
+    let (cx, cy, cw, ch) = solid_nav_stack_content_rect(ns)
+    if ch > 24.0 {
+        let card_y = cy + 16.0
+        let card_w = max_f32(cw - 32.0, 40.0)
+        let card_h = min_f32(max_f32(ch - 32.0, 40.0), 110.0)
+        let card_rad = vitro_spike.solid_material.solid_concentric_inner_radius(rad, 16.0, 8.0)
+
+        if ns.swiping_back && ns.stack.len() > 1 && !env.reduce_motion {
+            let par_sign: f32 = if ns.rtl { 1.0 } else { 0.0 - 1.0 }
+            let par_dx = (1.0 - ns.swipe_progress) * bw * 0.18 * par_sign
+            let prev_x = cx + 16.0 + par_dx
+            let prev_a = clamp_f32(0.35 + ns.swipe_progress * 0.65, 0.0, 1.0)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: prev_x, y: card_y, w: card_w, h: card_h, radius: card_rad,
+                r: tokens.pill_r, g: tokens.pill_g, b: tokens.pill_b, a: prev_a,
+                border_px: 1.0, br: tokens.pill_border_r, bg: tokens.pill_border_g, bb: tokens.pill_border_b, ba: tokens.pill_border_a * prev_a,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            let prev_title = solid_nav_stack_previous_title(ns)
+            let prev_sub = solid_nav_stack_previous_subtitle(ns)
+            let trunc_pt = vitro_spike.font_metrics.truncate_text_for(ns.font_family, 1.02, prev_title, max_f32(card_w - 28.0, 40.0))
+            vitro_spike.host.draw_text(prev_x + 14.0, card_y + 18.0, 1.02, trunc_pt, fg_r, fg_g, fg_b, ink_a * prev_a)
+            if prev_sub.len() > 0 {
+                let trunc_ps = vitro_spike.font_metrics.truncate_text_for(ns.font_family, ns.subtitle_scale, prev_sub, max_f32(card_w - 28.0, 40.0))
+                vitro_spike.host.draw_text(prev_x + 14.0, card_y + 44.0, ns.subtitle_scale, trunc_ps, sec_r, sec_g, sec_b, ink_a * 0.78 * prev_a)
+            }
+            let scrim_a = clamp_f32((1.0 - ns.swipe_progress) * tokens.scrim_a, 0.0, tokens.scrim_a)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cx + 2.0, y: cy, w: cw - 4.0, h: ch - 4.0, radius: card_rad,
+                r: tokens.scrim_r, g: tokens.scrim_g, b: tokens.scrim_b, a: scrim_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+
+        let card_x = cx + 16.0 + slide_px
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: card_x, y: card_y, w: card_w, h: card_h, radius: card_rad,
+            r: tokens.pill_r, g: tokens.pill_g, b: tokens.pill_b, a: fade_a,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: tokens.pill_border_r, bg: tokens.pill_border_g, bb: tokens.pill_border_b, ba: tokens.pill_border_a * fade_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let depth = solid_nav_stack_depth(ns)
+        let depth_txt = "Route ${depth}: ${cur_title}"
+        let trunc_d = vitro_spike.font_metrics.truncate_text_for(ns.font_family, 1.05, depth_txt, max_f32(card_w - 28.0, 40.0))
+        vitro_spike.host.draw_text(card_x + 14.0, card_y + 18.0, 1.05, trunc_d, fg_r, fg_g, fg_b, ink_a * fade_a)
+        if cur_sub.len() > 0 {
+            let trunc_cs = vitro_spike.font_metrics.truncate_text_for(ns.font_family, ns.subtitle_scale, cur_sub, max_f32(card_w - 28.0, 40.0))
+            vitro_spike.host.draw_text(card_x + 14.0, card_y + 44.0, ns.subtitle_scale, trunc_cs, sec_r, sec_g, sec_b, ink_a * 0.85 * fade_a)
+        }
+    }
+
+    vitro_spike.host.VitroHost.clear_ui_clip()
+}
+
+// --- Unity-Style SolidNavigationStackEditorProps Bridges & Studio Preview Factory ---
+
+pub fn default_solid_navigation_stack_preview() -> SolidNavigationStackState {
+    let ns = solid_nav_stack_new("solid_nav_preview", 40.0, 40.0, 420.0, 520.0, "Library", "macOS Sequoia")
+    ns.cfg.show_breadcrumbs = true
+    ns.cfg.show_search_bar = true
+    solid_nav_stack_add_action(mut ns, solid_nav_toolbar_action("add", "Add", "+", true, false))
+    solid_nav_stack_add_action(mut ns, solid_nav_toolbar_action("share", "Share", "^", false, false))
+    solid_nav_stack_push(mut ns, solid_nav_route_ex("projects", "Projects", "12 active workspaces", 12, false, SOLID_NAV_TITLE_LARGE, true, false))
+    ns
+}
+
+pub fn solid_navigation_stack_to_editor_props(ns: SolidNavigationStackState) -> vitro_spike.meta.SolidNavigationStackEditorProps {
+    let root_title = if ns.stack.len() > 0 { ns.stack[0].title.clone() } else { "Library" }
+    let root_sub = if ns.stack.len() > 0 { ns.stack[0].subtitle.clone() } else { "" }
+    let hides_back = if ns.stack.len() > 0 { ns.stack[ns.stack.len() - 1].hides_back_button } else { false }
+    let route_titles = ""
+    let rn = ns.stack.len().to_i32()
+    for i in 0..rn {
+        if i > 0 { route_titles = "${route_titles}|" }
+        route_titles = "${route_titles}${ns.stack[i.to_u64()].title}"
+    }
+    let act_labels = ""
+    let act_icons = ""
+    let an = ns.actions.len().to_i32()
+    for i in 0..an {
+        if i > 0 {
+            act_labels = "${act_labels}|"
+            act_icons = "${act_icons}|"
+        }
+        act_labels = "${act_labels}${ns.actions[i.to_u64()].label}"
+        act_icons = "${act_icons}${ns.actions[i.to_u64()].icon}"
+    }
+    vitro_spike.meta.SolidNavigationStackEditorProps {
+        width: ns.cfg.width,
+        height: ns.cfg.height,
+        bar_height: ns.cfg.bar_height,
+        large_title_height: ns.cfg.large_title_height,
+        corner_radius: ns.cfg.corner_radius,
+        search_bar_height_px: ns.search_bar_height_px,
+        breadcrumb_bar_height_px: ns.breadcrumb_bar_height_px,
+        edge_swipe_zone_px: ns.edge_swipe_zone_px,
+        title_display_mode: ns.cfg.title_display_mode,
+        show_back_title: ns.cfg.show_back_title,
+        show_breadcrumbs: ns.cfg.show_breadcrumbs,
+        show_search_bar: ns.cfg.show_search_bar,
+        edge_swipe_enabled: ns.cfg.edge_swipe_enabled,
+        swipe_commit_ratio: ns.swipe_commit_ratio,
+        show_divider: ns.cfg.show_divider,
+        scroll_edge_style: ns.cfg.scroll_edge_style,
+        scroll_offset_y: ns.scroll_offset_y,
+        hides_back_button: hides_back,
+        root_title: root_title,
+        root_subtitle: root_sub,
+        route_titles: route_titles,
+        action_labels: act_labels,
+        action_icons: act_icons,
+        search_query: ns.search_query.clone(),
+        search_placeholder: ns.search_placeholder.clone(),
+        badge_count: solid_nav_stack_current_badge(ns),
+        solid_variant: ns.cfg.solid_variant,
+        solid_enabled: ns.solid_enabled,
+        border_width_px: ns.cfg.border_width_px,
+        border_opacity: ns.cfg.border_opacity,
+        top_highlight_alpha: ns.cfg.top_highlight_alpha,
+        use_custom_tint: ns.use_custom_tint,
+        custom_tint_r: ns.custom_tint_r,
+        custom_tint_g: ns.custom_tint_g,
+        custom_tint_b: ns.custom_tint_b,
+        font_family: ns.font_family,
+        large_title_scale: ns.large_title_scale,
+        inline_title_scale: ns.inline_title_scale,
+        subtitle_scale: ns.subtitle_scale,
+        back_label_scale: ns.back_label_scale,
+        disabled: ns.cfg.disabled,
+        window_active: ns.window_active,
+        focused: ns.focused,
+        search_focused: ns.search_focused,
+        back_hovered: ns.back_hovered,
+        back_pressed: ns.back_pressed,
+        hovered_action_idx: ns.hovered_action_idx,
+        pressed_action_idx: ns.pressed_action_idx,
+        hovered_crumb_idx: ns.hovered_crumb_idx,
+        swiping_back: ns.swiping_back,
+        swipe_progress: ns.swipe_progress,
+        use_custom_springs: ns.use_custom_springs,
+        transition_spring_duration: ns.transition_spring_duration,
+        transition_spring_bounce: ns.transition_spring_bounce,
+        large_title_spring_duration: ns.large_title_spring_duration,
+        large_title_spring_bounce: ns.large_title_spring_bounce,
+        hover_spring_duration: ns.hover_spring_duration,
+        hover_spring_bounce: ns.hover_spring_bounce,
+        press_spring_duration: ns.press_spring_duration,
+        press_spring_bounce: ns.press_spring_bounce,
+        focus_spring_duration: ns.focus_spring_duration,
+        focus_spring_bounce: ns.focus_spring_bounce,
+        shadow_enabled: ns.shadow_enabled,
+        shadow_ambient_opacity: ns.shadow_ambient_opacity,
+        shadow_ambient_spread_px: ns.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: ns.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: ns.shadow_contact_opacity,
+        shadow_contact_offset_y_px: ns.shadow_contact_offset_y_px,
+        rtl: ns.rtl,
+        backdrop_luma: ns.env.backdrop_luma,
+        reduce_transparency: ns.env.reduce_transparency,
+        increase_contrast: ns.env.increase_contrast,
+        reduce_motion: ns.env.reduce_motion,
+        x: ns.x,
+        y: ns.y,
+        damage_pad_px: ns.damage_pad_px,
+    }
+}
+
+pub fn solid_navigation_stack_apply_editor_props(
+    mut ns: SolidNavigationStackState,
+    p: vitro_spike.meta.SolidNavigationStackEditorProps,
+) {
+    ns.x = p.x
+    ns.y = p.y
+    ns.cfg.width = clamp_f32(p.width, 220.0, 1280.0)
+    ns.cfg.height = clamp_f32(p.height, 180.0, 1200.0)
+    ns.cfg.bar_height = clamp_f32(p.bar_height, 44.0, 76.0)
+    ns.cfg.large_title_height = clamp_f32(p.large_title_height, 64.0, 128.0)
+    ns.cfg.corner_radius = clamp_f32(p.corner_radius, 0.0, 28.0)
+    ns.search_bar_height_px = clamp_f32(p.search_bar_height_px, 28.0, 44.0)
+    ns.breadcrumb_bar_height_px = clamp_f32(p.breadcrumb_bar_height_px, 20.0, 36.0)
+    ns.edge_swipe_zone_px = clamp_f32(p.edge_swipe_zone_px, 12.0, 64.0)
+    ns.cfg.title_display_mode = if p.title_display_mode < 0 { 0 } else if p.title_display_mode > 2 { 2 } else { p.title_display_mode }
+    ns.cfg.show_back_title = p.show_back_title
+    ns.cfg.show_breadcrumbs = p.show_breadcrumbs
+    ns.cfg.show_search_bar = p.show_search_bar
+    ns.cfg.edge_swipe_enabled = p.edge_swipe_enabled
+    ns.swipe_commit_ratio = clamp_f32(p.swipe_commit_ratio, 0.15, 0.70)
+    ns.cfg.show_divider = p.show_divider
+    ns.cfg.scroll_edge_style = if p.scroll_edge_style < 0 { 0 } else if p.scroll_edge_style > 2 { 2 } else { p.scroll_edge_style }
+    ns.scroll_offset_y = clamp_f32(p.scroll_offset_y, 0.0, 400.0)
+    if ns.stack.len() > 0 {
+        ns.stack[0].title = p.root_title.clone()
+        ns.stack[0].subtitle = p.root_subtitle.clone()
+        let top = ns.stack.len() - 1
+        ns.stack[top].hides_back_button = p.hides_back_button
+        ns.stack[top].badge_count = if p.badge_count < 0 { 0 } else { p.badge_count }
+    }
+    ns.search_query = p.search_query.clone()
+    ns.search_placeholder = p.search_placeholder.clone()
+    set_solid_nav_stack_variant(mut ns, p.solid_variant)
+    ns.solid_enabled = p.solid_enabled
+    ns.cfg.border_width_px = clamp_f32(p.border_width_px, 0.0, 4.0)
+    ns.cfg.border_opacity = clamp_f32(p.border_opacity, 0.0, 1.0)
+    ns.cfg.top_highlight_alpha = clamp_f32(p.top_highlight_alpha, 0.0, 0.35)
+    set_solid_nav_stack_tint(mut ns, p.use_custom_tint, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+    ns.font_family = if p.font_family < 0 { 0 } else if p.font_family > 1 { 1 } else { p.font_family }
+    ns.large_title_scale = clamp_f32(p.large_title_scale, 1.2, 2.6)
+    ns.inline_title_scale = clamp_f32(p.inline_title_scale, 0.9, 1.6)
+    ns.subtitle_scale = clamp_f32(p.subtitle_scale, 0.72, 1.2)
+    ns.back_label_scale = clamp_f32(p.back_label_scale, 0.75, 1.3)
+    set_solid_nav_stack_disabled(mut ns, p.disabled)
+    set_solid_nav_stack_window_active(mut ns, p.window_active)
+    ns.focused = p.focused
+    ns.search_focused = p.search_focused
+    ns.back_hovered = p.back_hovered
+    ns.back_pressed = p.back_pressed
+    ns.hovered_action_idx = p.hovered_action_idx
+    ns.pressed_action_idx = p.pressed_action_idx
+    ns.hovered_crumb_idx = p.hovered_crumb_idx
+    ns.swiping_back = p.swiping_back
+    ns.swipe_progress = clamp_f32(p.swipe_progress, 0.0, 1.0)
+    ns.use_custom_springs = p.use_custom_springs
+    ns.transition_spring_duration = clamp_f32(p.transition_spring_duration, 0.10, 0.80)
+    ns.transition_spring_bounce = clamp_f32(p.transition_spring_bounce, -0.5, 0.6)
+    ns.large_title_spring_duration = clamp_f32(p.large_title_spring_duration, 0.10, 0.80)
+    ns.large_title_spring_bounce = clamp_f32(p.large_title_spring_bounce, -0.5, 0.6)
+    ns.hover_spring_duration = clamp_f32(p.hover_spring_duration, 0.08, 0.60)
+    ns.hover_spring_bounce = clamp_f32(p.hover_spring_bounce, -0.5, 0.6)
+    ns.press_spring_duration = clamp_f32(p.press_spring_duration, 0.08, 0.60)
+    ns.press_spring_bounce = clamp_f32(p.press_spring_bounce, -0.5, 0.6)
+    ns.focus_spring_duration = clamp_f32(p.focus_spring_duration, 0.08, 0.60)
+    ns.focus_spring_bounce = clamp_f32(p.focus_spring_bounce, -0.5, 0.6)
+    ns.shadow_enabled = p.shadow_enabled
+    ns.shadow_ambient_opacity = clamp_f32(p.shadow_ambient_opacity, 0.0, 0.5)
+    ns.shadow_ambient_spread_px = clamp_f32(p.shadow_ambient_spread_px, 0.0, 40.0)
+    ns.shadow_ambient_offset_y_px = clamp_f32(p.shadow_ambient_offset_y_px, 0.0, 24.0)
+    ns.shadow_contact_opacity = clamp_f32(p.shadow_contact_opacity, 0.0, 0.5)
+    ns.shadow_contact_offset_y_px = clamp_f32(p.shadow_contact_offset_y_px, 0.0, 12.0)
+    ns.rtl = p.rtl
+    set_solid_nav_stack_env(mut ns, vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    })
+    ns.damage_pad_px = clamp_f32(p.damage_pad_px, 8.0, 64.0)
+    vitro_spike.spring.retarget(mut ns.focus_spring, if ns.focused { 1.0 } else { 0.0 })
+}
+
+pub fn solid_navigation_stack_from_editor_props(
+    id: str,
+    p: vitro_spike.meta.SolidNavigationStackEditorProps,
+) -> SolidNavigationStackState {
+    let ns = solid_nav_stack_new(id, p.x, p.y, p.width, p.height, p.root_title, p.root_subtitle)
+    solid_navigation_stack_apply_editor_props(mut ns, p)
+    ns
+}
+
+pub fn solid_navigation_stack_get_editor_prop(ns: SolidNavigationStackState, key: str) -> f32 {
+    vitro_spike.meta.get_solid_navigation_stack_editor_prop(solid_navigation_stack_to_editor_props(ns), key)
+}
+
+pub fn solid_navigation_stack_set_editor_prop(mut ns: SolidNavigationStackState, key: str, val: f32) -> bool {
+    let p = solid_navigation_stack_to_editor_props(ns)
+    if !vitro_spike.meta.set_solid_navigation_stack_editor_prop(mut p, key, val) {
+        return false
+    }
+    solid_navigation_stack_apply_editor_props(mut ns, p)
+    true
+}
+
+pub fn solid_navigation_stack_get_editor_str(ns: SolidNavigationStackState, key: str) -> str {
+    vitro_spike.meta.get_solid_navigation_stack_editor_str(solid_navigation_stack_to_editor_props(ns), key)
+}
+
+pub fn solid_navigation_stack_set_editor_str(mut ns: SolidNavigationStackState, key: str, val: str) -> bool {
+    let p = solid_navigation_stack_to_editor_props(ns)
+    if !vitro_spike.meta.set_solid_navigation_stack_editor_str(mut p, key, val) {
+        return false
+    }
+    solid_navigation_stack_apply_editor_props(mut ns, p)
+    true
+}
+
+pub fn solid_navigation_stack_editor_props_json(ns: SolidNavigationStackState) -> str {
+    vitro_spike.meta.dump_solid_navigation_stack_editor_props_json(solid_navigation_stack_to_editor_props(ns))
+}
+
+pub fn solid_navigation_stack_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_navigation_stack_meta_json()
+}

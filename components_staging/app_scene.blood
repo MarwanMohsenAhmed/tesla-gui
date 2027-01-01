@@ -1,0 +1,490 @@
+namespace vitro_spike.app_scene
+
+// Catalog Round 8 Stage 1 — Foundation #6: App / Window / Scene
+// SwiftUI App, WindowGroup / Window, Scene, and ScenePhase lifecycle foundation:
+// - ScenePhase: Active (0), Inactive (1), Background (2) with transition detection
+// - WindowStyle: Automatic (0), TitleBar (1), HiddenTitleBar (2), Plain (3)
+// - WindowState: geometry with min/max clamps, key/main focus, traffic-light chrome
+//   (Close/Minimize/Zoom), safe-area & titlebar content insets, Liquid Glass chrome
+//   header, activation/presentation springs with Reduce Motion critical damping
+// - AppState: multi-window Scene coordinator, active window routing, global
+//   GlassAppearanceEnv propagation, frame lifecycle (begin/update/draw/end),
+//   idle GPU sleep gate (app_is_animating), union damage rect, and A11y summary.
+
+pub const SCENE_PHASE_ACTIVE: i32 = 0
+pub const SCENE_PHASE_INACTIVE: i32 = 1
+pub const SCENE_PHASE_BACKGROUND: i32 = 2
+
+pub const WINDOW_STYLE_AUTOMATIC: i32 = 0
+pub const WINDOW_STYLE_TITLE_BAR: i32 = 1
+pub const WINDOW_STYLE_HIDDEN_TITLE_BAR: i32 = 2
+pub const WINDOW_STYLE_PLAIN: i32 = 3
+
+pub const WINDOW_ACTION_NONE: i32 = 0
+pub const WINDOW_ACTION_CLOSE: i32 = 1
+pub const WINDOW_ACTION_MINIMIZE: i32 = 2
+pub const WINDOW_ACTION_ZOOM: i32 = 3
+
+pub const WINDOW_MIN_WIDTH_DEFAULT: f32 = 320.0
+pub const WINDOW_MIN_HEIGHT_DEFAULT: f32 = 240.0
+pub const WINDOW_TITLEBAR_HEIGHT_PX: f32 = 38.0
+pub const WINDOW_TAHOE_RADIUS_PX: f32 = 20.0
+
+pub struct WindowState {
+    pub id: str,
+    pub title: str,
+    pub subtitle: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub min_width: f32,
+    pub min_height: f32,
+    pub max_width: f32,
+    pub max_height: f32,
+    pub corner_radius: f32,
+    pub window_style: i32,
+    pub scene_phase: i32,
+    pub prev_scene_phase: i32,
+    pub is_key: bool,
+    pub is_visible: bool,
+    pub is_minimized: bool,
+    pub is_zoomed: bool,
+    pub resizable: bool,
+    pub closable: bool,
+    pub minimizable: bool,
+    pub show_traffic_lights: bool,
+    pub glass_titlebar: bool,       // macOS 26 Tahoe floating Liquid Glass titlebar layer
+    pub background_extension: bool, // SwiftUI .backgroundExtensionEffect() under titlebar
+    pub saved_x: f32,               // pre-zoom frame restore
+    pub saved_y: f32,
+    pub saved_w: f32,
+    pub saved_h: f32,
+    pub traffic_hovered: i32, // 0=none, 1=close, 2=min, 3=zoom
+    pub traffic_pressed: i32,
+    pub font_family: i32,
+    pub rtl: bool,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub present_spring: vitro_spike.spring.Spring1D,
+}
+
+pub struct AppState {
+    pub app_name: str,
+    pub bundle_id: str,
+    pub windows: Vec<WindowState>,
+    pub active_window_index: i32,
+    pub global_phase: i32,
+    pub env: vitro_spike.material.GlassAppearanceEnv,
+    pub tokens: vitro_spike.tokens.DesignTokenSet,
+    pub frame_count: i32,
+    pub should_quit: bool,
+}
+
+fn clamp_as_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_as_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn min_as_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+pub fn scene_phase_name(phase: i32) -> str {
+    match phase {
+        0 => "active",
+        1 => "inactive",
+        2 => "background",
+        _ => "inactive",
+    }
+}
+
+pub fn window_new(
+    id: str,
+    title: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    window_style: i32,
+) -> WindowState {
+    let w = max_as_f32(WINDOW_MIN_WIDTH_DEFAULT, width)
+    let h = max_as_f32(WINDOW_MIN_HEIGHT_DEFAULT, height)
+    WindowState {
+        id: id.clone(),
+        title: title.clone(),
+        subtitle: "",
+        x: x,
+        y: y,
+        width: w,
+        height: h,
+        min_width: WINDOW_MIN_WIDTH_DEFAULT,
+        min_height: WINDOW_MIN_HEIGHT_DEFAULT,
+        max_width: 3840.0,
+        max_height: 2160.0,
+        corner_radius: WINDOW_TAHOE_RADIUS_PX,
+        window_style: window_style,
+        scene_phase: SCENE_PHASE_ACTIVE,
+        prev_scene_phase: SCENE_PHASE_ACTIVE,
+        is_key: true,
+        is_visible: true,
+        is_minimized: false,
+        is_zoomed: false,
+        resizable: true,
+        closable: true,
+        minimizable: true,
+        show_traffic_lights: window_style != WINDOW_STYLE_PLAIN,
+        glass_titlebar: window_style != WINDOW_STYLE_PLAIN,
+        background_extension: false,
+        saved_x: x,
+        saved_y: y,
+        saved_w: w,
+        saved_h: h,
+        traffic_hovered: 0,
+        traffic_pressed: 0,
+        font_family: 0,
+        rtl: false,
+        focus_spring: vitro_spike.spring.preset_window_focus(1.0),
+        present_spring: vitro_spike.spring.preset_window_present(1.0),
+    }
+}
+
+pub fn window_titlebar_height(win: WindowState) -> f32 {
+    if win.window_style == WINDOW_STYLE_PLAIN || win.window_style == WINDOW_STYLE_HIDDEN_TITLE_BAR {
+        0.0
+    } else {
+        WINDOW_TITLEBAR_HEIGHT_PX
+    }
+}
+
+pub fn window_safe_area(win: WindowState) -> vitro_spike.layout.EdgeInsets {
+    vitro_spike.layout.EdgeInsets {
+        top: window_titlebar_height(win),
+        leading: 0.0,
+        bottom: 0.0,
+        trailing: 0.0,
+    }
+}
+
+pub fn window_content_rect(win: WindowState) -> vitro_spike.layout.Rect {
+    let tb = window_titlebar_height(win)
+    vitro_spike.layout.rect_make(win.x, win.y + tb, win.width, max_as_f32(0.0, win.height - tb))
+}
+
+pub fn window_resize(mut win: WindowState, new_w: f32, new_h: f32) {
+    win.width = clamp_as_f32(new_w, win.min_width, win.max_width)
+    win.height = clamp_as_f32(new_h, win.min_height, win.max_height)
+}
+
+pub fn window_set_phase(mut win: WindowState, phase: i32) {
+    win.prev_scene_phase = win.scene_phase
+    win.scene_phase = phase
+    win.is_key = (phase == SCENE_PHASE_ACTIVE)
+    vitro_spike.spring.retarget(mut win.focus_spring, if win.is_key { 1.0 } else { 0.0 })
+}
+
+pub fn window_did_phase_change(win: WindowState) -> bool {
+    win.scene_phase != win.prev_scene_phase
+}
+
+pub fn window_is_animating(win: WindowState) -> bool {
+    vitro_spike.spring.is_moving(win.focus_spring) || vitro_spike.spring.is_moving(win.present_spring)
+}
+
+fn traffic_light_center(win: WindowState, idx: i32) -> (f32, f32) {
+    let y = win.y + 19.0
+    let step: f32 = 20.0
+    if win.rtl {
+        (win.x + win.width - 18.0 - idx.to_f32() * step, y)
+    } else {
+        (win.x + 18.0 + idx.to_f32() * step, y)
+    }
+}
+
+pub fn update_window(
+    mut win: WindowState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> i32 {
+    win.prev_scene_phase = win.scene_phase
+    let action = WINDOW_ACTION_NONE
+
+    if !win.is_visible || win.is_minimized {
+        return action
+    }
+
+    if win.show_traffic_lights {
+        let hit: i32 = 0
+        for i in 0..3 {
+            let (cx, cy) = traffic_light_center(win, i.to_i32())
+            let dx = inp.mouse_x - cx
+            let dy = inp.mouse_y - cy
+            if dx * dx + dy * dy <= 64.0 {
+                hit = i.to_i32() + 1
+            }
+        }
+        win.traffic_hovered = hit
+        if inp.mouse_just_pressed != 0 && hit != 0 {
+            win.traffic_pressed = hit
+        }
+        if inp.mouse_just_released != 0 {
+            if win.traffic_pressed != 0 && win.traffic_pressed == hit {
+                if hit == 1 && win.closable {
+                    action = WINDOW_ACTION_CLOSE
+                } else if hit == 2 && win.minimizable {
+                    action = WINDOW_ACTION_MINIMIZE
+                    win.is_minimized = true
+                } else if hit == 3 && win.resizable {
+                    action = WINDOW_ACTION_ZOOM
+                    if !win.is_zoomed {
+                        win.saved_x = win.x
+                        win.saved_y = win.y
+                        win.saved_w = win.width
+                        win.saved_h = win.height
+                        win.is_zoomed = true
+                    } else {
+                        win.x = win.saved_x
+                        win.y = win.saved_y
+                        win.width = win.saved_w
+                        win.height = win.saved_h
+                        win.is_zoomed = false
+                    }
+                    win.present_spring.value = 0.94
+                    vitro_spike.spring.retarget(mut win.present_spring, 1.0)
+                }
+            }
+            win.traffic_pressed = 0
+        }
+    }
+
+    vitro_spike.spring.retune_accessible(mut win.focus_spring, 0.20, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut win.present_spring, 0.26, 0.12, env.reduce_motion)
+    vitro_spike.spring.retarget(mut win.focus_spring, if win.is_key { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut win.present_spring, if win.is_visible && !win.is_minimized { 1.0 } else { 0.0 })
+    vitro_spike.spring.step(mut win.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut win.present_spring, inp.dt_sec)
+    action
+}
+
+pub fn draw_window_chrome(
+    win: WindowState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    if !win.is_visible || win.is_minimized {
+        return
+    }
+    vitro_spike.meta.register_node(mut reg, win.id, "Window", win.x, win.y, win.width, win.height)
+
+    let rad = if win.window_style == WINDOW_STYLE_PLAIN { 0.0 } else { win.corner_radius }
+    let light = vitro_spike.material.is_light_backdrop(env)
+    let fv = clamp_as_f32(win.focus_spring.value, 0.0, 1.0)
+    let elev = if win.is_key { vitro_spike.tokens.ELEVATION_MODAL } else { vitro_spike.tokens.ELEVATION_CARD }
+    vitro_spike.tokens.push_elevation_shadow(win.x, win.y, win.width, win.height, rad, elev, env)
+
+    // Window body surface
+    let bg_a: f32 = if env.reduce_transparency { 0.98 } else { 0.88 }
+    let br: f32 = if light { 0.96 } else { 0.10 }
+    let bg: f32 = if light { 0.97 } else { 0.11 }
+    let bb: f32 = if light { 0.99 } else { 0.14 }
+    let (dr, dg, db, da) = vitro_spike.material.adaptive_divider_rgba(env)
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: win.x, y: win.y, w: win.width, h: win.height, radius: rad,
+        r: br, g: bg, b: bb, a: bg_a,
+        border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+        br: dr, bg: dg, bb: db, ba: da * (0.7 + 0.3 * fv),
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    // TitleBar chrome strip (macOS 26 Tahoe floating Liquid Glass chrome layer)
+    let tb_h = window_titlebar_height(win)
+    if tb_h > 0.0 {
+        if win.glass_titlebar {
+            let gcfg = vitro_spike.meta.default_glass_config()
+            let tmat = vitro_spike.material.resolve_adaptive_material(
+                vitro_spike.material.MATERIAL_CHROME, gcfg, 1.0, 0.0, 0.0, fv, env,
+            )
+            let tb_rad = min_as_f32(rad, tb_h * 0.5)
+            let tpill = vitro_spike.material.build_pill(
+                tmat, win.x + win.width * 0.5, win.y + tb_h * 0.5,
+                win.width * 0.5, tb_h * 0.5, tb_rad,
+                0.0, 0.0, fv, 0.0, 0, 0,
+            )
+            vitro_spike.host.VitroHost.push_pill(tpill)
+            vitro_spike.material.push_material_veil(tmat, win.x, win.y, win.width, tb_h, tb_rad, 0.85, 0.0)
+            vitro_spike.material.push_specular_rim(win.x, win.y, win.width, tb_h, tb_rad, tmat.rim_intensity * 0.75, 0.0, fv, false, env)
+        }
+        if !win.background_extension {
+            vitro_spike.layout.draw_divider(win.x, win.y + tb_h, win.width, vitro_spike.layout.AXIS_HORIZONTAL, 0.0, 0.0, env)
+        }
+        let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
+        let (sg_r, sg_g, sg_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
+        let title_a = 0.62 + 0.34 * fv
+        let has_sub = win.subtitle.len() > 0
+        let tspec = vitro_spike.typography.default_text_style_spec()
+        tspec.style = vitro_spike.typography.TEXT_STYLE_FOOTNOTE
+        tspec.weight = vitro_spike.typography.WEIGHT_SEMIBOLD
+        tspec.alignment = vitro_spike.typography.TEXT_ALIGN_CENTER
+        tspec.font_family = win.font_family
+        tspec.line_limit = 1
+        tspec.rtl = win.rtl
+        let title_y = if has_sub { win.y + 5.0 } else { win.y + 11.0 }
+        vitro_spike.typography.draw_styled_text(
+            win.x + 84.0, title_y, max_as_f32(40.0, win.width - 168.0),
+            win.title, tspec, fg_r, fg_g, fg_b, title_a,
+        )
+        if has_sub {
+            let sspec = vitro_spike.typography.default_text_style_spec()
+            sspec.style = vitro_spike.typography.TEXT_STYLE_CAPTION2
+            sspec.alignment = vitro_spike.typography.TEXT_ALIGN_CENTER
+            sspec.font_family = win.font_family
+            sspec.line_limit = 1
+            sspec.rtl = win.rtl
+            vitro_spike.typography.draw_styled_text(
+                win.x + 84.0, win.y + 20.0, max_as_f32(40.0, win.width - 168.0),
+                win.subtitle, sspec, sg_r, sg_g, sg_b, title_a * 0.78,
+            )
+        }
+    }
+
+    if win.show_traffic_lights {
+        let dim_inactive = !win.is_key && win.traffic_hovered == 0
+        let show_glyphs = win.traffic_hovered != 0
+        for i in 0..3 {
+            let idx = i.to_i32()
+            let (cx, cy) = traffic_light_center(win, idx)
+            let is_pressed = win.traffic_pressed == idx + 1
+            let press_dark: f32 = if is_pressed { 0.76 } else { 1.0 }
+            let cr: f32 = (if dim_inactive { 0.50 } else if i == 0 { 1.00 } else if i == 1 { 1.00 } else { 0.16 }) * press_dark
+            let cg: f32 = (if dim_inactive { 0.52 } else if i == 0 { 0.37 } else if i == 1 { 0.74 } else { 0.78 }) * press_dark
+            let cb: f32 = (if dim_inactive { 0.56 } else if i == 0 { 0.34 } else if i == 1 { 0.18 } else { 0.25 }) * press_dark
+            let d: f32 = 12.0
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cx - d * 0.5, y: cy - d * 0.5, w: d, h: d, radius: d * 0.5,
+                r: cr, g: cg, b: cb, a: if dim_inactive { 0.55 } else { 0.96 },
+                border_px: 0.75, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.22,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            if show_glyphs {
+                let g_id = if i == 0 { vitro_spike.typography.ICON_XMARK } else if i == 1 { vitro_spike.typography.ICON_MINUS } else { vitro_spike.typography.ICON_PLUS }
+                let gspec = vitro_spike.typography.default_icon_spec(g_id, 8.0)
+                gspec.primary_r = 0.10
+                gspec.primary_g = 0.10
+                gspec.primary_b = 0.12
+                gspec.primary_a = 0.78
+                vitro_spike.typography.draw_icon(cx, cy, gspec, env)
+            }
+        }
+    }
+}
+
+// --- AppState Multi-Window Scene Coordinator ---
+pub fn app_new(app_name: str, bundle_id: str) -> AppState {
+    let wins: Vec<WindowState> = []
+    AppState {
+        app_name: app_name.clone(),
+        bundle_id: bundle_id.clone(),
+        windows: wins,
+        active_window_index: -1,
+        global_phase: SCENE_PHASE_ACTIVE,
+        env: vitro_spike.material.default_glass_env(),
+        tokens: vitro_spike.tokens.default_token_set(),
+        frame_count: 0,
+        should_quit: false,
+    }
+}
+
+pub fn app_add_window(mut app: AppState, win: WindowState) -> i32 {
+    let idx = app.windows.len().to_i32()
+    app.windows.push(win.clone())
+    app.active_window_index = idx
+    idx
+}
+
+pub fn app_focus_window(mut app: AppState, index: i32) {
+    let n = app.windows.len().to_i32()
+    if index < 0 || index >= n { return }
+    app.active_window_index = index
+    for i in 0..n {
+        let w = app.windows[i.to_u64()].clone()
+        window_set_phase(mut w, if i == index { SCENE_PHASE_ACTIVE } else { SCENE_PHASE_INACTIVE })
+        app.windows[i.to_u64()] = w
+    }
+}
+
+pub fn app_update(mut app: AppState, inp: vitro_spike.host.VitroInput) {
+    app.frame_count += 1
+    if inp.should_close != 0 {
+        app.should_quit = true
+    }
+    let n = app.windows.len().to_i32()
+    for i in 0..n {
+        let w = app.windows[i.to_u64()].clone()
+        let act = update_window(mut w, inp, app.env)
+        if act == WINDOW_ACTION_CLOSE {
+            w.is_visible = false
+        }
+        app.windows[i.to_u64()] = w
+    }
+}
+
+pub fn app_is_animating(app: AppState) -> bool {
+    let n = app.windows.len().to_i32()
+    for i in 0..n {
+        if window_is_animating(app.windows[i.to_u64()]) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn app_damage_rect(app: AppState) -> (f32, f32, f32, f32) {
+    let has_any = false
+    let acc = vitro_spike.layout.rect_make(0.0, 0.0, 0.0, 0.0)
+    let n = app.windows.len().to_i32()
+    for i in 0..n {
+        let w = app.windows[i.to_u64()].clone()
+        if w.is_visible && !w.is_minimized {
+            let r = vitro_spike.layout.rect_make(w.x - 16.0, w.y - 16.0, w.width + 32.0, w.height + 32.0)
+            acc = if !has_any { r } else { vitro_spike.layout.rect_union(acc, r) }
+            has_any = true
+        }
+    }
+    (acc.x, acc.y, acc.width, acc.height)
+}
+
+pub fn app_a11y_summary(app: AppState) -> str {
+    let phase = scene_phase_name(app.global_phase)
+    let cnt = app.windows.len().to_i32()
+    "${app.app_name} (${phase}, ${cnt} windows)"
+}
+
+// --- Catalog Round 8 Stage 2: Tahoe Concentric Window Radius & Global Scene/Env Propagation ---
+
+pub fn window_concentric_inner_radius(win: WindowState, inset_px: f32) -> f32 {
+    if win.window_style == WINDOW_STYLE_PLAIN {
+        return 0.0
+    }
+    vitro_spike.material.concentric_inner_radius(win.corner_radius, inset_px, 6.0)
+}
+
+pub fn app_set_global_phase(mut app: AppState, phase: i32) {
+    app.global_phase = phase
+    let n = app.windows.len().to_i32()
+    for i in 0..n {
+        let w = app.windows[i.to_u64()].clone()
+        let win_phase = if phase == SCENE_PHASE_ACTIVE {
+            if i == app.active_window_index { SCENE_PHASE_ACTIVE } else { SCENE_PHASE_INACTIVE }
+        } else {
+            phase
+        }
+        window_set_phase(mut w, win_phase)
+        app.windows[i.to_u64()] = w
+    }
+}
+
+pub fn app_set_env(mut app: AppState, env: vitro_spike.material.GlassAppearanceEnv) {
+    app.env = env
+}

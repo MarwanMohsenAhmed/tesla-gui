@@ -1,18 +1,57 @@
 namespace vitro_spike.segmented
 
-// Component #5: SegmentedControl (Ship Round 4 Stage 2 — macOS 26 / iOS 26 Liquid Glass Twin)
+// Component #5: SegmentedControl (Pure GPU SDF Liquid Glass Rework)
 // - HIG-calibrated capsule proportions (28px Small / 34px Regular / 40px Large, >=44px hit target).
-// - Full Liquid Glass material variants (Regular / Clear / Prominent / Chrome) + custom SwiftUI .tint(_:) RGB
-//   on both dark and light backdrops via shared GlassMaterial.
-// - Synchronized velocity squash-and-stretch across luminous backing + LiquidLens capsule + specular catch-light,
-//   paired with floating lift micro-shadow (0 rects at rest) and subtle optical magnification under the lens.
-// - Grab-offset preserved drag with soft rubber-band overdrag, resolution-independent flick snap,
-//   clean tap commit without stray cursor velocity injection, and dynamic overdrag-safe damage rect.
+// - Pure GPU SDF Liquid Glass shell + sliding LiquidLens capsule (no fake 2D shadows, veils, rims, or shimmer).
+// - Rich SegmentedStyleProps controls for Track & Labels and Active Capsule styling.
+// - Synchronized velocity squash-and-stretch across luminous backing + LiquidLens capsule,
+//   grab-offset preserved drag with soft rubber-band overdrag, resolution-independent flick snap.
 // - Full GlassAppearanceEnv adaptation (light/dark backdrop ink & dividers, Tinted Mode,
-//   Reduce Transparency, Increase Contrast, Reduce Motion critical damping + zero stretch/magnification).
-// - Full RTL (text_dir=1) visual, pointer, drag, and keyboard mirroring, plus Left/Right/Home/End/Escape/Enter
-//   keyboard handling, pressed-unselected tactile wash, per-segment hover wash, tail-ellipsis truncation,
-//   height-proportional icons, focus ring, and GlassEffectContainer sync.
+//   Reduce Transparency, Increase Contrast 1.5px border, Reduce Motion).
+// - Full RTL (text_dir=1) visual, pointer, drag, and keyboard mirroring.
+
+@derive(std.Json, Copy)
+pub struct SegmentedStyleProps {
+    // Track controls
+    pub glass_enabled: bool,
+    pub show_dividers: bool,
+    pub use_custom_track_color: bool,
+    pub track_r: f32,
+    pub track_g: f32,
+    pub track_b: f32,
+    pub track_alpha: f32,
+    // Active Capsule controls
+    pub capsule_glass_mode: bool,
+    pub capsule_blur_rest: f32,
+    pub capsule_blur_press: f32,
+    pub capsule_rim: f32,
+    pub use_custom_capsule_color: bool,
+    pub capsule_r: f32,
+    pub capsule_g: f32,
+    pub capsule_b: f32,
+    pub capsule_alpha: f32,
+}
+
+pub fn default_segmented_style_props() -> SegmentedStyleProps {
+    SegmentedStyleProps {
+        glass_enabled: true,
+        show_dividers: true,
+        use_custom_track_color: false,
+        track_r: 0.22,
+        track_g: 0.25,
+        track_b: 0.34,
+        track_alpha: 0.42,
+        capsule_glass_mode: true,
+        capsule_blur_rest: 0.18,
+        capsule_blur_press: 0.04,
+        capsule_rim: 1.0,
+        use_custom_capsule_color: false,
+        capsule_r: 0.94,
+        capsule_g: 0.96,
+        capsule_b: 1.00,
+        capsule_alpha: 0.32,
+    }
+}
 
 pub const SEGMENTED_HEIGHT_SMALL: f32 = 28.0
 pub const SEGMENTED_HEIGHT_REGULAR: f32 = 34.0
@@ -150,10 +189,23 @@ pub fn segmented_damage_rect(sc: SegmentedControlState) -> (f32, f32, f32, f32) 
     (sc.x - pad_x, sc.y - pad_y, ew + pad_x * 2.0, eh + pad_y * 2.0)
 }
 
+fn inline_rect_edge_distance(ax: f32, ay: f32, ahw: f32, ahh: f32, bx: f32, by: f32, bhw: f32, bhh: f32) -> f32 {
+    let dx = abs_f32(ax - bx) - (ahw + bhw)
+    let dy = abs_f32(ay - by) - (ahh + bhh)
+    let ex = if dx > 0.0 { dx } else { 0.0 }
+    let ey = if dy > 0.0 { dy } else { 0.0 }
+    let sq = ex * ex + ey * ey
+    if sq <= 0.0001 { return 0.0 }
+    let g = ex + ey
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
+}
+
 pub fn segmented_edge_distance(a: SegmentedControlState, b: SegmentedControlState) -> f32 {
     let (aw, ah) = effective_segmented_size(a.width, a.height, a.items.len().to_i32())
     let (bw, bh) = effective_segmented_size(b.width, b.height, b.items.len().to_i32())
-    vitro_spike.container.rect_edge_distance(
+    inline_rect_edge_distance(
         a.x + aw * 0.5, a.y + ah * 0.5, aw * 0.5, ah * 0.5,
         b.x + bw * 0.5, b.y + bh * 0.5, bw * 0.5, bh * 0.5,
     )
@@ -442,8 +494,6 @@ pub fn update_segmented_with_env(
 
     if inside {
         sc.hovered_idx = pointer_x_to_logical_idx(inp.mouse_x, sc.x, seg_w, n_i32, sc.text_dir)
-        sc.ptr_norm_x = clamp_f32((inp.mouse_x - sc.x) / eff_w, 0.0, 1.0)
-        sc.ptr_norm_y = clamp_f32((inp.mouse_y - sc.y) / eff_h, 0.0, 1.0)
     } else {
         sc.hovered_idx = -1
     }
@@ -480,8 +530,6 @@ pub fn update_segmented_with_env(
 
     if sc.pressed && inp.mouse_down != 0 {
         consumed = true
-        sc.ptr_norm_x = clamp_f32((inp.mouse_x - sc.x) / eff_w, 0.0, 1.0)
-        sc.ptr_norm_y = clamp_f32((inp.mouse_y - sc.y) / eff_h, 0.0, 1.0)
         let dx = inp.mouse_x - sc.press_start_x
         if !sc.dragging && abs_f32(dx) > SEGMENTED_DRAG_THRESHOLD_PX {
             sc.dragging = true
@@ -660,8 +708,9 @@ fn push_seg_icon(kind: i32, cx: f32, cy: f32, scale: f32, r: f32, g: f32, b: f32
     }
 }
 
-pub fn draw_segmented_with_env(
+pub fn draw_segmented_styled(
     sc: SegmentedControlState,
+    st: SegmentedStyleProps,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
     mcfg: vitro_spike.meta.MotionLensConfig,
     env: vitro_spike.material.GlassAppearanceEnv,
@@ -676,57 +725,70 @@ pub fn draw_segmented_with_env(
     let (tr, tg, tb) = segmented_effective_tint(sc)
     let dis_i: i32 = if sc.disabled { 1 } else { 0 }
     let light_bg = vitro_spike.material.is_light_backdrop(env)
-    let is_clear = sc.material_preset == vitro_spike.material.MATERIAL_CLEAR
 
     vitro_spike.meta.register_node(mut reg, sc.id, "SegmentedControl", sc.x, sc.y, eff_w, eff_h)
 
-    // 1. Grounded contact + ambient elevation shadow
-    vitro_spike.material.push_glass_shadow(
-        sc.x, sc.y, eff_w, eff_h, eff_h * 0.5,
-        sc.hover_spring.value, sc.press_spring.value, sc.disabled, is_clear, env,
-    )
-
-    // 2. Adaptive Liquid Glass shell via shared GlassMaterial (Regular / Clear / Prominent / Chrome)
-    let shell_mat = vitro_spike.material.resolve_glass_segment_material(
-        sc.material_preset,
-        sc.use_custom_tint && sc.material_preset == vitro_spike.material.MATERIAL_PROMINENT,
-        tr, tg, tb,
-        glass_cfg,
-        1.0,
-        0.0,
-        sc.hover_spring.value,
-        sc.focus_spring.value,
-        sc.disabled,
-        env,
-    )
-    let shell_pill = vitro_spike.material.build_pill(
-        shell_mat,
-        sc.x + eff_w * 0.5,
-        sc.y + eff_h * 0.5,
-        eff_w * 0.5,
-        eff_h * 0.5,
-        eff_h * 0.5,
-        0.0,
-        sc.hover_spring.value,
-        sc.focus_spring.value,
-        if sc.in_group { sc.merge_spring.value } else { 0.0 },
-        if reg.selected_id == sc.id { 1 } else { 0 },
-        dis_i,
-    )
-    shell_pill.group_id = sc.group_id
-    vitro_spike.host.VitroHost.push_pill(shell_pill)
-
-    // Adaptive Tahoe vibrancy veil + directional specular rim + pointer shimmer
-    vitro_spike.material.push_material_veil(shell_mat, sc.x, sc.y, eff_w, eff_h, eff_h * 0.5, 1.0, 1.0)
-    vitro_spike.material.push_specular_rim(
-        sc.x, sc.y, eff_w, eff_h, eff_h * 0.5,
-        shell_mat.rim_intensity, sc.hover_spring.value, sc.press_spring.value, sc.disabled, env,
-    )
-    if !sc.disabled {
-        vitro_spike.material.push_pointer_shimmer(
-            sc.x, sc.y, eff_w, eff_h,
-            sc.ptr_norm_x, sc.ptr_norm_y, sc.hover_spring.value, sc.press_spring.value, env,
+    // 1. Pure GPU SDF Liquid Glass shell (hover_amount=0 so track/labels/dividers stay aligned with active capsule)
+    if st.glass_enabled {
+        let shell_mat = vitro_spike.material.resolve_glass_segment_material(
+            sc.material_preset,
+            sc.use_custom_tint && sc.material_preset == vitro_spike.material.MATERIAL_PROMINENT,
+            tr, tg, tb,
+            glass_cfg,
+            1.0,
+            0.0,
+            sc.hover_spring.value,
+            sc.focus_spring.value,
+            sc.disabled,
+            env,
         )
+        if st.use_custom_track_color {
+            // shaders.h only reads tint_r/g/b when shader_variant == 2 or 3
+            shell_mat.shader_variant = 2
+            shell_mat.tint_r = clamp_f32(st.track_r, 0.0, 1.0)
+            shell_mat.tint_g = clamp_f32(st.track_g, 0.0, 1.0)
+            shell_mat.tint_b = clamp_f32(st.track_b, 0.0, 1.0)
+            shell_mat.tint_alpha = if sc.disabled { st.track_alpha * 0.42 } else { clamp_f32(st.track_alpha, 0.0, 1.0) }
+        }
+        let shell_pill = vitro_spike.material.build_pill(
+            shell_mat,
+            sc.x + eff_w * 0.5,
+            sc.y + eff_h * 0.5,
+            eff_w * 0.5,
+            eff_h * 0.5,
+            eff_h * 0.5,
+            0.0,
+            0.0,
+            sc.focus_spring.value,
+            if sc.in_group { sc.merge_spring.value } else { 0.0 },
+            if reg.selected_id == sc.id { 1 } else { 0 },
+            dis_i,
+        )
+        shell_pill.group_id = sc.group_id
+        vitro_spike.host.VitroHost.push_pill(shell_pill)
+
+        if env.increase_contrast {
+            let bc: f32 = if light_bg { 0.08 } else { 1.0 }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: sc.x, y: sc.y, w: eff_w, h: eff_h, radius: eff_h * 0.5,
+                r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                border_px: 1.5, br: bc, bg: bc, bb: bc, ba: 0.85,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    } else {
+        let tr_c: f32 = if st.use_custom_track_color { st.track_r } else if light_bg { 0.90 } else { 0.14 }
+        let tg_c: f32 = if st.use_custom_track_color { st.track_g } else if light_bg { 0.92 } else { 0.16 }
+        let tb_c: f32 = if st.use_custom_track_color { st.track_b } else if light_bg { 0.95 } else { 0.22 }
+        let ta: f32 = if sc.disabled { st.track_alpha * 0.45 } else { clamp_f32(st.track_alpha, 0.0, 1.0) }
+        let bc: f32 = if light_bg { 0.08 } else { 1.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: sc.x, y: sc.y, w: eff_w, h: eff_h, radius: eff_h * 0.5,
+            r: tr_c, g: tg_c, b: tb_c, a: ta,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: bc, bg: bc, bb: bc, ba: if env.increase_contrast { 0.85 } else { 0.22 },
+            _pad0: 0.0, _pad1: 0.0,
+        })
     }
 
     // 3. Per-segment hover & pressed-unselected tactile wash
@@ -768,28 +830,28 @@ pub fn draw_segmented_with_env(
     let cap_cx = sc.x + (vis_slide + 0.5) * seg_w
     let cap_cy = sc.y + eff_h * 0.5
 
-    // Subtle floating lift shadow under active LiquidLens capsule (0 rects at rest)
-    vitro_spike.material.push_lens_lift_shadow(
-        cap_cx, cap_cy, cap_w, cap_h_pill, cap_h_pill * 0.5,
-        lens_blend, sc.disabled, env,
-    )
-
-    // Adaptive luminous backing under sliding selection capsule
+    // Adaptive luminous backing under sliding selection capsule (pure GPU lift via LiquidLens below)
     let (sfr, sfg, sfb, sfa, sbr, sbg, sbb, sba) = vitro_spike.material.adaptive_selection_backing_rgba(
         tr, tg, tb, lens_blend, sc.disabled, env,
     )
-    let cap_border_px: f32 = if env.increase_contrast { 1.4 } else { 0.9 }
-    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-        x: cap_cx - cap_w * 0.5,
-        y: cap_cy - cap_h_pill * 0.5,
-        w: cap_w,
-        h: cap_h_pill,
-        radius: cap_h_pill * 0.5,
-        r: sfr, g: sfg, b: sfb, a: sfa,
-        border_px: cap_border_px,
-        br: sbr, bg: sbg, bb: sbb, ba: sba,
-        _pad0: 0.0, _pad1: 0.0,
-    })
+    if !st.capsule_glass_mode || env.increase_contrast {
+        let cap_border_px: f32 = if env.increase_contrast { 1.5 } else { 0.9 }
+        let backing_r = if st.use_custom_capsule_color { clamp_f32(st.capsule_r, 0.0, 1.0) } else { sfr }
+        let backing_g = if st.use_custom_capsule_color { clamp_f32(st.capsule_g, 0.0, 1.0) } else { sfg }
+        let backing_b = if st.use_custom_capsule_color { clamp_f32(st.capsule_b, 0.0, 1.0) } else { sfb }
+        let backing_a = if st.use_custom_capsule_color { clamp_f32(st.capsule_alpha, 0.0, 1.0) } else { sfa }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cap_cx - cap_w * 0.5,
+            y: cap_cy - cap_h_pill * 0.5,
+            w: cap_w,
+            h: cap_h_pill,
+            radius: cap_h_pill * 0.5,
+            r: backing_r, g: backing_g, b: backing_b, a: backing_a,
+            border_px: cap_border_px,
+            br: sbr, bg: sbg, bb: sbb, ba: sba,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
 
     // 5. Segment icons, adaptive-contrast truncated labels & smoothstep dividers
     let base_lbl_scale: f32 = if eff_h <= 30.0 { 1.06 } else if eff_h >= 38.0 { 1.22 } else { 1.14 }
@@ -805,16 +867,18 @@ pub fn draw_segmented_with_env(
     let div_y = sc.y + (eff_h - div_h) * 0.5
 
     // Dividers sit at visual boundaries 1..n-1 and fade smoothly around vis_slide
-    for sep in 1..n {
-        let sep_a = separator_alpha(vis_slide, sep.to_i32())
-        if sep_a > 0.004 {
-            let div_x = sc.x + sep.to_f32() * seg_w
-            let div_alpha = clamp_f32((sep_a / 0.16) * div_base_a, 0.0, 0.75)
-            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-                x: div_x - 0.5, y: div_y, w: 1.0, h: div_h, radius: 0.5,
-                r: div_r, g: div_g, b: div_b, a: div_alpha,
-                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
-            })
+    if st.show_dividers {
+        for sep in 1..n {
+            let sep_a = separator_alpha(vis_slide, sep.to_i32())
+            if sep_a > 0.004 {
+                let div_x = sc.x + sep.to_f32() * seg_w
+                let div_alpha = clamp_f32((sep_a / 0.16) * div_base_a, 0.0, 0.75)
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: div_x - 0.5, y: div_y, w: 1.0, h: div_h, radius: 0.5,
+                    r: div_r, g: div_g, b: div_b, a: div_alpha,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
         }
     }
 
@@ -870,53 +934,67 @@ pub fn draw_segmented_with_env(
         }
     }
 
-    // 6. Adaptive Sliding LiquidLens Glass Capsule via shared GlassMaterial
-    let cap_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
-        vitro_spike.material.LENS_ROLE_CAPSULE,
-        lens_blend,
-        glass_cfg,
-        mcfg.lens_refraction_gain,
-        lens_amt,
-        sc.hover_spring.value,
-        0.0,
-        env,
-    )
-    if !light_bg {
-        cap_mat = vitro_spike.material.with_tint(cap_mat, 0.74 + 0.26 * tr, 0.78 + 0.22 * tg, 0.84 + 0.16 * tb)
-    } else if sc.use_custom_tint {
-        cap_mat = vitro_spike.material.with_tint(cap_mat, 0.88 + 0.12 * tr, 0.90 + 0.10 * tg, 0.92 + 0.08 * tb)
+    // 6. Pure GPU Sliding LiquidLens Glass Capsule (keep shader_variant = 1 LENS_ROLE_CAPSULE!)
+    if st.capsule_glass_mode {
+        let cap_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
+            vitro_spike.material.LENS_ROLE_CAPSULE,
+            lens_blend,
+            glass_cfg,
+            mcfg.lens_refraction_gain,
+            lens_amt,
+            sc.hover_spring.value,
+            0.0,
+            env,
+        )
+        if !env.reduce_transparency {
+            cap_mat.blur_mix = clamp_f32(st.capsule_blur_rest + (st.capsule_blur_press - st.capsule_blur_rest) * lens_blend, 0.0, 1.0)
+        }
+        cap_mat.rim_intensity = cap_mat.rim_intensity * clamp_f32(st.capsule_rim, 0.0, 2.5)
+        if st.use_custom_capsule_color {
+            // fs_lens reads tint_r/g/b unconditionally; keep shader_variant = 1 (LENS_ROLE_CAPSULE)
+            cap_mat = vitro_spike.material.with_tint(cap_mat, clamp_f32(st.capsule_r, 0.0, 1.0), clamp_f32(st.capsule_g, 0.0, 1.0), clamp_f32(st.capsule_b, 0.0, 1.0))
+            cap_mat.tint_alpha = clamp_f32(st.capsule_alpha, 0.0, 1.0)
+        } else if !light_bg {
+            cap_mat = vitro_spike.material.with_tint(cap_mat, 0.74 + 0.26 * tr, 0.78 + 0.22 * tg, 0.84 + 0.16 * tb)
+        } else if sc.use_custom_tint {
+            cap_mat = vitro_spike.material.with_tint(cap_mat, 0.88 + 0.12 * tr, 0.90 + 0.10 * tg, 0.92 + 0.08 * tb)
+        }
+        if sc.disabled {
+            cap_mat.tint_alpha = cap_mat.tint_alpha * 0.50
+            cap_mat.rim_intensity = cap_mat.rim_intensity * 0.50
+        }
+        let cap_pill = vitro_spike.material.build_pill(
+            cap_mat,
+            cap_cx,
+            cap_cy,
+            cap_w * 0.5,
+            cap_h_pill * 0.5,
+            cap_h_pill * 0.5,
+            lens_amt,
+            sc.hover_spring.value,
+            0.0,
+            vel_stretch,
+            0,
+            dis_i,
+        )
+        vitro_spike.host.VitroHost.push_pill(cap_pill)
     }
-    if sc.disabled {
-        cap_mat.tint_alpha = cap_mat.tint_alpha * 0.50
-        cap_mat.rim_intensity = cap_mat.rim_intensity * 0.50
-    }
-    let cap_pill = vitro_spike.material.build_pill(
-        cap_mat,
-        cap_cx,
-        cap_cy,
-        cap_w * 0.5,
-        cap_h_pill * 0.5,
-        cap_h_pill * 0.5,
-        lens_amt,
-        sc.hover_spring.value,
-        0.0,
-        vel_stretch,
-        0,
-        dis_i,
-    )
-    vitro_spike.host.VitroHost.push_pill(cap_pill)
 
-    // Subtle specular catch-light on the selection capsule
-    vitro_spike.material.push_specular_rim(
-        cap_cx - cap_w * 0.5, cap_cy - cap_h_pill * 0.5, cap_w, cap_h_pill, cap_h_pill * 0.5,
-        cap_mat.rim_intensity * 0.82, sc.hover_spring.value, lens_blend, sc.disabled, env,
-    )
-
-    // 7. Contrast-safe concentric Apple HIG outer keyboard focus ring
+    // 7. Contrast-safe concentric Apple HIG outer keyboard focus ring (0 rects unfocused)
     vitro_spike.material.push_focus_ring(
         sc.x, sc.y, eff_w, eff_h, eff_h * 0.5,
         sc.focus_spring.value, false, env,
     )
+}
+
+pub fn draw_segmented_with_env(
+    sc: SegmentedControlState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mcfg: vitro_spike.meta.MotionLensConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_segmented_styled(sc, default_segmented_style_props(), glass_cfg, mcfg, env, mut reg)
 }
 
 pub fn draw_segmented(
@@ -925,5 +1003,5 @@ pub fn draw_segmented(
     mcfg: vitro_spike.meta.MotionLensConfig,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
-    draw_segmented_with_env(sc, glass_cfg, mcfg, sc.env, mut reg)
+    draw_segmented_styled(sc, default_segmented_style_props(), glass_cfg, mcfg, sc.env, mut reg)
 }

@@ -1,0 +1,926 @@
+namespace vitro_spike.solid_text_editor
+
+// Catalog Round 8 Stage 4 — Component #8: SolidTextEditor (Separate macOS Sequoia Solid Twin)
+// 100% opaque macOS Sequoia (macOS 15) / iOS 18 multi-line text editor well:
+// - 4 semantic variants: Default (#FFFFFF/#1E1E20 recessed opaque well), Elevated (#FFFFFF/#28282B + shadow),
+//   Prominent (accent-tinted well), Plain (borderless flat editor).
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO Tahoe refractive scroll edge blur,
+//   ZERO specular rim or pointer shimmer, ZERO GlassEffectContainer smooth-min.
+// - Full multi-line editing: newline insertion, hard-line splitting, vertical & horizontal caret
+//   movement with preferred column memory, click & drag selection, Shift+Arrow selection,
+//   Ctrl+A/C/X/V/Z/Y with coalesced undo/redo stack, word jump & word delete, opaque Sequoia
+//   line-number gutter with 1px vertical separator, 1px scroll overflow hairlines, char counter,
+//   error state in Sequoia Destructive Red, inactive-window desaturation, RTL alignment,
+//   SolidAppearanceEnv A11y, and full SolidTextEditorEditorProps + JSON bridges.
+
+pub const SOLID_TEXT_EDITOR_MIN_WIDTH: f32 = 120.0
+pub const SOLID_TEXT_EDITOR_MIN_HEIGHT: f32 = 64.0
+pub const SOLID_TEXT_EDITOR_BLINK_PERIOD_SEC: f32 = 0.53
+pub const SOLID_TEXT_EDITOR_UNDO_COALESCE_SEC: f32 = 0.75
+pub const SOLID_TEXT_EDITOR_UNDO_CAP: i32 = 64
+
+pub struct SolidTextEditorState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub cfg: vitro_spike.meta.SolidTextEditorConfig,
+    pub gutter_width_px: f32,
+    pub caret_width_px: f32,
+    pub tab_spaces: i32,
+    pub edge_hairline_enabled: bool,
+    pub undo_cap: i32,
+    pub text: str,
+    pub placeholder: str,
+    pub caret: i32,
+    pub sel_anchor: i32,
+    pub preferred_col: i32,
+    pub scroll_y: f32,
+    pub selecting: bool,
+    pub hovered: bool,
+    pub focused: bool,
+    pub window_active: bool,
+    pub error: bool,
+    pub rtl: bool,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub font_family: i32,
+    pub text_scale: f32,
+    pub gutter_scale: f32,
+    pub blink_period_sec: f32,
+    pub blink_timer: f32,
+    pub blink_on: bool,
+    pub undo_stack: Vec<str>,
+    pub undo_carets: Vec<i32>,
+    pub redo_stack: Vec<str>,
+    pub redo_carets: Vec<i32>,
+    pub undo_coalesce_timer: f32,
+    pub last_op_kind: i32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+    pub use_custom_springs: bool,
+    pub hover_spring_duration: f32,
+    pub hover_spring_bounce: f32,
+    pub focus_spring_duration: f32,
+    pub focus_spring_bounce: f32,
+    pub scroll_spring_duration: f32,
+    pub scroll_spring_bounce: f32,
+    pub caret_spring_duration: f32,
+    pub caret_spring_bounce: f32,
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub scroll_spring: vitro_spike.spring.Spring1D,
+    pub caret_y_spring: vitro_spike.spring.Spring1D,
+}
+
+fn clamp_ste_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn clamp_ste_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_ste_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn min_ste_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+pub fn solid_text_editor_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    initial_text: str,
+    placeholder: str,
+) -> SolidTextEditorState {
+    let w = max_ste_f32(SOLID_TEXT_EDITOR_MIN_WIDTH, width)
+    let h = max_ste_f32(SOLID_TEXT_EDITOR_MIN_HEIGHT, height)
+    let cfg = vitro_spike.meta.default_solid_text_editor_config()
+    cfg.width = w
+    cfg.height = h
+    let clean = vitro_spike.text_editor.sanitize_multiline_text(initial_text)
+    let n = clean.len().to_i32()
+    let u_s: Vec<str> = []
+    let u_c: Vec<i32> = []
+    let r_s: Vec<str> = []
+    let r_c: Vec<i32> = []
+    SolidTextEditorState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: w,
+        height: h,
+        cfg: cfg,
+        gutter_width_px: 34.0,
+        caret_width_px: 1.75,
+        tab_spaces: 4,
+        edge_hairline_enabled: true,
+        undo_cap: SOLID_TEXT_EDITOR_UNDO_CAP,
+        text: clean,
+        placeholder: placeholder.clone(),
+        caret: n,
+        sel_anchor: n,
+        preferred_col: 0,
+        scroll_y: 0.0,
+        selecting: false,
+        hovered: false,
+        focused: false,
+        window_active: true,
+        error: false,
+        rtl: false,
+        use_custom_tint: false,
+        custom_tint_r: vitro_spike.solid_material.ACCENT_DARK_R,
+        custom_tint_g: vitro_spike.solid_material.ACCENT_DARK_G,
+        custom_tint_b: vitro_spike.solid_material.ACCENT_DARK_B,
+        font_family: 3,
+        text_scale: 0.96,
+        gutter_scale: 0.82,
+        blink_period_sec: SOLID_TEXT_EDITOR_BLINK_PERIOD_SEC,
+        blink_timer: 0.0,
+        blink_on: true,
+        undo_stack: u_s,
+        undo_carets: u_c,
+        redo_stack: r_s,
+        redo_carets: r_c,
+        undo_coalesce_timer: SOLID_TEXT_EDITOR_UNDO_COALESCE_SEC,
+        last_op_kind: 0,
+        shadow_enabled: false,
+        shadow_ambient_opacity: 0.07,
+        shadow_ambient_spread_px: 2.0,
+        shadow_ambient_offset_y_px: 2.0,
+        shadow_contact_opacity: 0.10,
+        shadow_contact_offset_y_px: 1.0,
+        damage_pad_px: 12.0,
+        use_custom_springs: false,
+        hover_spring_duration: 0.18,
+        hover_spring_bounce: 0.0,
+        focus_spring_duration: 0.18,
+        focus_spring_bounce: 0.0,
+        scroll_spring_duration: 0.24,
+        scroll_spring_bounce: 0.0,
+        caret_spring_duration: 0.12,
+        caret_spring_bounce: 0.0,
+        env: vitro_spike.solid_material.default_solid_env(),
+        hover_spring: vitro_spike.spring.preset_card_hover(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        scroll_spring: vitro_spike.spring.preset_scroll_bounce(0.0),
+        caret_y_spring: vitro_spike.spring.preset_focus_ring(0.0),
+    }
+}
+
+pub fn ste_has_selection(te: SolidTextEditorState) -> bool {
+    te.caret != te.sel_anchor
+}
+
+pub fn ste_selection_bounds(te: SolidTextEditorState) -> (i32, i32) {
+    let n = te.text.len().to_i32()
+    let a = clamp_ste_i32(te.sel_anchor, 0, n)
+    let b = clamp_ste_i32(te.caret, 0, n)
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+pub fn ste_selected_text(te: SolidTextEditorState) -> str {
+    let (lo, hi) = ste_selection_bounds(te)
+    if lo >= hi { return "" }
+    te.text[lo.to_u64()..hi.to_u64()].clone()
+}
+
+fn push_ste_undo(mut te: SolidTextEditorState, op_kind: i32, allow_coalesce: bool) {
+    if allow_coalesce && op_kind == te.last_op_kind && te.undo_coalesce_timer < SOLID_TEXT_EDITOR_UNDO_COALESCE_SEC && te.undo_stack.len() > 0 {
+        te.undo_coalesce_timer = 0.0
+        return
+    }
+    te.undo_stack.push(te.text.clone())
+    te.undo_carets.push(te.caret)
+    let cap = if te.undo_cap > 4 { te.undo_cap } else { SOLID_TEXT_EDITOR_UNDO_CAP }
+    if te.undo_stack.len().to_i32() > cap {
+        let next_s: Vec<str> = []
+        let next_c: Vec<i32> = []
+        for i in 1..te.undo_stack.len() {
+            next_s.push(te.undo_stack[i].clone())
+            next_c.push(te.undo_carets[i])
+        }
+        te.undo_stack = next_s
+        te.undo_carets = next_c
+    }
+    let empty_s: Vec<str> = []
+    let empty_c: Vec<i32> = []
+    te.redo_stack = empty_s
+    te.redo_carets = empty_c
+    te.last_op_kind = op_kind
+    te.undo_coalesce_timer = 0.0
+}
+
+pub fn ste_undo(mut te: SolidTextEditorState) -> bool {
+    let n = te.undo_stack.len()
+    if n == 0 || te.cfg.read_only { return false }
+    te.redo_stack.push(te.text.clone())
+    te.redo_carets.push(te.caret)
+    te.text = te.undo_stack[n - 1].clone()
+    te.caret = clamp_ste_i32(te.undo_carets[n - 1], 0, te.text.len().to_i32())
+    te.sel_anchor = te.caret
+    let ns: Vec<str> = []
+    let nc: Vec<i32> = []
+    for i in 0..(n - 1) {
+        ns.push(te.undo_stack[i].clone())
+        nc.push(te.undo_carets[i])
+    }
+    te.undo_stack = ns
+    te.undo_carets = nc
+    te.last_op_kind = 0
+    true
+}
+
+pub fn ste_redo(mut te: SolidTextEditorState) -> bool {
+    let n = te.redo_stack.len()
+    if n == 0 || te.cfg.read_only { return false }
+    te.undo_stack.push(te.text.clone())
+    te.undo_carets.push(te.caret)
+    te.text = te.redo_stack[n - 1].clone()
+    te.caret = clamp_ste_i32(te.redo_carets[n - 1], 0, te.text.len().to_i32())
+    te.sel_anchor = te.caret
+    let ns: Vec<str> = []
+    let nc: Vec<i32> = []
+    for i in 0..(n - 1) {
+        ns.push(te.redo_stack[i].clone())
+        nc.push(te.redo_carets[i])
+    }
+    te.redo_stack = ns
+    te.redo_carets = nc
+    te.last_op_kind = 0
+    true
+}
+
+pub fn ste_delete_selection(mut te: SolidTextEditorState) -> bool {
+    if te.cfg.read_only || !ste_has_selection(te) { return false }
+    push_ste_undo(mut te, 2, false)
+    let (lo, hi) = ste_selection_bounds(te)
+    let pre = te.text[0..lo.to_u64()].clone()
+    let post = te.text[hi.to_u64()..te.text.len()].clone()
+    te.text = "${pre}${post}"
+    te.caret = lo
+    te.sel_anchor = lo
+    true
+}
+
+pub fn ste_insert_str(mut te: SolidTextEditorState, raw: str) -> bool {
+    if te.cfg.read_only { return false }
+    let clean = vitro_spike.text_editor.sanitize_multiline_text(raw)
+    if clean.len() == 0 { return false }
+    let (lo, hi) = ste_selection_bounds(te)
+    let cur_n = te.text.len().to_i32()
+    let rem_after = cur_n - (hi - lo)
+    let ins = clean
+    if te.cfg.max_chars > 0 {
+        let avail = te.cfg.max_chars - rem_after
+        if avail <= 0 { return false }
+        if ins.len().to_i32() > avail {
+            ins = ins[0..avail.to_u64()].clone()
+        }
+    }
+    push_ste_undo(mut te, 1, ins.len() == 1 && lo == hi)
+    let pre = te.text[0..lo.to_u64()].clone()
+    let post = te.text[hi.to_u64()..te.text.len()].clone()
+    te.text = "${pre}${ins}${post}"
+    te.caret = lo + ins.len().to_i32()
+    te.sel_anchor = te.caret
+    true
+}
+
+pub fn ste_backspace(mut te: SolidTextEditorState) -> bool {
+    if te.cfg.read_only { return false }
+    if ste_has_selection(te) { return ste_delete_selection(mut te) }
+    if te.caret <= 0 { return false }
+    push_ste_undo(mut te, 2, true)
+    let lo = te.caret - 1
+    let pre = te.text[0..lo.to_u64()].clone()
+    let post = te.text[te.caret.to_u64()..te.text.len()].clone()
+    te.text = "${pre}${post}"
+    te.caret = lo
+    te.sel_anchor = lo
+    true
+}
+
+pub fn ste_delete_forward(mut te: SolidTextEditorState) -> bool {
+    if te.cfg.read_only { return false }
+    if ste_has_selection(te) { return ste_delete_selection(mut te) }
+    let n = te.text.len().to_i32()
+    if te.caret >= n { return false }
+    push_ste_undo(mut te, 2, true)
+    let pre = te.text[0..te.caret.to_u64()].clone()
+    let post = te.text[(te.caret + 1).to_u64()..te.text.len()].clone()
+    te.text = "${pre}${post}"
+    true
+}
+
+pub fn ste_select_all(mut te: SolidTextEditorState) {
+    te.sel_anchor = 0
+    te.caret = te.text.len().to_i32()
+}
+
+fn ste_max_scroll_y(te: SolidTextEditorState) -> f32 {
+    let lines = vitro_spike.text_editor.line_count(te.text).to_f32()
+    let content_h = lines * te.cfg.line_height_px + te.cfg.padding_px * 2.0
+    max_ste_f32(0.0, content_h - te.height)
+}
+
+fn ste_ensure_caret_visible(mut te: SolidTextEditorState) {
+    let (ln, _) = vitro_spike.text_editor.offset_to_line_col(te.text, te.caret)
+    let cy = te.cfg.padding_px + ln.to_f32() * te.cfg.line_height_px
+    let max_sy = ste_max_scroll_y(te)
+    let ny = te.scroll_spring.target
+    if cy < ny + te.cfg.padding_px {
+        ny = max_ste_f32(0.0, cy - te.cfg.padding_px)
+    } else if cy + te.cfg.line_height_px > ny + te.height - te.cfg.padding_px {
+        ny = clamp_ste_f32(cy + te.cfg.line_height_px - te.height + te.cfg.padding_px, 0.0, max_sy)
+    }
+    vitro_spike.spring.retarget(mut te.scroll_spring, ny)
+    vitro_spike.spring.retarget(mut te.caret_y_spring, cy)
+}
+
+pub fn solid_text_editor_scroll_wheel(mut te: SolidTextEditorState, wheel_dy: f32) {
+    if te.cfg.disabled { return }
+    let max_sy = ste_max_scroll_y(te)
+    let ny = clamp_ste_f32(te.scroll_spring.target + wheel_dy, 0.0, max_sy)
+    vitro_spike.spring.retarget(mut te.scroll_spring, ny)
+}
+
+pub fn solid_text_editor_bounds(te: SolidTextEditorState) -> (f32, f32, f32, f32) {
+    (te.x, te.y, max_ste_f32(SOLID_TEXT_EDITOR_MIN_WIDTH, te.width), max_ste_f32(SOLID_TEXT_EDITOR_MIN_HEIGHT, te.height))
+}
+
+pub fn solid_text_editor_is_animating(te: SolidTextEditorState) -> bool {
+    vitro_spike.spring.is_moving(te.hover_spring)
+        || vitro_spike.spring.is_moving(te.focus_spring)
+        || vitro_spike.spring.is_moving(te.scroll_spring)
+        || vitro_spike.spring.is_moving(te.caret_y_spring)
+}
+
+pub fn solid_text_editor_damage_rect(te: SolidTextEditorState) -> (f32, f32, f32, f32) {
+    let pad = max_ste_f32(8.0, te.damage_pad_px)
+    (te.x - pad, te.y - pad, te.width + pad * 2.0, te.height + pad * 2.0)
+}
+
+pub fn update_solid_text_editor(
+    mut te: SolidTextEditorState,
+    inp: vitro_spike.host.VitroInput,
+    clip_in: str,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) -> (bool, str) {
+    te.env = env
+    let dt = clamp_ste_f32(inp.dt_sec, 0.0, 0.1)
+    let changed = false
+    let clip_out: str = ""
+    te.undo_coalesce_timer += dt
+
+    let inside = inp.mouse_x >= te.x && inp.mouse_x <= te.x + te.width && inp.mouse_y >= te.y && inp.mouse_y <= te.y + te.height
+    te.hovered = inside && !te.cfg.disabled
+
+    if !te.cfg.disabled {
+        if inp.mouse_just_pressed != 0 {
+            if inside {
+                te.focused = true
+                te.selecting = true
+                te.blink_timer = 0.0
+                te.blink_on = true
+                let rel_y = inp.mouse_y - te.y - te.cfg.padding_px + te.scroll_y
+                let ln = clamp_ste_i32((rel_y / te.cfg.line_height_px).to_i64().to_i32(), 0, vitro_spike.text_editor.line_count(te.text) - 1)
+                let gutter = if te.cfg.show_line_numbers { te.gutter_width_px } else { 0.0 }
+                let text_w = max_ste_f32(24.0, te.width - te.cfg.padding_px * 2.0 - gutter)
+                let ls = vitro_spike.text_editor.line_start_offset(te.text, ln)
+                let le = vitro_spike.text_editor.line_end_offset(te.text, ln)
+                let line_str = te.text[ls.to_u64()..le.to_u64()].clone()
+                let line_w = vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, line_str)
+                let origin_x = if te.rtl { te.x + te.cfg.padding_px + gutter + max_ste_f32(0.0, text_w - line_w) } else { te.x + te.cfg.padding_px + gutter }
+                let rel_x = max_ste_f32(0.0, inp.mouse_x - origin_x)
+                let best_col = 0
+                let best_dist = rel_x
+                let llen = line_str.len().to_i32()
+                for c in 1..(llen + 1) {
+                    let px = vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, line_str[0..c.to_u64()].clone())
+                    let d = if px > rel_x { px - rel_x } else { rel_x - px }
+                    if d <= best_dist {
+                        best_dist = d
+                        best_col = c
+                    }
+                }
+                te.caret = ls + best_col
+                te.preferred_col = best_col
+                if inp.key_shift == 0 { te.sel_anchor = te.caret }
+            } else {
+                te.focused = false
+                te.selecting = false
+            }
+        }
+        if inp.mouse_just_released != 0 {
+            te.selecting = false
+        }
+
+        if te.focused {
+            let n = te.text.len().to_i32()
+            let shift = inp.key_shift != 0
+            let ctrl = inp.key_ctrl != 0
+
+            if inp.key_escape != 0 {
+                te.focused = false
+            } else if inp.key_select_all != 0 {
+                ste_select_all(mut te)
+            } else if inp.key_copy != 0 && ste_has_selection(te) {
+                clip_out = ste_selected_text(te)
+            } else if inp.key_cut != 0 && ste_has_selection(te) && !te.cfg.read_only {
+                clip_out = ste_selected_text(te)
+                if ste_delete_selection(mut te) { changed = true }
+            } else if inp.key_paste != 0 && !te.cfg.read_only {
+                if ste_insert_str(mut te, clip_in) { changed = true }
+            } else if inp.key_undo != 0 {
+                if ste_undo(mut te) { changed = true }
+            } else if inp.key_redo != 0 {
+                if ste_redo(mut te) { changed = true }
+            } else {
+                if inp.key_left != 0 {
+                    let np = clamp_ste_i32(te.caret - 1, 0, n)
+                    te.caret = np
+                    if !shift { te.sel_anchor = np }
+                    let (_, col) = vitro_spike.text_editor.offset_to_line_col(te.text, np)
+                    te.preferred_col = col
+                }
+                if inp.key_right != 0 {
+                    let np = clamp_ste_i32(te.caret + 1, 0, n)
+                    te.caret = np
+                    if !shift { te.sel_anchor = np }
+                    let (_, col) = vitro_spike.text_editor.offset_to_line_col(te.text, np)
+                    te.preferred_col = col
+                }
+                if inp.key_up != 0 {
+                    let (ln, _) = vitro_spike.text_editor.offset_to_line_col(te.text, te.caret)
+                    let np = if ln > 0 { vitro_spike.text_editor.line_col_to_offset(te.text, ln - 1, te.preferred_col) } else { 0 }
+                    te.caret = np
+                    if !shift { te.sel_anchor = np }
+                }
+                if inp.key_down != 0 {
+                    let (ln, _) = vitro_spike.text_editor.offset_to_line_col(te.text, te.caret)
+                    let np = if ln + 1 < vitro_spike.text_editor.line_count(te.text) { vitro_spike.text_editor.line_col_to_offset(te.text, ln + 1, te.preferred_col) } else { n }
+                    te.caret = np
+                    if !shift { te.sel_anchor = np }
+                }
+                if inp.key_home != 0 {
+                    let (ln, _) = vitro_spike.text_editor.offset_to_line_col(te.text, te.caret)
+                    let np = if ctrl { 0 } else { vitro_spike.text_editor.line_start_offset(te.text, ln) }
+                    te.caret = np
+                    if !shift { te.sel_anchor = np }
+                    te.preferred_col = 0
+                }
+                if inp.key_end != 0 {
+                    let (ln, _) = vitro_spike.text_editor.offset_to_line_col(te.text, te.caret)
+                    let np = if ctrl { n } else { vitro_spike.text_editor.line_end_offset(te.text, ln) }
+                    te.caret = np
+                    if !shift { te.sel_anchor = np }
+                    let (_, col) = vitro_spike.text_editor.offset_to_line_col(te.text, np)
+                    te.preferred_col = col
+                }
+                if inp.key_backspace != 0 {
+                    if ste_backspace(mut te) { changed = true }
+                }
+                if inp.key_delete != 0 {
+                    if ste_delete_forward(mut te) { changed = true }
+                }
+                if inp.key_enter != 0 && !te.cfg.read_only {
+                    if ste_insert_str(mut te, "\n") { changed = true }
+                }
+                if inp.key_tab != 0 && te.cfg.accepts_tab && !te.cfg.read_only {
+                    if ste_insert_str(mut te, "    ") { changed = true }
+                }
+                if inp.char_count > 0 && !te.cfg.read_only {
+                    let cps: Vec<i32> = []
+                    if inp.char_count >= 1 { cps.push(inp.char_0) }
+                    if inp.char_count >= 2 { cps.push(inp.char_1) }
+                    if inp.char_count >= 3 { cps.push(inp.char_2) }
+                    if inp.char_count >= 4 { cps.push(inp.char_3) }
+                    for ci in 0..cps.len() {
+                        let cp = cps[ci]
+                        if cp >= 32 && cp <= 126 {
+                            let s = vitro_spike.textfield.ascii_codepoint_to_str(cp)
+                            if ste_insert_str(mut te, s) { changed = true }
+                        }
+                    }
+                }
+            }
+
+            if changed || inp.key_left != 0 || inp.key_right != 0 || inp.key_up != 0 || inp.key_down != 0 || inp.key_home != 0 || inp.key_end != 0 {
+                te.blink_timer = 0.0
+                te.blink_on = true
+                ste_ensure_caret_visible(mut te)
+            }
+
+            if !env.reduce_motion {
+                te.blink_timer += dt
+                if te.blink_timer >= te.blink_period_sec {
+                    te.blink_timer -= te.blink_period_sec
+                    te.blink_on = !te.blink_on
+                }
+            } else {
+                te.blink_on = true
+            }
+        }
+    } else {
+        te.focused = false
+        te.selecting = false
+    }
+
+    let h_dur = if te.use_custom_springs { te.hover_spring_duration } else { 0.18 }
+    let h_bnc = if te.use_custom_springs { te.hover_spring_bounce } else { 0.0 }
+    let f_dur = if te.use_custom_springs { te.focus_spring_duration } else { 0.18 }
+    let f_bnc = if te.use_custom_springs { te.focus_spring_bounce } else { 0.0 }
+    let s_dur = if te.use_custom_springs { te.scroll_spring_duration } else { 0.24 }
+    let s_bnc = if te.use_custom_springs { te.scroll_spring_bounce } else { 0.0 }
+    let c_dur = if te.use_custom_springs { te.caret_spring_duration } else { 0.12 }
+    let c_bnc = if te.use_custom_springs { te.caret_spring_bounce } else { 0.0 }
+
+    vitro_spike.spring.retune_accessible(mut te.hover_spring, h_dur, h_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut te.focus_spring, f_dur, f_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut te.scroll_spring, s_dur, s_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut te.caret_y_spring, c_dur, c_bnc, env.reduce_motion)
+
+    vitro_spike.spring.retarget(mut te.hover_spring, if te.hovered { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut te.focus_spring, if te.focused { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut te.hover_spring, dt)
+    vitro_spike.spring.step(mut te.focus_spring, dt)
+    vitro_spike.spring.step(mut te.scroll_spring, dt)
+    vitro_spike.spring.step(mut te.caret_y_spring, dt)
+    te.scroll_y = te.scroll_spring.value
+
+    (changed, clip_out)
+}
+
+pub fn draw_solid_text_editor(
+    te: SolidTextEditorState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let w = max_ste_f32(SOLID_TEXT_EDITOR_MIN_WIDTH, te.width)
+    let h = max_ste_f32(SOLID_TEXT_EDITOR_MIN_HEIGHT, te.height)
+    let rad = clamp_ste_f32(te.cfg.corner_radius, 0.0, min_ste_f32(w, h) * 0.5)
+    vitro_spike.meta.register_node(mut reg, te.id, "SolidTextEditor", te.x, te.y, w, h)
+
+    let tok = vitro_spike.solid_material.resolve_solid_text_editor_tokens(
+        te.cfg.solid_variant, te.use_custom_tint,
+        te.custom_tint_r, te.custom_tint_g, te.custom_tint_b,
+        te.focused, te.error, te.window_active, te.cfg.disabled, env,
+    )
+    let fv = clamp_ste_f32(te.focus_spring.value, 0.0, 1.0)
+
+    if te.cfg.solid_enabled {
+        if te.shadow_enabled && tok.has_shadow {
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                te.x, te.y, w, h, rad, 0.0, 0.0, te.cfg.disabled, env,
+                te.shadow_enabled,
+                te.shadow_ambient_opacity, te.shadow_ambient_spread_px, te.shadow_ambient_offset_y_px,
+                te.shadow_contact_opacity, te.shadow_contact_offset_y_px,
+            )
+        }
+        // 100% opaque macOS Sequoia text editor well
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: te.x, y: te.y, w: w, h: h, radius: rad,
+            r: tok.fill_r, g: tok.fill_g, b: tok.fill_b, a: tok.fill_a,
+            border_px: tok.border_px * te.cfg.border_width_px,
+            br: tok.border_r, bg: tok.border_g, bb: tok.border_b, ba: tok.border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    let gutter_w = if te.cfg.show_line_numbers { te.gutter_width_px } else { 0.0 }
+    let text_x = te.x + te.cfg.padding_px + gutter_w
+    let text_w = max_ste_f32(24.0, w - te.cfg.padding_px * 2.0 - gutter_w)
+    let ink_a: f32 = if te.cfg.disabled { 0.42 } else { 0.96 }
+
+    vitro_spike.host.VitroHost.set_ui_clip(te.x + 1.5, te.y + 1.5, w - 3.0, h - 3.0)
+    vitro_spike.host.VitroHost.set_font_family(te.font_family)
+
+    // Opaque Sequoia line-number gutter + crisp 1px separator
+    if te.cfg.show_line_numbers {
+        let g_full_w = te.cfg.padding_px + gutter_w - 6.0
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: te.x + 1.0, y: te.y + 1.0, w: g_full_w, h: h - 2.0, radius: 0.0,
+            r: tok.gutter_r, g: tok.gutter_g, b: tok.gutter_b, a: tok.gutter_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: te.x + g_full_w, y: te.y + 1.0, w: 1.0, h: h - 2.0, radius: 0.0,
+            r: tok.divider_r, g: tok.divider_g, b: tok.divider_b, a: tok.divider_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    if te.text.len() == 0 {
+        if te.placeholder.len() > 0 {
+            vitro_spike.host.draw_text(
+                text_x, te.y + te.cfg.padding_px + 2.0, te.text_scale,
+                te.placeholder, tok.sub_r, tok.sub_g, tok.sub_b, ink_a * 0.65,
+            )
+        }
+    } else {
+        let lines = vitro_spike.text_editor.split_hard_lines(te.text)
+        let (sel_lo, sel_hi) = ste_selection_bounds(te)
+        let has_sel = sel_lo < sel_hi
+        let line_offset = 0
+
+        for i in 0..lines.len() {
+            let ln = i.to_i32()
+            let line = lines[i].clone()
+            let ly = te.y + te.cfg.padding_px + ln.to_f32() * te.cfg.line_height_px - te.scroll_y
+            let line_len = line.len().to_i32()
+
+            if ly + te.cfg.line_height_px >= te.y && ly <= te.y + h {
+                if te.cfg.show_line_numbers {
+                    let num_s = "${ln + 1}"
+                    vitro_spike.host.draw_text(te.x + te.cfg.padding_px * 0.75, ly + 2.0, te.gutter_scale, num_s, tok.sub_r, tok.sub_g, tok.sub_b, ink_a * 0.66)
+                }
+                let line_origin_x = if te.rtl {
+                    let lw = vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, line)
+                    text_x + max_ste_f32(0.0, text_w - lw)
+                } else {
+                    text_x
+                }
+                if has_sel {
+                    let l_start = line_offset
+                    let l_end = line_offset + line_len
+                    let ov_lo = if sel_lo > l_start { sel_lo } else { l_start }
+                    let ov_hi = if sel_hi < l_end { sel_hi } else { l_end }
+                    if ov_lo < ov_hi {
+                        let pre = line[0..(ov_lo - l_start).to_u64()].clone()
+                        let mid = line[(ov_lo - l_start).to_u64()..(ov_hi - l_start).to_u64()].clone()
+                        let sx = line_origin_x + vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, pre)
+                        let sw = max_ste_f32(4.0, vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, mid))
+                        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                            x: sx, y: ly, w: sw, h: te.cfg.line_height_px - 2.0, radius: 3.0,
+                            r: tok.sel_r, g: tok.sel_g, b: tok.sel_b, a: tok.sel_a,
+                            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                            _pad0: 0.0, _pad1: 0.0,
+                        })
+                    }
+                }
+                if line.len() > 0 {
+                    vitro_spike.host.draw_text(line_origin_x, ly + 2.0, te.text_scale, line, tok.fg_r, tok.fg_g, tok.fg_b, ink_a)
+                }
+            }
+            line_offset += line_len + 1
+        }
+    }
+
+    if te.focused && !te.cfg.disabled && !te.cfg.read_only && !ste_has_selection(te) && te.blink_on {
+        let (cln, ccol) = vitro_spike.text_editor.offset_to_line_col(te.text, te.caret)
+        let ls = vitro_spike.text_editor.line_start_offset(te.text, cln)
+        let le = vitro_spike.text_editor.line_end_offset(te.text, cln)
+        let full_line = te.text[ls.to_u64()..le.to_u64()].clone()
+        let prefix = te.text[ls.to_u64()..(ls + ccol).to_u64()].clone()
+        let caret_origin_x = if te.rtl {
+            let lw = vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, full_line)
+            text_x + max_ste_f32(0.0, text_w - lw)
+        } else {
+            text_x
+        }
+        let cx = caret_origin_x + vitro_spike.font_metrics.measure_text_width_for(te.font_family, te.text_scale, prefix)
+        let cy = te.y + te.cfg.padding_px + cln.to_f32() * te.cfg.line_height_px - te.scroll_y
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx, y: cy + 1.0, w: te.caret_width_px, h: te.cfg.line_height_px - 3.0, radius: 0.85,
+            r: tok.caret_r, g: tok.caret_g, b: tok.caret_b, a: 0.96,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // Crisp 1px Sequoia scroll overflow hairlines (zero refractive blur)
+    let max_sy = ste_max_scroll_y(te)
+    if te.edge_hairline_enabled && max_sy > 0.5 {
+        let top_i = clamp_ste_f32(te.scroll_y / 24.0, 0.0, 1.0)
+        let bot_i = clamp_ste_f32((max_sy - te.scroll_y) / 24.0, 0.0, 1.0)
+        if top_i > 0.01 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: te.x + 1.0, y: te.y + 1.0, w: w - 2.0, h: 1.0, radius: 0.0,
+                r: tok.divider_r, g: tok.divider_g, b: tok.divider_b, a: tok.divider_a * top_i,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        if bot_i > 0.01 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: te.x + 1.0, y: te.y + h - 2.0, w: w - 2.0, h: 1.0, radius: 0.0,
+                r: tok.divider_r, g: tok.divider_g, b: tok.divider_b, a: tok.divider_a * bot_i,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    vitro_spike.host.VitroHost.clear_ui_clip()
+
+    if te.cfg.show_char_count {
+        let cur_n = te.text.len().to_i32()
+        let label = if te.cfg.max_chars > 0 { "${cur_n}/${te.cfg.max_chars}" } else { "${cur_n} ch" }
+        let lw = vitro_spike.font_metrics.measure_text_width_for(te.font_family, 0.78, label)
+        vitro_spike.host.draw_text(te.x + w - lw - 10.0, te.y + h - 16.0, 0.78, label, tok.sub_r, tok.sub_g, tok.sub_b, 0.76)
+    }
+
+    if fv > 0.01 {
+        vitro_spike.solid_material.push_solid_focus_ring(te.x, te.y, w, h, rad, fv, false, env)
+    }
+}
+
+pub fn solid_text_editor_a11y_role() -> str {
+    "textarea"
+}
+
+pub fn solid_text_editor_a11y_value(te: SolidTextEditorState) -> str {
+    let lines = vitro_spike.text_editor.line_count(te.text)
+    let chars = te.text.len().to_i32()
+    "${lines} lines, ${chars} chars"
+}
+
+// --- Unity-Style EditorProps & JSON Bridges ---
+pub fn solid_text_editor_to_editor_props(te: SolidTextEditorState) -> vitro_spike.meta.SolidTextEditorEditorProps {
+    vitro_spike.meta.SolidTextEditorEditorProps {
+        width: te.width,
+        height: te.height,
+        corner_radius: te.cfg.corner_radius,
+        padding_px: te.cfg.padding_px,
+        gutter_width_px: te.gutter_width_px,
+        line_height_px: te.cfg.line_height_px,
+        caret_width_px: te.caret_width_px,
+        max_chars: te.cfg.max_chars,
+        show_line_numbers: te.cfg.show_line_numbers,
+        show_char_count: te.cfg.show_char_count,
+        accepts_tab: te.cfg.accepts_tab,
+        tab_spaces: te.tab_spaces,
+        read_only: te.cfg.read_only,
+        edge_hairline_enabled: te.edge_hairline_enabled,
+        undo_cap: te.undo_cap,
+        text: te.text.clone(),
+        placeholder: te.placeholder.clone(),
+        solid_variant: te.cfg.solid_variant,
+        solid_enabled: te.cfg.solid_enabled,
+        border_width_px: te.cfg.border_width_px,
+        border_opacity: te.cfg.border_opacity,
+        top_highlight_alpha: te.cfg.top_highlight_alpha,
+        use_custom_tint: te.use_custom_tint,
+        custom_tint_r: te.custom_tint_r,
+        custom_tint_g: te.custom_tint_g,
+        custom_tint_b: te.custom_tint_b,
+        font_family: te.font_family,
+        text_scale: te.text_scale,
+        gutter_scale: te.gutter_scale,
+        disabled: te.cfg.disabled,
+        window_active: te.window_active,
+        error: te.error,
+        hovered: te.hovered,
+        focused: te.focused,
+        caret: te.caret,
+        sel_anchor: te.sel_anchor,
+        scroll_y: te.scroll_y,
+        blink_period_sec: te.blink_period_sec,
+        use_custom_springs: te.use_custom_springs,
+        hover_spring_duration: te.hover_spring_duration,
+        hover_spring_bounce: te.hover_spring_bounce,
+        focus_spring_duration: te.focus_spring_duration,
+        focus_spring_bounce: te.focus_spring_bounce,
+        scroll_spring_duration: te.scroll_spring_duration,
+        scroll_spring_bounce: te.scroll_spring_bounce,
+        caret_spring_duration: te.caret_spring_duration,
+        caret_spring_bounce: te.caret_spring_bounce,
+        shadow_enabled: te.shadow_enabled,
+        shadow_ambient_opacity: te.shadow_ambient_opacity,
+        shadow_ambient_spread_px: te.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: te.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: te.shadow_contact_opacity,
+        shadow_contact_offset_y_px: te.shadow_contact_offset_y_px,
+        rtl: te.rtl,
+        backdrop_luma: te.env.backdrop_luma,
+        reduce_transparency: te.env.reduce_transparency,
+        increase_contrast: te.env.increase_contrast,
+        reduce_motion: te.env.reduce_motion,
+        x: te.x,
+        y: te.y,
+        damage_pad_px: te.damage_pad_px,
+    }
+}
+
+pub fn solid_text_editor_apply_editor_props(
+    mut te: SolidTextEditorState,
+    p: vitro_spike.meta.SolidTextEditorEditorProps,
+) {
+    te.width = max_ste_f32(SOLID_TEXT_EDITOR_MIN_WIDTH, p.width)
+    te.height = max_ste_f32(SOLID_TEXT_EDITOR_MIN_HEIGHT, p.height)
+    te.cfg.width = te.width
+    te.cfg.height = te.height
+    te.cfg.corner_radius = p.corner_radius
+    te.cfg.padding_px = p.padding_px
+    te.gutter_width_px = p.gutter_width_px
+    te.cfg.line_height_px = p.line_height_px
+    te.caret_width_px = p.caret_width_px
+    te.cfg.max_chars = p.max_chars
+    te.cfg.show_line_numbers = p.show_line_numbers
+    te.cfg.show_char_count = p.show_char_count
+    te.cfg.accepts_tab = p.accepts_tab
+    te.tab_spaces = p.tab_spaces
+    te.cfg.read_only = p.read_only
+    te.edge_hairline_enabled = p.edge_hairline_enabled
+    te.undo_cap = p.undo_cap
+    te.text = p.text.clone()
+    te.placeholder = p.placeholder.clone()
+    te.cfg.solid_variant = p.solid_variant
+    te.cfg.solid_enabled = p.solid_enabled
+    te.cfg.border_width_px = p.border_width_px
+    te.cfg.border_opacity = p.border_opacity
+    te.cfg.top_highlight_alpha = p.top_highlight_alpha
+    te.use_custom_tint = p.use_custom_tint
+    te.custom_tint_r = p.custom_tint_r
+    te.custom_tint_g = p.custom_tint_g
+    te.custom_tint_b = p.custom_tint_b
+    te.font_family = p.font_family
+    te.text_scale = p.text_scale
+    te.gutter_scale = p.gutter_scale
+    te.cfg.disabled = p.disabled
+    te.window_active = p.window_active
+    te.error = p.error
+    te.hovered = p.hovered
+    te.focused = p.focused
+    te.caret = clamp_ste_i32(p.caret, 0, te.text.len().to_i32())
+    te.sel_anchor = clamp_ste_i32(p.sel_anchor, 0, te.text.len().to_i32())
+    te.scroll_y = p.scroll_y
+    te.blink_period_sec = p.blink_period_sec
+    te.use_custom_springs = p.use_custom_springs
+    te.hover_spring_duration = p.hover_spring_duration
+    te.hover_spring_bounce = p.hover_spring_bounce
+    te.focus_spring_duration = p.focus_spring_duration
+    te.focus_spring_bounce = p.focus_spring_bounce
+    te.scroll_spring_duration = p.scroll_spring_duration
+    te.scroll_spring_bounce = p.scroll_spring_bounce
+    te.caret_spring_duration = p.caret_spring_duration
+    te.caret_spring_bounce = p.caret_spring_bounce
+    te.shadow_enabled = p.shadow_enabled
+    te.shadow_ambient_opacity = p.shadow_ambient_opacity
+    te.shadow_ambient_spread_px = p.shadow_ambient_spread_px
+    te.shadow_ambient_offset_y_px = p.shadow_ambient_offset_y_px
+    te.shadow_contact_opacity = p.shadow_contact_opacity
+    te.shadow_contact_offset_y_px = p.shadow_contact_offset_y_px
+    te.rtl = p.rtl
+    te.env.backdrop_luma = p.backdrop_luma
+    te.env.reduce_transparency = p.reduce_transparency
+    te.env.increase_contrast = p.increase_contrast
+    te.env.reduce_motion = p.reduce_motion
+    te.x = p.x
+    te.y = p.y
+    te.damage_pad_px = p.damage_pad_px
+}
+
+pub fn solid_text_editor_from_editor_props(id: str, p: vitro_spike.meta.SolidTextEditorEditorProps) -> SolidTextEditorState {
+    let te = solid_text_editor_new(id, p.x, p.y, p.width, p.height, p.text, p.placeholder)
+    solid_text_editor_apply_editor_props(mut te, p)
+    te
+}
+
+pub fn solid_text_editor_get_editor_prop(te: SolidTextEditorState, key: str) -> f32 {
+    vitro_spike.meta.get_solid_text_editor_editor_prop(solid_text_editor_to_editor_props(te), key)
+}
+
+pub fn solid_text_editor_set_editor_prop(mut te: SolidTextEditorState, key: str, val: f32) -> bool {
+    let p = solid_text_editor_to_editor_props(te)
+    let ok = vitro_spike.meta.set_solid_text_editor_editor_prop(mut p, key, val)
+    if ok { solid_text_editor_apply_editor_props(mut te, p) }
+    ok
+}
+
+pub fn solid_text_editor_get_editor_str(te: SolidTextEditorState, key: str) -> str {
+    vitro_spike.meta.get_solid_text_editor_editor_str(solid_text_editor_to_editor_props(te), key)
+}
+
+pub fn solid_text_editor_set_editor_str(mut te: SolidTextEditorState, key: str, val: str) -> bool {
+    let p = solid_text_editor_to_editor_props(te)
+    let ok = vitro_spike.meta.set_solid_text_editor_editor_str(mut p, key, val)
+    if ok { solid_text_editor_apply_editor_props(mut te, p) }
+    ok
+}
+
+pub fn solid_text_editor_editor_props_json(te: SolidTextEditorState) -> str {
+    vitro_spike.meta.dump_solid_text_editor_editor_props_json(solid_text_editor_to_editor_props(te))
+}
+
+pub fn solid_text_editor_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_text_editor_meta_json()
+}

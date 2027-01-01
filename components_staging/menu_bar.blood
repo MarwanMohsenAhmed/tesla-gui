@@ -1,0 +1,929 @@
+namespace vitro_spike.menu_bar
+
+// Component #30b: MenuBar (Catalog Round 5 Stage 2 — macOS 26 Tahoe Liquid Glass Twin)
+// - macOS 26 Tahoe / SwiftUI CommandMenu & MenuBarExtra horizontal menu bar:
+//   GlobalBar (28px transparent Tahoe menu bar by default with subtle top-edge legibility scrim,
+//   restoring frosted Liquid Glass strip under Show Menu Bar Background / Reduce Transparency /
+//   Tinted Mode / Increase Contrast), FloatingPill (detached capsule), and WindowInline,
+// - Faux-semibold App Menu + top-level CommandMenu triggers backed by live vitro_spike.menu.MenuState
+//   dropdowns with same-frame press re-entrancy guard,
+// - Authentic macOS hover-scrubbing with a true LENS_ROLE_CAPSULE LiquidLens spring-sliding highlight
+//   capsule (velocity-driven refraction + push_lens_lift_shadow),
+// - Global Cmd/Ctrl keyboard shortcut routing across all menus even when closed, with authentic
+//   macOS top-level menu header flash feedback,
+// - Trailing SwiftUI MenuBarExtra status cluster (wifi / battery / search / clock / bell / sync)
+//   with concentric capsule hover/press wash, Increase Contrast borders, active status dot, and
+//   full keyboard navigation,
+// - Full GlassEffectContainer / glassEffectUnion morphing, tight union damage_rect (bar + active
+//   dropdown), 0 idle GPU wakeups, and full GlassAppearanceEnv accessibility + RTL mirroring.
+
+pub const MENUBAR_STYLE_GLOBAL: i32 = 0
+pub const MENUBAR_STYLE_FLOATING_PILL: i32 = 1
+pub const MENUBAR_STYLE_WINDOW_INLINE: i32 = 2
+
+pub struct MenuBarEntry {
+    pub id: str,
+    pub title: str,
+    pub is_app_menu: bool,
+    pub disabled: bool,
+    pub dropdown: vitro_spike.menu.MenuState,
+}
+
+pub struct MenuBarStatusItem {
+    pub id: str,
+    pub label: str,
+    pub icon: str,
+    pub badge_active: bool,
+    pub disabled: bool,
+}
+
+pub struct MenuBarState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub cfg: vitro_spike.meta.MenuBarConfig,
+    pub entries: Vec<MenuBarEntry>,
+    pub status_items: Vec<MenuBarStatusItem>,
+    pub font_family: i32,
+    pub active_menu_index: i32,
+    pub hovered_menu_index: i32,
+    pub pressed_menu_index: i32,
+    pub hovered_status_index: i32,
+    pub pressed_status_index: i32,
+    pub flash_menu_index: i32,
+    pub flash_timer: f32,
+    pub focused: bool,
+    pub focused_index: i32,
+    pub just_triggered_menu_id: str,
+    pub just_triggered_item_id: str,
+    pub just_triggered_status_id: str,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub pill_spring: vitro_spike.spring.Spring1D,
+    pub pill_lens_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub flash_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+    pub env: vitro_spike.material.GlassAppearanceEnv,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+    pub show_background: bool,      // Stage 2 (G6): macOS 26 "Show menu bar background" toggle (default false = transparent Tahoe)
+}
+
+fn clamp_mb(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_mb(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_mb(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn abs_mb(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn pt_in_mb(px: f32, py: f32, rx: f32, ry: f32, rw: f32, rh: f32) -> bool {
+    px >= rx && px <= rx + rw && py >= ry && py <= ry + rh
+}
+
+fn push_mb_rect(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    if a <= 0.002 || w <= 0.0 || h <= 0.0 {
+        return
+    }
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: x, y: y, w: w, h: h, radius: rad,
+        r: r, g: g, b: b, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+pub fn menu_bar_entry(
+    id: str,
+    title: str,
+    is_app_menu: bool,
+    disabled: bool,
+    popover_w: f32,
+    move items: Vec<vitro_spike.menu.MenuItem>,
+) -> MenuBarEntry {
+    let dd = vitro_spike.menu.menu_new(
+        "${id}_dropdown",
+        title.clone(),
+        0.0, 0.0, 64.0, 24.0,
+        popover_w,
+        move items,
+    )
+    MenuBarEntry {
+        id: id.clone(),
+        title: title.clone(),
+        is_app_menu: is_app_menu,
+        disabled: disabled,
+        dropdown: move dd,
+    }
+}
+
+pub fn menu_bar_status_item(
+    id: str,
+    label: str,
+    icon: str,
+    badge_active: bool,
+    disabled: bool,
+) -> MenuBarStatusItem {
+    MenuBarStatusItem {
+        id: id.clone(),
+        label: label.clone(),
+        icon: icon.clone(),
+        badge_active: badge_active,
+        disabled: disabled,
+    }
+}
+
+pub fn menu_bar_new(
+    id: str,
+    x: f32,
+    y: f32,
+    cfg: vitro_spike.meta.MenuBarConfig,
+    move entries: Vec<MenuBarEntry>,
+    move status_items: Vec<MenuBarStatusItem>,
+) -> MenuBarState {
+    MenuBarState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        cfg: cfg,
+        entries: move entries,
+        status_items: move status_items,
+        font_family: 0,
+        active_menu_index: -1,
+        hovered_menu_index: -1,
+        pressed_menu_index: -1,
+        hovered_status_index: -1,
+        pressed_status_index: -1,
+        flash_menu_index: -1,
+        flash_timer: 0.0,
+        focused: false,
+        focused_index: 0,
+        just_triggered_menu_id: "",
+        just_triggered_item_id: "",
+        just_triggered_status_id: "",
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        pill_spring: vitro_spike.spring.preset_menubar_pill(0.0),
+        pill_lens_spring: vitro_spike.spring.preset_menubar_lens(0.0),
+        hover_spring: vitro_spike.spring.preset_menubar_hover(0.0),
+        press_spring: vitro_spike.spring.preset_menubar_press(0.0),
+        flash_spring: vitro_spike.spring.preset_menubar_flash(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+        env: vitro_spike.material.default_glass_env(),
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.50,
+        tint_b: 1.00,
+        rtl: false,
+        show_background: false,
+    }
+}
+
+pub fn set_menu_bar_env(mut mb: MenuBarState, env: vitro_spike.material.GlassAppearanceEnv) {
+    mb.env = env
+    let n = mb.entries.len()
+    for i in 0..n {
+        mb.entries[i].dropdown.env = env
+    }
+}
+
+pub fn set_menu_bar_group(mut mb: MenuBarState, group_id: i32, union_id: i32) {
+    mb.group_id = group_id
+    mb.union_id = union_id
+    mb.in_group = group_id > 0
+    let n = mb.entries.len()
+    for i in 0..n {
+        mb.entries[i].dropdown.group_id = group_id
+    }
+}
+
+pub fn set_menu_bar_material(mut mb: MenuBarState, preset: i32) {
+    mb.cfg.variant = preset
+}
+
+pub fn set_menu_bar_tint(mut mb: MenuBarState, use_custom: bool, r: f32, g: f32, b: f32) {
+    mb.use_custom_tint = use_custom
+    mb.tint_r = clamp_mb(r, 0.0, 1.0)
+    mb.tint_g = clamp_mb(g, 0.0, 1.0)
+    mb.tint_b = clamp_mb(b, 0.0, 1.0)
+    let n = mb.entries.len()
+    for i in 0..n {
+        vitro_spike.menu.set_menu_tint(mut mb.entries[i].dropdown, use_custom, mb.tint_r, mb.tint_g, mb.tint_b)
+    }
+}
+
+pub fn set_menu_bar_rtl(mut mb: MenuBarState, rtl: bool) {
+    mb.rtl = rtl
+    let n = mb.entries.len()
+    for i in 0..n {
+        vitro_spike.menu.set_menu_rtl(mut mb.entries[i].dropdown, rtl)
+    }
+}
+
+pub fn set_menu_bar_show_background(mut mb: MenuBarState, show: bool) {
+    mb.show_background = show
+}
+
+pub fn reposition_menu_bar(mut mb: MenuBarState, x: f32, y: f32, width: f32) {
+    mb.x = x
+    mb.y = y
+    mb.cfg.width = max_mb(width, 220.0)
+}
+
+pub fn menu_bar_bounds(mb: MenuBarState) -> (f32, f32, f32, f32) {
+    (mb.x, mb.y, max_mb(mb.cfg.width, 220.0), clamp_mb(mb.cfg.height, 24.0, 44.0))
+}
+
+pub fn menu_bar_edge_distance(a: MenuBarState, b: MenuBarState) -> f32 {
+    let (ax, ay, aw, ah) = menu_bar_bounds(a)
+    let (bx, by, bw, bh) = menu_bar_bounds(b)
+    vitro_spike.container.rect_edge_distance(
+        ax + aw * 0.5, ay + ah * 0.5, aw * 0.5, ah * 0.5,
+        bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
+}
+
+fn entry_trigger_width(e: MenuBarEntry, cfg: vitro_spike.meta.MenuBarConfig, font_family: i32) -> f32 {
+    let scale: f32 = if e.is_app_menu { 1.04 } else { 0.98 }
+    let tw = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, e.title)
+    max_mb(tw + cfg.item_padding_x * 2.0, 34.0)
+}
+
+pub fn menu_bar_entry_rect(mb: MenuBarState, idx: u64) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, bh) = menu_bar_bounds(mb)
+    let lead_pad: f32 = if mb.cfg.show_app_icon { 36.0 } else { 10.0 }
+    let ih = bh - 4.0
+    let iy = by + 2.0
+    let n = mb.entries.len()
+    let cur_offset: f32 = lead_pad
+    for i in 0..n {
+        let ew = entry_trigger_width(mb.entries[i], mb.cfg, mb.font_family)
+        if i == idx {
+            let ex = if mb.rtl { bx + bw - cur_offset - ew } else { bx + cur_offset }
+            return (ex, iy, ew, ih)
+        }
+        cur_offset += ew + mb.cfg.item_gap_px
+    }
+    (bx + lead_pad, iy, 48.0, ih)
+}
+
+fn status_item_width(st: MenuBarStatusItem, font_family: i32) -> f32 {
+    if st.label.len() == 0 {
+        26.0
+    } else {
+        let tw = vitro_spike.font_metrics.measure_text_width_for(font_family, 0.94, st.label)
+        let ic_w: f32 = if st.icon.len() > 0 { 16.0 } else { 0.0 }
+        clamp_mb(tw + ic_w + 14.0, 28.0, 124.0)
+    }
+}
+
+pub fn menu_bar_status_rect(mb: MenuBarState, idx: u64) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, bh) = menu_bar_bounds(mb)
+    let ih = bh - 4.0
+    let iy = by + 2.0
+    let n = mb.status_items.len()
+    let total_w: f32 = 0.0
+    for i in 0..n {
+        total_w += status_item_width(mb.status_items[i], mb.font_family)
+        if i + 1 < n {
+            total_w += 4.0
+        }
+    }
+    let edge_pad: f32 = 10.0
+    let start_x: f32 = if mb.rtl { bx + edge_pad } else { bx + bw - edge_pad - total_w }
+    let cx = start_x
+    for i in 0..n {
+        let w = status_item_width(mb.status_items[i], mb.font_family)
+        if i == idx {
+            return (cx, iy, w, ih)
+        }
+        cx += w + 4.0
+    }
+    (start_x, iy, 26.0, ih)
+}
+
+pub fn is_menu_bar_animating(mb: MenuBarState) -> bool {
+    if vitro_spike.spring.is_moving(mb.pill_spring)
+        || vitro_spike.spring.is_moving(mb.pill_lens_spring)
+        || vitro_spike.spring.is_moving(mb.hover_spring)
+        || vitro_spike.spring.is_moving(mb.press_spring)
+        || vitro_spike.spring.is_moving(mb.flash_spring)
+        || vitro_spike.spring.is_moving(mb.focus_spring)
+        || vitro_spike.spring.is_moving(mb.merge_spring)
+        || mb.flash_timer > 0.001
+    {
+        return true
+    }
+    let n = mb.entries.len()
+    for i in 0..n {
+        if vitro_spike.menu.is_menu_animating(mb.entries[i].dropdown) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn menu_bar_damage_rect(mb: MenuBarState) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, bh) = menu_bar_bounds(mb)
+    let pad: f32 = 18.0
+    let min_x = bx - pad
+    let min_y = by - pad
+    let max_x = bx + bw + pad
+    let max_y = by + bh + pad
+    let n = mb.entries.len()
+    for i in 0..n {
+        if mb.entries[i].dropdown.cfg.open || mb.entries[i].dropdown.open_spring.value > 0.015 {
+            let (dx, dy, dw, dh) = vitro_spike.menu.menu_damage_rect(mb.entries[i].dropdown)
+            min_x = min_mb(min_x, dx)
+            min_y = min_mb(min_y, dy)
+            max_x = max_mb(max_x, dx + dw)
+            max_y = max_mb(max_y, dy + dh)
+        }
+    }
+    (min_x, min_y, max_x - min_x, max_y - min_y)
+}
+
+pub fn open_menu_bar_entry(mut mb: MenuBarState, idx: i32) {
+    let n = mb.entries.len().to_i32()
+    if idx < 0 || idx >= n || mb.cfg.disabled || mb.entries[idx.to_u64()].disabled {
+        return
+    }
+    for i in 0..mb.entries.len() {
+        if i.to_i32() != idx {
+            vitro_spike.menu.dismiss_menu(mut mb.entries[i].dropdown)
+        }
+    }
+    let u = idx.to_u64()
+    let (ex, ey, ew, eh) = menu_bar_entry_rect(mb, u)
+    vitro_spike.menu.reposition_menu(mut mb.entries[u].dropdown, ex, ey, ew, eh)
+    vitro_spike.menu.open_menu(mut mb.entries[u].dropdown)
+    mb.active_menu_index = idx
+    mb.focused_index = idx
+    vitro_spike.spring.retarget(mut mb.pill_spring, idx.to_f32())
+}
+
+pub fn dismiss_menu_bar(mut mb: MenuBarState) {
+    let n = mb.entries.len()
+    for i in 0..n {
+        vitro_spike.menu.dismiss_menu(mut mb.entries[i].dropdown)
+    }
+    mb.active_menu_index = -1
+}
+
+fn next_enabled_entry(mb: MenuBarState, from_idx: i32, dir: i32) -> i32 {
+    let n = mb.entries.len().to_i32()
+    if n <= 0 {
+        return -1
+    }
+    let cur = from_idx
+    for _ in 0..n {
+        cur = (cur + dir + n) % n
+        if !mb.entries[cur.to_u64()].disabled {
+            return cur
+        }
+    }
+    from_idx
+}
+
+pub fn update_menu_bar(
+    mut mb: MenuBarState,
+    inp: vitro_spike.host.VitroInput,
+    dt_sec: f32,
+) {
+    let env_c = mb.env.clone()
+    update_menu_bar_with_env(mut mb, inp, env_c, dt_sec)
+}
+
+pub fn update_menu_bar_with_env(
+    mut mb: MenuBarState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    dt_sec: f32,
+) {
+    mb.env = env
+    mb.just_triggered_menu_id = ""
+    mb.just_triggered_item_id = ""
+    mb.just_triggered_status_id = ""
+
+    let dt = clamp_mb(dt_sec, 0.001, 0.05)
+    if mb.flash_timer > 0.0 {
+        mb.flash_timer = max_mb(0.0, mb.flash_timer - dt)
+        if mb.flash_timer <= 0.001 {
+            mb.flash_menu_index = -1
+        }
+    }
+
+    vitro_spike.spring.retune_accessible(mut mb.pill_spring, 0.22, 0.14, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut mb.pill_lens_spring, 0.20, 0.16, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut mb.hover_spring, 0.18, 0.10, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut mb.press_spring, 0.14, 0.22, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut mb.flash_spring, 0.18, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut mb.focus_spring, 0.24, 0.0, env.reduce_motion)
+
+    let (bx, by, bw, bh) = menu_bar_bounds(mb)
+    let inside_bar = pt_in_mb(inp.mouse_x, inp.mouse_y, bx, by, bw, bh)
+    if inside_bar && bw > 1.0 && bh > 1.0 {
+        mb.ptr_norm_x = clamp_mb((inp.mouse_x - bx) / bw, 0.0, 1.0)
+        mb.ptr_norm_y = clamp_mb((inp.mouse_y - by) / bh, 0.0, 1.0)
+    }
+
+    let hov_m: i32 = -1
+    let hov_s: i32 = -1
+    let opened_this_frame = false
+    let n = mb.entries.len()
+
+    // Sync dropdown anchors & env
+    for i in 0..n {
+        let (ex, ey, ew, eh) = menu_bar_entry_rect(mb, i)
+        vitro_spike.menu.reposition_menu(mut mb.entries[i].dropdown, ex, ey, ew, eh)
+        mb.entries[i].dropdown.env = env
+        mb.entries[i].dropdown.font_family = mb.font_family
+        mb.entries[i].dropdown.rtl = mb.rtl
+        mb.entries[i].dropdown.disabled = mb.cfg.disabled || mb.entries[i].disabled
+    }
+
+    if !mb.cfg.disabled {
+        for i in 0..n {
+            if !mb.entries[i].disabled {
+                let (ex, ey, ew, eh) = menu_bar_entry_rect(mb, i)
+                if pt_in_mb(inp.mouse_x, inp.mouse_y, ex, ey, ew, eh) {
+                    hov_m = i.to_i32()
+                }
+            }
+        }
+
+        if mb.cfg.show_status_items {
+            let sn = mb.status_items.len()
+            for i in 0..sn {
+                if !mb.status_items[i].disabled {
+                    let (sx, sy, sw, sh) = menu_bar_status_rect(mb, i)
+                    if pt_in_mb(inp.mouse_x, inp.mouse_y, sx, sy, sw, sh) {
+                        hov_s = i.to_i32()
+                    }
+                }
+            }
+        }
+
+        // Authentic macOS hover-scrubbing between top-level menus while any dropdown is open
+        if mb.cfg.hover_scrub_enabled && mb.active_menu_index >= 0 && hov_m >= 0 && hov_m != mb.active_menu_index {
+            open_menu_bar_entry(mut mb, hov_m)
+            opened_this_frame = true
+        }
+
+        // Pointer press on top-level menu or status item
+        if inp.mouse_just_pressed != 0 {
+            if hov_m >= 0 {
+                mb.pressed_menu_index = hov_m
+                if mb.active_menu_index == hov_m {
+                    dismiss_menu_bar(mut mb)
+                } else {
+                    open_menu_bar_entry(mut mb, hov_m)
+                    opened_this_frame = true
+                }
+            } else if hov_s >= 0 {
+                mb.pressed_status_index = hov_s
+                dismiss_menu_bar(mut mb)
+            } else if mb.active_menu_index >= 0 && mb.cfg.dismiss_on_outside_click {
+                // Check if click is inside open dropdown popover before dismissing
+                let act_u = mb.active_menu_index.to_u64()
+                let (px, py, pw, ph) = vitro_spike.menu.menu_popover_rect(mb.entries[act_u].dropdown)
+                let (spx, spy, spw, sph) = vitro_spike.menu.submenu_popover_rect(mb.entries[act_u].dropdown)
+                let in_pop = pt_in_mb(inp.mouse_x, inp.mouse_y, px, py, pw, ph)
+                    || (mb.entries[act_u].dropdown.submenu_open && pt_in_mb(inp.mouse_x, inp.mouse_y, spx, spy, spw, sph))
+                if !in_pop {
+                    dismiss_menu_bar(mut mb)
+                }
+            }
+        }
+
+        if inp.mouse_just_released != 0 {
+            if mb.pressed_status_index >= 0 && mb.pressed_status_index == hov_s {
+                let su = mb.pressed_status_index.to_u64()
+                if su < mb.status_items.len() {
+                    mb.just_triggered_status_id = mb.status_items[su].id.clone()
+                }
+            }
+            mb.pressed_menu_index = -1
+            mb.pressed_status_index = -1
+        }
+
+        // Update active dropdown menu (Stage 2 G8: sanitize same-frame press that just opened it)
+        let dd_inp = inp
+        if opened_this_frame {
+            dd_inp.mouse_just_pressed = 0
+        }
+        for i in 0..n {
+            if i.to_i32() == mb.active_menu_index {
+                let (_, _) = vitro_spike.menu.update_menu_with_env(mut mb.entries[i].dropdown, dd_inp, false, env)
+                if mb.entries[i].dropdown.just_activated {
+                    mb.just_triggered_menu_id = mb.entries[i].id.clone()
+                    mb.just_triggered_item_id = mb.entries[i].dropdown.activated_id.clone()
+                    mb.active_menu_index = -1
+                } else if mb.entries[i].dropdown.just_dismissed || !mb.entries[i].dropdown.cfg.open {
+                    mb.active_menu_index = -1
+                }
+            } else if mb.entries[i].dropdown.open_spring.value > 0.002 {
+                vitro_spike.spring.retarget(mut mb.entries[i].dropdown.open_spring, 0.0)
+                vitro_spike.spring.step(mut mb.entries[i].dropdown.open_spring, dt)
+            }
+        }
+
+        // Global keyboard shortcut routing across all menus with macOS header flash
+        if mb.cfg.global_shortcuts_enabled && mb.just_triggered_item_id.len() == 0 {
+            let found = false
+            for i in 0..n {
+                if !found && !mb.entries[i].disabled {
+                    let item_n = mb.entries[i].dropdown.items.len()
+                    for j in 0..item_n {
+                        let it = mb.entries[i].dropdown.items[j]
+                        if !it.disabled && it.shortcut.len() > 0 {
+                            if vitro_spike.menu.menu_shortcut_matches(it.shortcut, inp) {
+                                mb.just_triggered_menu_id = mb.entries[i].id.clone()
+                                mb.just_triggered_item_id = it.id.clone()
+                                mb.flash_menu_index = i.to_i32()
+                                mb.flash_timer = 0.18
+                                vitro_spike.spring.retarget(mut mb.pill_spring, i.to_f32())
+                                dismiss_menu_bar(mut mb)
+                                found = true
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Keyboard navigation across top-level menus & status cluster (Left/Right mirrored in RTL)
+        if mb.focused || mb.active_menu_index >= 0 {
+            let n_i = n.to_i32()
+            let s_cnt: i32 = if mb.cfg.show_status_items { mb.status_items.len().to_i32() } else { 0 }
+            let total_slots = n_i + s_cnt
+            let step_dir: i32 = 0
+            if inp.key_right != 0 {
+                step_dir = if mb.rtl { -1 } else { 1 }
+            } else if inp.key_left != 0 {
+                step_dir = if mb.rtl { 1 } else { -1 }
+            }
+            if step_dir != 0 && total_slots > 0 {
+                if mb.active_menu_index >= 0 {
+                    let nxt = next_enabled_entry(mb, mb.active_menu_index, step_dir)
+                    mb.focused_index = nxt
+                    vitro_spike.spring.retarget(mut mb.pill_spring, nxt.to_f32())
+                    open_menu_bar_entry(mut mb, nxt)
+                } else {
+                    let nxt = (mb.focused_index + step_dir + total_slots) % total_slots
+                    mb.focused_index = nxt
+                    if nxt < n_i {
+                        vitro_spike.spring.retarget(mut mb.pill_spring, nxt.to_f32())
+                    }
+                }
+            }
+            if mb.active_menu_index < 0 && (inp.key_down != 0 || inp.key_enter != 0 || inp.key_activate != 0) {
+                if mb.focused_index >= 0 && mb.focused_index < n_i {
+                    open_menu_bar_entry(mut mb, mb.focused_index)
+                } else if mb.focused_index >= n_i && mb.focused_index < total_slots {
+                    let su = (mb.focused_index - n_i).to_u64()
+                    if su < mb.status_items.len() && !mb.status_items[su].disabled {
+                        mb.just_triggered_status_id = mb.status_items[su].id.clone()
+                    }
+                }
+            }
+            if inp.key_escape != 0 && mb.cfg.dismiss_on_escape {
+                if mb.active_menu_index >= 0 {
+                    dismiss_menu_bar(mut mb)
+                } else {
+                    mb.focused = false
+                }
+            }
+            if inp.key_tab != 0 && mb.active_menu_index >= 0 {
+                dismiss_menu_bar(mut mb)
+            }
+        }
+    } else {
+        dismiss_menu_bar(mut mb)
+        mb.pressed_menu_index = -1
+        mb.pressed_status_index = -1
+    }
+
+    mb.hovered_menu_index = hov_m
+    mb.hovered_status_index = hov_s
+
+    let n_i2 = n.to_i32()
+    let pill_idx: i32 = if mb.active_menu_index >= 0 {
+        mb.active_menu_index
+    } else if mb.flash_menu_index >= 0 {
+        mb.flash_menu_index
+    } else if hov_m >= 0 {
+        hov_m
+    } else if mb.focused_index >= 0 && mb.focused_index < n_i2 {
+        mb.focused_index
+    } else {
+        -1
+    }
+    if pill_idx >= 0 {
+        vitro_spike.spring.retarget(mut mb.pill_spring, pill_idx.to_f32())
+    }
+
+    let pill_vel = abs_mb(mb.pill_spring.velocity)
+    let lens_tgt: f32 = if mb.active_menu_index >= 0 || mb.pressed_menu_index >= 0 || mb.flash_timer > 0.001 || pill_vel > 0.25 {
+        1.0
+    } else {
+        0.0
+    }
+    vitro_spike.spring.retarget(mut mb.pill_lens_spring, lens_tgt)
+    vitro_spike.spring.retarget(mut mb.hover_spring, if inside_bar || hov_m >= 0 || hov_s >= 0 { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut mb.press_spring, if mb.pressed_menu_index >= 0 || mb.pressed_status_index >= 0 { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut mb.flash_spring, if mb.flash_timer > 0.001 { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut mb.focus_spring, if mb.focused && !mb.cfg.disabled { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut mb.pill_spring, dt)
+    vitro_spike.spring.step(mut mb.pill_lens_spring, dt)
+    vitro_spike.spring.step(mut mb.hover_spring, dt)
+    vitro_spike.spring.step(mut mb.press_spring, dt)
+    vitro_spike.spring.step(mut mb.flash_spring, dt)
+    vitro_spike.spring.step(mut mb.focus_spring, dt)
+    vitro_spike.spring.step(mut mb.merge_spring, dt)
+}
+
+fn draw_status_icon(cx: f32, cy: f32, icon: str, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    if icon == "wifi" {
+        push_mb_rect(cx - 5.0, cy - 3.5, 10.0, 1.3, 0.65, r, g, b, a)
+        push_mb_rect(cx - 3.2, cy - 1.0, 6.4, 1.3, 0.65, r, g, b, a)
+        push_mb_rect(cx - 1.2, cy + 1.5, 2.4, 2.4, 1.2, r, g, b, a)
+    } else if icon == "battery" {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 5.6, y: cy - 3.2, w: 9.8, h: 6.4, radius: 1.5,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.15, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_mb_rect(cx - 4.0, cy - 1.8, 6.6, 3.6, 0.8, r, g, b, a * 0.9)
+        push_mb_rect(cx + 4.4, cy - 1.4, 1.4, 2.8, 0.6, r, g, b, a)
+    } else if icon == "search" {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 4.0, y: cy - 4.0, w: 6.0, h: 6.0, radius: 3.0,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.25, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_mb_rect(cx + 1.0, cy + 1.0, 2.8, 1.3, 0.65, r, g, b, a)
+    } else if icon == "bell" {
+        push_mb_rect(cx - 3.2, cy - 3.8, 6.4, 5.4, 2.4, r, g, b, a)
+        push_mb_rect(cx - 4.4, cy + 1.2, 8.8, 1.3, 0.65, r, g, b, a)
+        push_mb_rect(cx - 1.2, cy + 2.8, 2.4, 1.4, 0.7, r, g, b, a)
+    } else {
+        // Default control-center / toggle glyph
+        push_mb_rect(cx - 4.2, cy - 2.8, 8.4, 2.0, 1.0, r, g, b, a * 0.85)
+        push_mb_rect(cx - 4.2, cy + 0.8, 8.4, 2.0, 1.0, r, g, b, a)
+    }
+}
+
+pub fn draw_menu_bar(
+    mb: MenuBarState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_menu_bar_with_env(mb, glass_cfg, mb.env, mut reg)
+}
+
+pub fn draw_menu_bar_with_env(
+    mb: MenuBarState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let (bx, by, bw, bh) = menu_bar_bounds(mb)
+    vitro_spike.meta.register_node(mut reg, mb.id, "MenuBar", bx, by, bw, bh)
+
+    let rad: f32 = if mb.cfg.style == MENUBAR_STYLE_FLOATING_PILL {
+        bh * 0.5
+    } else if mb.cfg.style == MENUBAR_STYLE_GLOBAL {
+        min_mb(mb.cfg.corner_radius, 8.0)
+    } else {
+        clamp_mb(mb.cfg.corner_radius, 0.0, bh * 0.5)
+    }
+    let hov = clamp_mb(mb.hover_spring.value, 0.0, 1.0)
+    let prs = clamp_mb(mb.press_spring.value, 0.0, 1.0)
+    let foc = clamp_mb(mb.focus_spring.value, 0.0, 1.0)
+    let fls = clamp_mb(mb.flash_spring.value, 0.0, 1.0)
+    let lens_b = clamp_mb(mb.pill_lens_spring.value, 0.0, 1.0)
+    let merge_k = clamp_mb(mb.merge_spring.value, 0.0, 24.0)
+    let eff_k: f32 = if env.reduce_motion { 0.0 } else { merge_k }
+    let sel_i: i32 = if reg.selected_id == mb.id { 1 } else { 0 }
+
+    let preset = if mb.cfg.variant == vitro_spike.material.MATERIAL_LIQUID_LENS {
+        vitro_spike.material.MATERIAL_CHROME
+    } else {
+        mb.cfg.variant
+    }
+    let is_clear = preset == vitro_spike.material.MATERIAL_CLEAR
+
+    let eff_tr: f32 = if mb.use_custom_tint { mb.tint_r } else { 0.14 }
+    let eff_tg: f32 = if mb.use_custom_tint { mb.tint_g } else { 0.50 }
+    let eff_tb: f32 = if mb.use_custom_tint { mb.tint_b } else { 1.00 }
+
+    // 1. Stage 2 (G6): macOS 26 Tahoe Transparent Global Menu Bar vs Frosted Chrome Strip
+    let transparent_tahoe = mb.cfg.style == MENUBAR_STYLE_GLOBAL
+        && !mb.show_background
+        && !env.reduce_transparency
+        && !env.tinted_mode
+        && !env.increase_contrast
+    if transparent_tahoe {
+        // Completely transparent menu bar with a subtle top-edge legibility scrim
+        vitro_spike.material.push_scroll_edge_effect(
+            0, vitro_spike.material.SCROLL_EDGE_SOFT, bx, by, bw, bh, 0.48, env,
+        )
+        vitro_spike.material.push_focus_ring(bx, by, bw, bh, rad, foc, false, env)
+    } else {
+        vitro_spike.material.push_glass_shadow(bx, by, bw, bh, rad, hov * 0.25, prs * 0.2, mb.cfg.disabled, is_clear, env)
+        let mat0 = vitro_spike.material.resolve_adaptive_material(
+            preset,
+            glass_cfg,
+            1.0,
+            prs * 0.2,
+            hov * 0.25,
+            foc,
+            env,
+        )
+        let mat = if mb.use_custom_tint {
+            vitro_spike.material.with_tint(mat0, eff_tr, eff_tg, eff_tb)
+        } else {
+            mat0
+        }
+        let pill = vitro_spike.material.build_pill(
+            mat,
+            bx + bw * 0.5,
+            by + bh * 0.5,
+            bw * 0.5,
+            bh * 0.5,
+            rad,
+            prs * 0.2,
+            hov * 0.25,
+            foc,
+            eff_k,
+            sel_i,
+            if mb.cfg.disabled { 1 } else { 0 },
+        )
+        pill.group_id = if mb.group_id > 0 { mb.group_id } else { 0 }
+        vitro_spike.host.VitroHost.push_pill(pill)
+        vitro_spike.material.push_material_veil(mat, bx, by, bw, bh, rad, 1.0, 1.0)
+        vitro_spike.material.push_specular_rim(bx, by, bw, bh, rad, mat.rim_intensity, hov * 0.25, prs * 0.25, mb.cfg.disabled, env)
+        if !mb.cfg.disabled {
+            vitro_spike.material.push_pointer_shimmer(bx, by, bw, bh, mb.ptr_norm_x, mb.ptr_norm_y, hov * 0.3, prs * 0.25, env)
+        }
+        vitro_spike.material.push_focus_ring(bx, by, bw, bh, rad, foc, false, env)
+    }
+
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
+    let (acc_r, acc_g, acc_b) = vitro_spike.material.adaptive_active_accent_rgb(eff_tr, eff_tg, eff_tb, env)
+    let (hw_r, hw_g, hw_b, hw_a) = vitro_spike.material.adaptive_hover_wash_rgba(env)
+    let ink_a: f32 = if mb.cfg.disabled { 0.40 } else { 0.96 }
+
+    // 2. Leading System / App Emblem
+    if mb.cfg.show_app_icon {
+        let ic_cx = if mb.rtl { bx + bw - 18.0 } else { bx + 18.0 }
+        let ic_cy = by + bh * 0.5
+        push_mb_rect(ic_cx - 4.5, ic_cy - 4.5, 9.0, 9.0, 4.5, fg_r, fg_g, fg_b, ink_a * 0.90)
+        push_mb_rect(ic_cx - 1.8, ic_cy - 1.8, 3.6, 3.6, 1.8, acc_r, acc_g, acc_b, ink_a * 0.92)
+    }
+
+    // 3. Stage 2 (G7): True LENS_ROLE_CAPSULE LiquidLens Sliding Selection / Flash Capsule
+    let n = mb.entries.len()
+    let focused_on_entry = mb.focused && mb.focused_index >= 0 && mb.focused_index < n.to_i32()
+    let show_pill = n > 0 && (mb.active_menu_index >= 0 || mb.hovered_menu_index >= 0 || mb.flash_menu_index >= 0 || focused_on_entry)
+    if show_pill && !mb.cfg.disabled {
+        let pf = clamp_mb(mb.pill_spring.value, 0.0, (n - 1).to_f32())
+        let i0 = pf.to_i64().to_u64()
+        let i1 = if i0 + 1 < n { i0 + 1 } else { i0 }
+        let frac = pf - i0.to_f32()
+        let (x0, y0, w0, h0) = menu_bar_entry_rect(mb, i0)
+        let (x1, _, w1, _) = menu_bar_entry_rect(mb, i1)
+        let sx = x0 + (x1 - x0) * frac
+        let sw = w0 + (w1 - w0) * frac
+        let p_rad = h0 * 0.5
+        if mb.active_menu_index >= 0 || fls > 0.05 || lens_b > 0.08 {
+            vitro_spike.material.push_lens_lift_shadow(sx + sw * 0.5, y0 + h0 * 0.5, sw, h0, p_rad, max_mb(lens_b, fls), false, env)
+            let lens_mat = vitro_spike.material.resolve_adaptive_liquid_lens(
+                vitro_spike.material.LENS_ROLE_CAPSULE,
+                max_mb(lens_b, fls),
+                glass_cfg,
+                1.0,
+                prs * 0.25,
+                hov * 0.25,
+                foc,
+                env,
+            )
+            let lp = vitro_spike.material.build_pill(
+                lens_mat,
+                sx + sw * 0.5, y0 + h0 * 0.5, sw * 0.5, h0 * 0.5, p_rad,
+                prs * 0.25, hov * 0.25, foc, 0.0, 0, 0,
+            )
+            vitro_spike.host.VitroHost.push_pill(lp)
+            let a_boost = max_mb(if mb.active_menu_index >= 0 { 0.84 } else { 0.0 }, fls * 0.80)
+            if a_boost > 0.02 {
+                push_mb_rect(sx, y0, sw, h0, p_rad, acc_r, acc_g, acc_b, a_boost)
+            }
+        } else {
+            push_mb_rect(sx, y0, sw, h0, p_rad, hw_r, hw_g, hw_b, clamp_mb(hw_a * 1.25, 0.0, 0.30))
+        }
+    }
+
+    // 4. Top-Level MenuBar Titles (Stage 2 G8: crisp faux-semibold weight on App Menu)
+    for i in 0..n {
+        let e = mb.entries[i]
+        let (ex, ey, ew, eh) = menu_bar_entry_rect(mb, i)
+        let scale: f32 = if e.is_app_menu { 1.04 } else { 0.98 }
+        let cap = vitro_spike.font_metrics.text_cap_height_for(mb.font_family, scale)
+        let opt = vitro_spike.font_metrics.text_optical_y_offset_for(mb.font_family, scale)
+        let ly = ey + (eh - cap) * 0.5 + opt
+        let tw = vitro_spike.font_metrics.measure_text_width_for(mb.font_family, scale, e.title)
+        let lx = ex + (ew - tw) * 0.5
+        let is_lit = (mb.active_menu_index == i.to_i32()) || (mb.flash_menu_index == i.to_i32() && fls > 0.1)
+        let tr = if is_lit { 1.0 } else { fg_r }
+        let tg = if is_lit { 1.0 } else { fg_g }
+        let tb_c = if is_lit { 1.0 } else { fg_b }
+        let ta: f32 = if mb.cfg.disabled || e.disabled { 0.38 } else { 0.96 }
+        vitro_spike.host.draw_text(lx, ly, scale, e.title, tr, tg, tb_c, ta)
+        if e.is_app_menu {
+            vitro_spike.host.draw_text(lx + 0.45, ly, scale, e.title, tr, tg, tb_c, ta * 0.55)
+        }
+    }
+
+    // 5. Trailing MenuBarExtra Status Cluster
+    if mb.cfg.show_status_items {
+        let sn = mb.status_items.len()
+        let n_i3 = n.to_i32()
+        for i in 0..sn {
+            let st = mb.status_items[i]
+            let (sx, sy, sw, sh) = menu_bar_status_rect(mb, i)
+            let s_rad = sh * 0.5
+            let is_hov = mb.hovered_status_index == i.to_i32()
+            let is_prs = mb.pressed_status_index == i.to_i32()
+            let is_foc = mb.focused && mb.focused_index == n_i3 + i.to_i32()
+            if is_hov || is_prs || is_foc {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: sx, y: sy, w: sw, h: sh, radius: s_rad,
+                    r: hw_r, g: hw_g, b: hw_b,
+                    a: if is_prs { 0.28 } else { clamp_mb(hw_a * 1.15, 0.0, 0.24) },
+                    border_px: if env.increase_contrast { 1.2 } else { 0.0 },
+                    br: fg_r, bg: fg_g, bb: fg_b, ba: if env.increase_contrast { 0.35 } else { 0.0 },
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+            if is_foc {
+                vitro_spike.material.push_focus_ring(sx, sy, sw, sh, s_rad, 1.0, false, env)
+            }
+            let sa: f32 = if mb.cfg.disabled || st.disabled { 0.38 } else { 0.92 }
+            if st.label.len() == 0 {
+                draw_status_icon(sx + sw * 0.5, sy + sh * 0.5, st.icon, fg_r, fg_g, fg_b, sa)
+            } else {
+                let s_scale: f32 = 0.94
+                let cap = vitro_spike.font_metrics.text_cap_height_for(mb.font_family, s_scale)
+                let opt = vitro_spike.font_metrics.text_optical_y_offset_for(mb.font_family, s_scale)
+                let ly = sy + (sh - cap) * 0.5 + opt
+                if st.icon.len() > 0 {
+                    let ic_x = if mb.rtl { sx + sw - 10.0 } else { sx + 10.0 }
+                    draw_status_icon(ic_x, sy + sh * 0.5, st.icon, fg_r, fg_g, fg_b, sa)
+                    let lx = if mb.rtl { sx + 6.0 } else { sx + 19.0 }
+                    vitro_spike.host.draw_text(lx, ly, s_scale, st.label, fg_r, fg_g, fg_b, sa)
+                } else {
+                    let lw = vitro_spike.font_metrics.measure_text_width_for(mb.font_family, s_scale, st.label)
+                    vitro_spike.host.draw_text(sx + (sw - lw) * 0.5, ly, s_scale, st.label, fg_r, fg_g, fg_b, sa)
+                }
+            }
+            if st.badge_active {
+                let dx = if mb.rtl { sx + 4.0 } else { sx + sw - 7.0 }
+                push_mb_rect(dx, sy + 3.0, 4.5, 4.5, 2.25, acc_r, acc_g, acc_b, 0.95)
+            }
+        }
+    }
+
+    // 6. Active Dropdown Menu Popover (delegated to vitro_spike.menu)
+    if mb.active_menu_index >= 0 {
+        let act_u = mb.active_menu_index.to_u64()
+        if act_u < n {
+            vitro_spike.menu.draw_menu_with_env(mb.entries[act_u].dropdown, glass_cfg, env, mut reg)
+        }
+    }
+}

@@ -1,0 +1,1331 @@
+namespace vitro_spike.solid_date_picker
+
+// Component #32b: SolidDatePicker (Catalog Round 6 Stage 4 — Separate macOS Sequoia Solid Twin)
+// - SwiftUI DatePicker supporting all 3 canonical .datePickerStyle(...) variants:
+//   * SOLID_DATE_PICKER_STYLE_COMPACT (0): Liquid Glass Date + Time inner pills expanding a floating calendar popover
+//   * SOLID_DATE_PICKER_STYLE_GRAPHICAL (1): interactive Gregorian monthly calendar grid + interactive time steppers
+//   * SOLID_DATE_PICKER_STYLE_FIELD (2): macOS segmented stepper field (YYYY/MM/DD HH:MM) with active-field pill & up/down arrows
+// - 100% opaque macOS Sequoia / iOS 18 style (Default/Elevated/Prominent/Plain), vibrancy-free:
+//   ZERO VitroHost.push_pill, ZERO LENS_ROLE_CAPSULE, ZERO GlassEffectContainer, ZERO pointer shimmer.
+// - Full behavioral parity with DatePicker Stage 2 across Compact/Graphical/Field styles:
+//   * GAP-D1: Interactive hour/minute -/+ stepper pills & AM/PM toggle in Graphical / Compact popover footer.
+//   * GAP-D2: Segmented Field rendering with active_field selection highlight, per-segment click & trailing stepper arrows.
+//   * GAP-D3: Distinct inner Date + Time pills in Compact mode + optional label caption + custom .tint(_:).
+//   * GAP-D4: Spring-gliding Sequoia opaque accent selected-day badge (selection_x/y_spring + solid elevation shadow).
+//   * GAP-D5: Clipped month-slide grid, muted adjacent-month overflow days, and min_year/max_year nav arrow dimming.
+
+pub const SOLID_DATE_PICKER_STYLE_COMPACT: i32 = 0
+pub const SOLID_DATE_PICKER_STYLE_GRAPHICAL: i32 = 1
+pub const SOLID_DATE_PICKER_STYLE_FIELD: i32 = 2
+
+pub const SOLID_DATE_COMPONENTS_DATE: i32 = 0
+pub const SOLID_DATE_COMPONENTS_HOUR_MINUTE: i32 = 1
+pub const SOLID_DATE_COMPONENTS_BOTH: i32 = 2
+
+pub const SOLID_DATE_FIELD_YEAR: i32 = 0
+pub const SOLID_DATE_FIELD_MONTH: i32 = 1
+pub const SOLID_DATE_FIELD_DAY: i32 = 2
+pub const SOLID_DATE_FIELD_HOUR: i32 = 3
+pub const SOLID_DATE_FIELD_MINUTE: i32 = 4
+
+pub const SOLID_DATE_PICKER_MIN_HIT_TARGET_PX: f32 = 44.0
+pub const SOLID_DATE_PICKER_POPOVER_GAP_PX: f32 = 6.0
+pub const SOLID_DATE_PICKER_CAL_W: f32 = 300.0
+pub const SOLID_DATE_PICKER_CAL_H: f32 = 316.0
+
+pub struct SolidDatePickerState {
+    pub id: str,
+    pub label: str,
+    pub x: f32,
+    pub y: f32,
+    pub cfg: vitro_spike.meta.SolidDatePickerConfig,
+    pub view_year: i32,
+    pub view_month: i32,
+    pub today_year: i32,
+    pub today_month: i32,
+    pub today_day: i32,
+    pub font_family: i32,
+    pub open: bool,
+    pub focused: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub active_field: i32,
+    pub hovered_day: i32,
+    pub hovered_nav: i32, // -1=none, 0=prev month, 1=next month, 2=today, 3=hour+, 4=hour-, 5=min+, 6=min-, 7=am/pm, 8=field+, 9=field-
+    pub just_changed: bool,
+    // Springs
+    pub open_spring: vitro_spike.spring.Spring1D,
+    pub month_slide_spring: vitro_spike.spring.Spring1D,
+    pub selection_x_spring: vitro_spike.spring.Spring1D,
+    pub selection_y_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    // Accessibility & macOS Sequoia Solid Twin state
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+    pub solid_enabled: bool,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub rtl: bool,
+    pub window_active: bool,
+    // Typography, shadow, geometry & spring tuning
+    pub calendar_width_px: f32,
+    pub calendar_height_px: f32,
+    pub popover_gap_px: f32,
+    pub today_button_label: str,
+    pub label_scale: f32,
+    pub header_scale: f32,
+    pub day_cell_scale: f32,
+    pub use_custom_springs: bool,
+    pub open_spring_duration: f32,
+    pub open_spring_bounce: f32,
+    pub month_slide_duration: f32,
+    pub month_slide_bounce: f32,
+    pub selection_spring_duration: f32,
+    pub selection_spring_bounce: f32,
+    pub hover_spring_duration: f32,
+    pub hover_spring_bounce: f32,
+    pub press_spring_duration: f32,
+    pub press_spring_bounce: f32,
+    pub focus_spring_duration: f32,
+    pub focus_spring_bounce: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn pt_in_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+    px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+pub fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+pub fn days_in_month(year: i32, month: i32) -> i32 {
+    match month {
+        1 => 31,
+        2 => if is_leap_year(year) { 29 } else { 28 },
+        3 => 31,
+        4 => 30,
+        5 => 31,
+        6 => 30,
+        7 => 31,
+        8 => 31,
+        9 => 30,
+        10 => 31,
+        11 => 30,
+        12 => 31,
+        _ => 30,
+    }
+}
+
+// Sakamoto's algorithm: returns 0 = Sunday .. 6 = Saturday
+pub fn day_of_week(year: i32, month: i32, day: i32) -> i32 {
+    let m = clamp_i32(month, 1, 12)
+    let y = if m < 3 { year - 1 } else { year }
+    let t = match m {
+        1 => 0,
+        2 => 3,
+        3 => 2,
+        4 => 5,
+        5 => 0,
+        6 => 3,
+        7 => 5,
+        8 => 1,
+        9 => 4,
+        10 => 6,
+        11 => 2,
+        _ => 4,
+    }
+    let raw = (y + y / 4 - y / 100 + y / 400 + t + day) % 7
+    if raw < 0 { raw + 7 } else { raw }
+}
+
+pub fn month_name(month: i32) -> str {
+    match month {
+        1 => "January",
+        2 => "February",
+        3 => "March",
+        4 => "April",
+        5 => "May",
+        6 => "June",
+        7 => "July",
+        8 => "August",
+        9 => "September",
+        10 => "October",
+        11 => "November",
+        12 => "December",
+        _ => "January",
+    }
+}
+
+pub fn month_short(month: i32) -> str {
+    match month {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        12 => "Dec",
+        _ => "Jan",
+    }
+}
+
+pub fn weekday_short(dow: i32) -> str {
+    match dow % 7 {
+        0 => "Su",
+        1 => "Mo",
+        2 => "Tu",
+        3 => "We",
+        4 => "Th",
+        5 => "Fr",
+        _ => "Sa",
+    }
+}
+
+fn two_digit(v: i32) -> str {
+    if v < 10 { "0${v}" } else { "${v}" }
+}
+
+fn cal_leading_offset(year: i32, month: i32, first_weekday: i32) -> i32 {
+    let dow = day_of_week(year, month, 1)
+    let fw = if first_weekday == 1 { 1 } else { 0 }
+    (dow - fw + 7) % 7
+}
+
+fn clamp_date_cfg(mut dp: SolidDatePickerState) {
+    dp.cfg.year = clamp_i32(dp.cfg.year, dp.cfg.min_year, dp.cfg.max_year)
+    dp.cfg.month = clamp_i32(dp.cfg.month, 1, 12)
+    let dim = days_in_month(dp.cfg.year, dp.cfg.month)
+    dp.cfg.day = clamp_i32(dp.cfg.day, 1, dim)
+    dp.cfg.hour = clamp_i32(dp.cfg.hour, 0, 23)
+    dp.cfg.minute = clamp_i32(dp.cfg.minute, 0, 59)
+}
+
+pub fn solid_date_picker_new(
+    id: str,
+    label: str,
+    x: f32,
+    y: f32,
+    style: i32,
+    displayed_components: i32,
+) -> SolidDatePickerState {
+    let cfg = vitro_spike.meta.default_solid_date_picker_config()
+    cfg.style = if style < 0 || style > 2 { SOLID_DATE_PICKER_STYLE_COMPACT } else { style }
+    cfg.displayed_components = if displayed_components < 0 || displayed_components > 2 {
+        SOLID_DATE_COMPONENTS_BOTH
+    } else {
+        displayed_components
+    }
+    let init_lead = cal_leading_offset(cfg.year, cfg.month, cfg.first_weekday)
+    let init_col = ((init_lead + cfg.day - 1) % 7).to_f32()
+    let init_row = ((init_lead + cfg.day - 1) / 7).to_f32()
+    let init_field = if cfg.displayed_components == SOLID_DATE_COMPONENTS_HOUR_MINUTE { SOLID_DATE_FIELD_HOUR } else { SOLID_DATE_FIELD_DAY }
+    SolidDatePickerState {
+        id: id.clone(),
+        label: label.clone(),
+        x: x,
+        y: y,
+        cfg: cfg,
+        view_year: cfg.year,
+        view_month: cfg.month,
+        today_year: cfg.year,
+        today_month: cfg.month,
+        today_day: cfg.day,
+        font_family: 0,
+        open: false,
+        focused: false,
+        hovered: false,
+        pressed: false,
+        active_field: init_field,
+        hovered_day: -1,
+        hovered_nav: -1,
+        just_changed: false,
+        open_spring: vitro_spike.spring.preset_open(0.0),
+        month_slide_spring: vitro_spike.spring.preset_month(0.0),
+        selection_x_spring: vitro_spike.spring.preset_selection(init_col),
+        selection_y_spring: vitro_spike.spring.preset_selection(init_row),
+        hover_spring: vitro_spike.spring.preset_hover(0.0),
+        press_spring: vitro_spike.spring.preset_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        env: vitro_spike.solid_material.default_solid_env(),
+        solid_enabled: true,
+        use_custom_tint: false,
+        custom_tint_r: 0.039,
+        custom_tint_g: 0.518,
+        custom_tint_b: 1.00,
+        rtl: false,
+        window_active: true,
+        calendar_width_px: SOLID_DATE_PICKER_CAL_W,
+        calendar_height_px: SOLID_DATE_PICKER_CAL_H,
+        popover_gap_px: SOLID_DATE_PICKER_POPOVER_GAP_PX,
+        today_button_label: "Today",
+        label_scale: 0.88,
+        header_scale: 1.08,
+        day_cell_scale: 0.94,
+        use_custom_springs: false,
+        open_spring_duration: 0.24,
+        open_spring_bounce: 0.16,
+        month_slide_duration: 0.28,
+        month_slide_bounce: 0.06,
+        selection_spring_duration: 0.24,
+        selection_spring_bounce: 0.18,
+        hover_spring_duration: 0.18,
+        hover_spring_bounce: 0.12,
+        press_spring_duration: 0.15,
+        press_spring_bounce: 0.22,
+        focus_spring_duration: 0.24,
+        focus_spring_bounce: 0.0,
+        shadow_enabled: true,
+        shadow_ambient_opacity: 0.18,
+        shadow_ambient_spread_px: 14.0,
+        shadow_ambient_offset_y_px: 6.0,
+        shadow_contact_opacity: 0.14,
+        shadow_contact_offset_y_px: 2.0,
+        damage_pad_px: 24.0,
+    }
+}
+
+pub fn set_solid_date_picker_env(mut dp: SolidDatePickerState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    dp.env = env
+}
+
+pub fn set_solid_date_picker_variant(mut dp: SolidDatePickerState, solid_variant: i32) {
+    dp.cfg.solid_variant = if solid_variant < 0 { 0 } else if solid_variant > 3 { 3 } else { solid_variant }
+}
+
+pub fn set_solid_date_picker_tint(mut dp: SolidDatePickerState, use_custom: bool, r: f32, g: f32, b: f32) {
+    dp.use_custom_tint = use_custom
+    dp.custom_tint_r = clamp_f32(r, 0.0, 1.0)
+    dp.custom_tint_g = clamp_f32(g, 0.0, 1.0)
+    dp.custom_tint_b = clamp_f32(b, 0.0, 1.0)
+}
+
+pub fn set_solid_date_picker_rtl(mut dp: SolidDatePickerState, rtl: bool) {
+    dp.rtl = rtl
+}
+
+pub fn set_solid_date_picker_window_active(mut dp: SolidDatePickerState, active: bool) {
+    dp.window_active = active
+}
+
+pub fn set_solid_date_picker_disabled(mut dp: SolidDatePickerState, disabled: bool) {
+    dp.cfg.disabled = disabled
+    if disabled {
+        dp.open = false
+        dp.hovered = false
+        dp.pressed = false
+        dp.hovered_day = -1
+        dp.hovered_nav = -1
+    }
+}
+
+pub fn solid_date_picker_set_date(mut dp: SolidDatePickerState, year: i32, month: i32, day: i32) {
+    dp.cfg.year = year
+    dp.cfg.month = month
+    dp.cfg.day = day
+    clamp_date_cfg(mut dp)
+    dp.view_year = dp.cfg.year
+    dp.view_month = dp.cfg.month
+    dp.just_changed = true
+}
+
+pub fn solid_date_picker_set_time(mut dp: SolidDatePickerState, hour: i32, minute: i32) {
+    dp.cfg.hour = clamp_i32(hour, 0, 23)
+    dp.cfg.minute = clamp_i32(minute, 0, 59)
+    dp.just_changed = true
+}
+
+pub fn solid_date_picker_next_month(mut dp: SolidDatePickerState) {
+    if dp.view_month >= 12 {
+        if dp.view_year < dp.cfg.max_year {
+            dp.view_year += 1
+            dp.view_month = 1
+        }
+    } else {
+        dp.view_month += 1
+    }
+    dp.month_slide_spring.value = 1.0
+    vitro_spike.spring.retarget(mut dp.month_slide_spring, 0.0)
+}
+
+pub fn solid_date_picker_prev_month(mut dp: SolidDatePickerState) {
+    if dp.view_month <= 1 {
+        if dp.view_year > dp.cfg.min_year {
+            dp.view_year -= 1
+            dp.view_month = 12
+        }
+    } else {
+        dp.view_month -= 1
+    }
+    dp.month_slide_spring.value = 0.0 - 1.0
+    vitro_spike.spring.retarget(mut dp.month_slide_spring, 0.0)
+}
+
+pub fn solid_date_picker_select_today(mut dp: SolidDatePickerState) {
+    solid_date_picker_set_date(mut dp, dp.today_year, dp.today_month, dp.today_day)
+}
+
+pub fn solid_date_picker_formatted_date(dp: SolidDatePickerState) -> str {
+    let m = month_short(dp.cfg.month)
+    "${m} ${dp.cfg.day}, ${dp.cfg.year}"
+}
+
+pub fn solid_date_picker_formatted_time(dp: SolidDatePickerState) -> str {
+    let mm = two_digit(dp.cfg.minute)
+    if dp.cfg.use_24h {
+        let hh = two_digit(dp.cfg.hour)
+        "${hh}:${mm}"
+    } else {
+        let is_pm = dp.cfg.hour >= 12
+        let h12_raw = dp.cfg.hour % 12
+        let h12 = if h12_raw == 0 { 12 } else { h12_raw }
+        let suffix = if is_pm { "PM" } else { "AM" }
+        "${h12}:${mm} ${suffix}"
+    }
+}
+
+pub fn solid_date_picker_bounds(dp: SolidDatePickerState) -> (f32, f32, f32, f32) {
+    if dp.cfg.style == SOLID_DATE_PICKER_STYLE_GRAPHICAL {
+        let w = max_f32(dp.cfg.width, SOLID_DATE_PICKER_CAL_W)
+        let extra_time: f32 = if dp.cfg.displayed_components == SOLID_DATE_COMPONENTS_DATE { 0.0 } else { 42.0 }
+        (dp.x, dp.y, w, SOLID_DATE_PICKER_CAL_H + extra_time)
+    } else {
+        let w = max_f32(dp.cfg.width, 180.0)
+        let h = clamp_f32(dp.cfg.height, 30.0, 56.0)
+        (dp.x, dp.y, w, h)
+    }
+}
+
+pub fn solid_date_picker_popover_rect(dp: SolidDatePickerState) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, bh) = solid_date_picker_bounds(dp)
+    let pw = max_f32(bw, SOLID_DATE_PICKER_CAL_W)
+    let extra_time: f32 = if dp.cfg.displayed_components == SOLID_DATE_COMPONENTS_DATE { 0.0 } else { 42.0 }
+    (bx, by + bh + SOLID_DATE_PICKER_POPOVER_GAP_PX, pw, SOLID_DATE_PICKER_CAL_H + extra_time)
+}
+
+fn solid_rect_edge_distance(
+    ax: f32, ay: f32, ahw: f32, ahh: f32,
+    bx: f32, by: f32, bhw: f32, bhh: f32,
+) -> f32 {
+    let dx = vitro_spike.color_picker.abs_f32(ax - bx) - (ahw + bhw)
+    let dy = vitro_spike.color_picker.abs_f32(ay - by) - (ahh + bhh)
+    let gx = if dx > 0.0 { dx } else { 0.0 }
+    let gy = if dy > 0.0 { dy } else { 0.0 }
+    if gx > 0.0 && gy > 0.0 {
+        // Approximate Euclidean gap without sqrt dependency
+        max_f32(gx, gy) + 0.4142 * min_f32(gx, gy)
+    } else if gx > 0.0 || gy > 0.0 {
+        max_f32(gx, gy)
+    } else {
+        max_f32(dx, dy)
+    }
+}
+
+pub fn solid_date_picker_edge_distance(a: SolidDatePickerState, b: SolidDatePickerState) -> f32 {
+    let (ax, ay, aw, ah) = solid_date_picker_bounds(a)
+    let (bx, by, bw, bh) = solid_date_picker_bounds(b)
+    solid_rect_edge_distance(
+        ax + aw * 0.5, ay + ah * 0.5, aw * 0.5, ah * 0.5,
+        bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
+}
+
+pub fn solid_date_picker_damage_rect(dp: SolidDatePickerState) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, bh) = solid_date_picker_bounds(dp)
+    let pad: f32 = dp.damage_pad_px
+    if dp.cfg.style == SOLID_DATE_PICKER_STYLE_COMPACT && (dp.open || dp.open_spring.value > 0.01) {
+        let (_px, _py, pw, ph) = solid_date_picker_popover_rect(dp)
+        (bx - pad, by - pad, max_f32(bw, pw) + pad * 2.0, bh + SOLID_DATE_PICKER_POPOVER_GAP_PX + ph + pad * 2.0)
+    } else {
+        (bx - pad, by - pad, bw + pad * 2.0, bh + pad * 2.0)
+    }
+}
+
+pub fn is_solid_date_picker_animating(dp: SolidDatePickerState) -> bool {
+    vitro_spike.spring.is_moving(dp.open_spring) ||
+    vitro_spike.spring.is_moving(dp.month_slide_spring) ||
+    vitro_spike.spring.is_moving(dp.selection_x_spring) ||
+    vitro_spike.spring.is_moving(dp.selection_y_spring) ||
+    vitro_spike.spring.is_moving(dp.hover_spring) ||
+    vitro_spike.spring.is_moving(dp.press_spring) ||
+    vitro_spike.spring.is_moving(dp.focus_spring)
+}
+
+fn adjust_active_field(mut dp: SolidDatePickerState, delta: i32) {
+    if dp.active_field == SOLID_DATE_FIELD_YEAR {
+        dp.cfg.year = clamp_i32(dp.cfg.year + delta, dp.cfg.min_year, dp.cfg.max_year)
+    } else if dp.active_field == SOLID_DATE_FIELD_MONTH {
+        let nm = dp.cfg.month + delta
+        dp.cfg.month = if nm < 1 { 12 } else if nm > 12 { 1 } else { nm }
+    } else if dp.active_field == SOLID_DATE_FIELD_DAY {
+        let dim = days_in_month(dp.cfg.year, dp.cfg.month)
+        let nd = dp.cfg.day + delta
+        dp.cfg.day = if nd < 1 { dim } else if nd > dim { 1 } else { nd }
+    } else if dp.active_field == SOLID_DATE_FIELD_HOUR {
+        let nh = (dp.cfg.hour + delta + 24) % 24
+        dp.cfg.hour = nh
+    } else if dp.active_field == SOLID_DATE_FIELD_MINUTE {
+        let nm = (dp.cfg.minute + delta + 60) % 60
+        dp.cfg.minute = nm
+    }
+    clamp_date_cfg(mut dp)
+    dp.view_year = dp.cfg.year
+    dp.view_month = dp.cfg.month
+    dp.just_changed = true
+}
+
+// Compute interactive footer time-stepper hit rects inside calendar panel (cx, cy, cw, ch)
+fn cal_time_stepper_rects(dp: SolidDatePickerState, cx: f32, cy: f32, cw: f32, ch: f32) -> (f32, f32, f32, f32, f32, f32) {
+    let foot_y = cy + ch - 34.0
+    let ampm_w: f32 = if dp.cfg.use_24h { 0.0 } else { 32.0 }
+    let ampm_x = cx + cw - 12.0 - ampm_w
+    let min_plus_x = ampm_x - (if dp.cfg.use_24h { 0.0 } else { 4.0 }) - 20.0
+    let min_minus_x = min_plus_x - 26.0 - 20.0
+    let hr_plus_x = min_minus_x - 10.0 - 20.0
+    let hr_minus_x = hr_plus_x - 26.0 - 20.0
+    (hr_minus_x, hr_plus_x, min_minus_x, min_plus_x, ampm_x, foot_y)
+}
+
+pub fn update_solid_date_picker(mut dp: SolidDatePickerState, inp: vitro_spike.host.VitroInput) -> bool {
+    let env_c = dp.env.clone()
+    update_solid_date_picker_with_env(mut dp, inp, env_c)
+}
+
+pub fn update_solid_date_picker_with_env(
+    mut dp: SolidDatePickerState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) -> bool {
+    dp.env = env
+    dp.just_changed = false
+
+    let (bx, by, bw, bh) = solid_date_picker_bounds(dp)
+    let hit_pad_y = max_f32((SOLID_DATE_PICKER_MIN_HIT_TARGET_PX - bh) * 0.5, 0.0)
+    let over_main = pt_in_rect(inp.mouse_x, inp.mouse_y, bx, by - hit_pad_y, bw, bh + hit_pad_y * 2.0)
+    let show_cal = dp.cfg.style == SOLID_DATE_PICKER_STYLE_GRAPHICAL || (dp.cfg.style == SOLID_DATE_PICKER_STYLE_COMPACT && dp.open)
+    let (cx, cy, cw, ch) = if dp.cfg.style == SOLID_DATE_PICKER_STYLE_GRAPHICAL {
+        (bx, by, bw, bh)
+    } else {
+        solid_date_picker_popover_rect(dp)
+    }
+    let over_cal = show_cal && pt_in_rect(inp.mouse_x, inp.mouse_y, cx, cy, cw, ch)
+
+    if over_main {
+            }
+
+    dp.hovered = over_main && !dp.cfg.disabled
+    dp.hovered_day = -1
+    dp.hovered_nav = -1
+
+    let changed = false
+    if !dp.cfg.disabled {
+        // Field style trailing stepper hit-testing
+        if dp.cfg.style == SOLID_DATE_PICKER_STYLE_FIELD && over_main {
+            let st_w: f32 = 24.0
+            let st_x = if dp.rtl { bx + 6.0 } else { bx + bw - 6.0 - st_w }
+            let half_h = bh * 0.5
+            if pt_in_rect(inp.mouse_x, inp.mouse_y, st_x, by, st_w, half_h) {
+                dp.hovered_nav = 8 // field+
+            } else if pt_in_rect(inp.mouse_x, inp.mouse_y, st_x, by + half_h, st_w, half_h) {
+                dp.hovered_nav = 9 // field-
+            }
+        }
+
+        // Calendar grid, header & footer time stepper hit-testing
+        if over_cal {
+            let prev_x = if dp.rtl { cx + cw - 42.0 } else { cx + cw - 74.0 }
+            let next_x = if dp.rtl { cx + cw - 74.0 } else { cx + cw - 42.0 }
+            let nav_y = cy + 12.0
+            let (hm_x, hp_x, mm_x, mp_x, ap_x, foot_y) = cal_time_stepper_rects(dp, cx, cy, cw, ch)
+            if pt_in_rect(inp.mouse_x, inp.mouse_y, prev_x, nav_y, 28.0, 28.0) {
+                dp.hovered_nav = 0
+            } else if pt_in_rect(inp.mouse_x, inp.mouse_y, next_x, nav_y, 28.0, 28.0) {
+                dp.hovered_nav = 1
+            } else if dp.cfg.show_today_button && pt_in_rect(inp.mouse_x, inp.mouse_y, cx + 12.0, foot_y, 58.0, 24.0) {
+                dp.hovered_nav = 2
+            } else if dp.cfg.displayed_components != SOLID_DATE_COMPONENTS_DATE && pt_in_rect(inp.mouse_x, inp.mouse_y, hp_x, foot_y, 20.0, 24.0) {
+                dp.hovered_nav = 3 // hour+
+            } else if dp.cfg.displayed_components != SOLID_DATE_COMPONENTS_DATE && pt_in_rect(inp.mouse_x, inp.mouse_y, hm_x, foot_y, 20.0, 24.0) {
+                dp.hovered_nav = 4 // hour-
+            } else if dp.cfg.displayed_components != SOLID_DATE_COMPONENTS_DATE && pt_in_rect(inp.mouse_x, inp.mouse_y, mp_x, foot_y, 20.0, 24.0) {
+                dp.hovered_nav = 5 // min+
+            } else if dp.cfg.displayed_components != SOLID_DATE_COMPONENTS_DATE && pt_in_rect(inp.mouse_x, inp.mouse_y, mm_x, foot_y, 20.0, 24.0) {
+                dp.hovered_nav = 6 // min-
+            } else if dp.cfg.displayed_components != SOLID_DATE_COMPONENTS_DATE && !dp.cfg.use_24h && pt_in_rect(inp.mouse_x, inp.mouse_y, ap_x, foot_y, 32.0, 24.0) {
+                dp.hovered_nav = 7 // am/pm
+            } else {
+                let grid_x = cx + 14.0
+                let grid_y = cy + 72.0
+                let cell_w = (cw - 28.0) / 7.0
+                let cell_h: f32 = 34.0
+                if pt_in_rect(inp.mouse_x, inp.mouse_y, grid_x, grid_y, cw - 28.0, cell_h * 6.0) {
+                    let raw_col = ((inp.mouse_x - grid_x) / cell_w).to_i64().to_i32()
+                    let col = if dp.rtl { 6 - raw_col } else { raw_col }
+                    let row = ((inp.mouse_y - grid_y) / cell_h).to_i64().to_i32()
+                    let lead = cal_leading_offset(dp.view_year, dp.view_month, dp.cfg.first_weekday)
+                    let day_num = row * 7 + col - lead + 1
+                    let dim = days_in_month(dp.view_year, dp.view_month)
+                    if day_num >= 1 && day_num <= dim {
+                        dp.hovered_day = day_num
+                    }
+                }
+            }
+        }
+
+        if inp.mouse_just_pressed != 0 {
+            if over_main || over_cal {
+                dp.focused = true
+                if dp.cfg.style == SOLID_DATE_PICKER_STYLE_COMPACT && over_main {
+                    dp.pressed = true
+                } else if over_cal {
+                    if dp.hovered_nav == 0 {
+                        solid_date_picker_prev_month(mut dp)
+                    } else if dp.hovered_nav == 1 {
+                        solid_date_picker_next_month(mut dp)
+                    } else if dp.hovered_nav == 2 {
+                        solid_date_picker_select_today(mut dp)
+                        changed = true
+                    } else if dp.hovered_nav == 3 {
+                        solid_date_picker_set_time(mut dp, (dp.cfg.hour + 1) % 24, dp.cfg.minute)
+                        changed = true
+                    } else if dp.hovered_nav == 4 {
+                        solid_date_picker_set_time(mut dp, (dp.cfg.hour + 23) % 24, dp.cfg.minute)
+                        changed = true
+                    } else if dp.hovered_nav == 5 {
+                        solid_date_picker_set_time(mut dp, dp.cfg.hour, (dp.cfg.minute + 1) % 60)
+                        changed = true
+                    } else if dp.hovered_nav == 6 {
+                        solid_date_picker_set_time(mut dp, dp.cfg.hour, (dp.cfg.minute + 59) % 60)
+                        changed = true
+                    } else if dp.hovered_nav == 7 {
+                        solid_date_picker_set_time(mut dp, (dp.cfg.hour + 12) % 24, dp.cfg.minute)
+                        changed = true
+                    } else if dp.hovered_day > 0 {
+                        solid_date_picker_set_date(mut dp, dp.view_year, dp.view_month, dp.hovered_day)
+                        changed = true
+                    }
+                } else if dp.cfg.style == SOLID_DATE_PICKER_STYLE_FIELD && over_main {
+                    if dp.hovered_nav == 8 {
+                        adjust_active_field(mut dp, 1)
+                        changed = true
+                    } else if dp.hovered_nav == 9 {
+                        adjust_active_field(mut dp, -1)
+                        changed = true
+                    } else {
+                        let inner_x = if dp.rtl { bx + 34.0 } else { bx + 10.0 }
+                        let inner_w = max_f32(bw - 44.0, 40.0)
+                        let rel = clamp_f32((inp.mouse_x - inner_x) / inner_w, 0.0, 0.99)
+                        if dp.cfg.displayed_components == SOLID_DATE_COMPONENTS_DATE {
+                            dp.active_field = (rel * 3.0).to_i64().to_i32()
+                        } else if dp.cfg.displayed_components == SOLID_DATE_COMPONENTS_HOUR_MINUTE {
+                            dp.active_field = SOLID_DATE_FIELD_HOUR + (rel * 2.0).to_i64().to_i32()
+                        } else {
+                            dp.active_field = (rel * 5.0).to_i64().to_i32()
+                        }
+                    }
+                }
+            } else {
+                dp.focused = false
+                dp.open = false
+            }
+        }
+
+        if inp.mouse_just_released != 0 {
+            if dp.pressed {
+                dp.pressed = false
+                if dp.cfg.style == SOLID_DATE_PICKER_STYLE_COMPACT && over_main {
+                    dp.open = !dp.open
+                }
+            }
+        }
+
+        // Keyboard navigation when focused
+        if dp.focused {
+            if dp.cfg.style == SOLID_DATE_PICKER_STYLE_FIELD {
+                if inp.key_right != 0 {
+                    dp.active_field = (dp.active_field + 1) % 5
+                } else if inp.key_left != 0 {
+                    dp.active_field = (dp.active_field + 4) % 5
+                } else if inp.key_up != 0 {
+                    adjust_active_field(mut dp, 1)
+                    changed = true
+                } else if inp.key_down != 0 {
+                    adjust_active_field(mut dp, -1)
+                    changed = true
+                } else if inp.key_escape != 0 {
+                    dp.focused = false
+                }
+            } else {
+                if inp.key_right != 0 {
+                    let delta = if dp.rtl { -1 } else { 1 }
+                    dp.active_field = SOLID_DATE_FIELD_DAY
+                    adjust_active_field(mut dp, delta)
+                    changed = true
+                } else if inp.key_left != 0 {
+                    let delta = if dp.rtl { 1 } else { -1 }
+                    dp.active_field = SOLID_DATE_FIELD_DAY
+                    adjust_active_field(mut dp, delta)
+                    changed = true
+                } else if inp.key_down != 0 {
+                    dp.active_field = SOLID_DATE_FIELD_DAY
+                    adjust_active_field(mut dp, 7)
+                    changed = true
+                } else if inp.key_up != 0 {
+                    dp.active_field = SOLID_DATE_FIELD_DAY
+                    adjust_active_field(mut dp, -7)
+                    changed = true
+                } else if inp.key_enter != 0 || inp.key_activate != 0 {
+                    if dp.cfg.style == SOLID_DATE_PICKER_STYLE_COMPACT {
+                        dp.open = !dp.open
+                    }
+                } else if inp.key_escape != 0 {
+                    if dp.open { dp.open = false } else { dp.focused = false }
+                }
+            }
+        }
+    }
+
+    // Target LiquidLens cell coordinates for selected day
+    let lead = cal_leading_offset(dp.view_year, dp.view_month, dp.cfg.first_weekday)
+    let sel_col = ((lead + dp.cfg.day - 1) % 7).to_f32()
+    let sel_row = ((lead + dp.cfg.day - 1) / 7).to_f32()
+
+    let dt = clamp_f32(inp.dt_sec, 0.001, 0.05)
+    vitro_spike.spring.retune_accessible(mut dp.open_spring, 0.30, 0.15, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut dp.month_slide_spring, 0.32, 0.10, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut dp.selection_x_spring, 0.24, 0.20, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut dp.selection_y_spring, 0.24, 0.20, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut dp.hover_spring, 0.20, 0.14, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut dp.press_spring, 0.16, 0.24, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut dp.focus_spring, 0.26, 0.0, env.reduce_motion)
+
+    vitro_spike.spring.retarget(mut dp.open_spring, if dp.open { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut dp.selection_x_spring, sel_col)
+    vitro_spike.spring.retarget(mut dp.selection_y_spring, sel_row)
+    vitro_spike.spring.retarget(mut dp.hover_spring, if dp.hovered { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut dp.press_spring, if dp.pressed { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut dp.focus_spring, if dp.focused && !dp.cfg.disabled { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut dp.open_spring, dt)
+    vitro_spike.spring.step(mut dp.month_slide_spring, dt)
+    vitro_spike.spring.step(mut dp.selection_x_spring, dt)
+    vitro_spike.spring.step(mut dp.selection_y_spring, dt)
+    vitro_spike.spring.step(mut dp.hover_spring, dt)
+    vitro_spike.spring.step(mut dp.press_spring, dt)
+    vitro_spike.spring.step(mut dp.focus_spring, dt)
+
+    changed
+}
+
+fn draw_solid_calendar_panel(
+    dp: SolidDatePickerState,
+    cx: f32,
+    cy: f32,
+    cw: f32,
+    ch: f32,
+    rad: f32,
+    alpha: f32,
+    tokens: vitro_spike.solid_material.SolidDatePickerTokens,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    if dp.solid_enabled {
+        if tokens.has_shadow && dp.shadow_enabled {
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                cx, cy, cw, ch, rad, 0.18 * alpha, 0.0, dp.cfg.disabled, env,
+                dp.shadow_enabled, dp.shadow_ambient_opacity, dp.shadow_ambient_spread_px,
+                dp.shadow_ambient_offset_y_px, dp.shadow_contact_opacity, dp.shadow_contact_offset_y_px,
+            )
+        }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx, y: cy, w: cw, h: ch, radius: rad,
+            r: tokens.popover_r, g: tokens.popover_g, b: tokens.popover_b, a: tokens.popover_a * alpha,
+            border_px: tokens.border_px,
+            br: tokens.popover_border_r, bg: tokens.popover_border_g, bb: tokens.popover_border_b, ba: tokens.popover_border_a * alpha,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if tokens.top_highlight_a > 0.005 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cx + rad * 0.5, y: cy + 1.0, w: max_f32(cw - rad, 4.0), h: 1.0, radius: 0.0,
+                r: 1.0, g: 1.0, b: 1.0, a: tokens.top_highlight_a * alpha,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    let ink_a: f32 = (if dp.cfg.disabled { 0.42 } else if dp.window_active { 0.96 } else { 0.72 }) * alpha
+    let at_min_month = dp.view_year <= dp.cfg.min_year && dp.view_month <= 1
+    let at_max_month = dp.view_year >= dp.cfg.max_year && dp.view_month >= 12
+
+    let hdr_str = "${month_name(dp.view_month)} ${dp.view_year}"
+    let hdr_cap = vitro_spike.font_metrics.text_cap_height_for(dp.font_family, dp.header_scale)
+    let hdr_opt = vitro_spike.font_metrics.text_optical_y_offset_for(dp.font_family, dp.header_scale)
+    let hdr_x = if dp.rtl {
+        let hw_t = vitro_spike.font_metrics.measure_text_width_for(dp.font_family, dp.header_scale, hdr_str)
+        cx + cw - 14.0 - hw_t
+    } else {
+        cx + 14.0
+    }
+    vitro_spike.host.draw_text(hdr_x, cy + 20.0 - hdr_cap * 0.5 + hdr_opt, dp.header_scale, hdr_str, tokens.fg_r, tokens.fg_g, tokens.fg_b, ink_a)
+
+    let nav_y = cy + 8.0
+    let prev_x = if dp.rtl { cx + 44.0 } else { cx + cw - 68.0 }
+    let next_x = if dp.rtl { cx + 14.0 } else { cx + cw - 38.0 }
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: prev_x, y: nav_y, w: 26.0, h: 24.0, radius: 6.0,
+        r: tokens.pill_r, g: tokens.pill_g, b: tokens.pill_b,
+        a: (if at_min_month { 0.40 } else { tokens.pill_a }) * alpha,
+        border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+        br: tokens.pill_border_r, bg: tokens.pill_border_g, bb: tokens.pill_border_b, ba: tokens.pill_border_a * alpha,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    let lt_w = vitro_spike.font_metrics.measure_text_width_for(dp.font_family, 0.96, "<")
+    let lt_h = vitro_spike.font_metrics.text_cap_height_for(dp.font_family, 0.96)
+    let lt_o = vitro_spike.font_metrics.text_optical_y_offset_for(dp.font_family, 0.96)
+    vitro_spike.host.draw_text(prev_x + (26.0 - lt_w) * 0.5, nav_y + (24.0 - lt_h) * 0.5 + lt_o, 0.96, "<", tokens.accent_r, tokens.accent_g, tokens.accent_b, if at_min_month { ink_a * 0.35 } else { ink_a })
+
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: next_x, y: nav_y, w: 26.0, h: 24.0, radius: 6.0,
+        r: tokens.pill_r, g: tokens.pill_g, b: tokens.pill_b,
+        a: (if at_max_month { 0.40 } else { tokens.pill_a }) * alpha,
+        border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+        br: tokens.pill_border_r, bg: tokens.pill_border_g, bb: tokens.pill_border_b, ba: tokens.pill_border_a * alpha,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    vitro_spike.host.draw_text(next_x + (26.0 - lt_w) * 0.5, nav_y + (24.0 - lt_h) * 0.5 + lt_o, 0.96, ">", tokens.accent_r, tokens.accent_g, tokens.accent_b, if at_max_month { ink_a * 0.35 } else { ink_a })
+
+    let grid_x = cx + 10.0
+    let grid_w = cw - 20.0
+    let cell_w = grid_w / 7.0
+    let wk_y = cy + 40.0
+    for col in 0..7 {
+        let dow = (dp.cfg.first_weekday + col.to_i32()) % 7
+        let vis_col = if dp.rtl { 6 - col } else { col }
+        let wlbl = weekday_short(dow)
+        let ww = vitro_spike.font_metrics.measure_text_width_for(dp.font_family, 0.78, wlbl)
+        vitro_spike.host.draw_text(grid_x + vis_col.to_f32() * cell_w + (cell_w - ww) * 0.5, wk_y, 0.78, wlbl, tokens.sub_r, tokens.sub_g, tokens.sub_b, ink_a * 0.80)
+    }
+
+    let grid_y = cy + 58.0
+    let cell_h: f32 = 32.0
+    vitro_spike.host.VitroHost.set_ui_clip(grid_x - 2.0, grid_y - 2.0, grid_w + 4.0, cell_h * 6.0 + 4.0)
+    let slide_dx: f32 = if env.reduce_motion { 0.0 } else { dp.month_slide_spring.value * grid_w * 0.28 }
+
+    let first_dow = day_of_week(dp.view_year, dp.view_month, 1)
+    let offset = (first_dow - dp.cfg.first_weekday + 7) % 7
+    let dim = days_in_month(dp.view_year, dp.view_month)
+    let prev_y = if dp.view_month == 1 { dp.view_year - 1 } else { dp.view_year }
+    let prev_m = if dp.view_month == 1 { 12 } else { dp.view_month - 1 }
+    let prev_dim = days_in_month(prev_y, prev_m)
+
+    let sel_in_view = dp.view_year == dp.cfg.year && dp.view_month == dp.cfg.month
+    if sel_in_view {
+        let vis_sx = if dp.rtl { 6.0 - dp.selection_x_spring.value } else { dp.selection_x_spring.value }
+        let scx = grid_x + vis_sx * cell_w + (cell_w - 28.0) * 0.5 + slide_dx
+        let scy = grid_y + dp.selection_y_spring.value * cell_h + (cell_h - 28.0) * 0.5
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: scx, y: scy, w: 28.0, h: 28.0, radius: 14.0,
+            r: tokens.sel_r, g: tokens.sel_g, b: tokens.sel_b, a: tokens.sel_a * alpha,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    for slot in 0..42 {
+        let row = slot / 7
+        let col = slot % 7
+        let vis_col = if dp.rtl { 6 - col } else { col }
+        let cell_x = grid_x + vis_col.to_f32() * cell_w + slide_dx
+        let cell_y = grid_y + row.to_f32() * cell_h
+        let day_num = slot.to_i32() - offset + 1
+        if day_num < 1 || day_num > dim {
+            let ov_day = if day_num < 1 { prev_dim + day_num } else { day_num - dim }
+            let dstr = "${ov_day}"
+            let dw = vitro_spike.font_metrics.measure_text_width_for(dp.font_family, dp.day_cell_scale * 0.92, dstr)
+            let dh = vitro_spike.font_metrics.text_cap_height_for(dp.font_family, dp.day_cell_scale * 0.92)
+            let doff = vitro_spike.font_metrics.text_optical_y_offset_for(dp.font_family, dp.day_cell_scale * 0.92)
+            vitro_spike.host.draw_text(cell_x + (cell_w - dw) * 0.5, cell_y + (cell_h - dh) * 0.5 + doff, dp.day_cell_scale * 0.92, dstr, tokens.muted_r, tokens.muted_g, tokens.muted_b, ink_a * 0.55)
+            continue
+        }
+        let is_sel = sel_in_view && day_num == dp.cfg.day
+        let is_today = dp.view_year == dp.today_year && dp.view_month == dp.today_month && day_num == dp.today_day
+        let is_hov = day_num == dp.hovered_day && !is_sel
+        if is_hov && !dp.cfg.disabled {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cell_x + (cell_w - 28.0) * 0.5, y: cell_y + (cell_h - 28.0) * 0.5,
+                w: 28.0, h: 28.0, radius: 14.0,
+                r: tokens.hover_r, g: tokens.hover_g, b: tokens.hover_b, a: tokens.hover_a * 1.8 * alpha,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        if is_today && !is_sel {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cell_x + (cell_w - 28.0) * 0.5, y: cell_y + (cell_h - 28.0) * 0.5,
+                w: 28.0, h: 28.0, radius: 14.0,
+                r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                border_px: 1.5, br: tokens.today_ring_r, bg: tokens.today_ring_g, bb: tokens.today_ring_b, ba: tokens.today_ring_a * alpha,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let dstr = "${day_num}"
+        let dw = vitro_spike.font_metrics.measure_text_width_for(dp.font_family, dp.day_cell_scale, dstr)
+        let dh = vitro_spike.font_metrics.text_cap_height_for(dp.font_family, dp.day_cell_scale)
+        let doff = vitro_spike.font_metrics.text_optical_y_offset_for(dp.font_family, dp.day_cell_scale)
+        let (dr, dg, db) = if is_sel { (tokens.sel_fg_r, tokens.sel_fg_g, tokens.sel_fg_b) } else if is_today { (tokens.accent_r, tokens.accent_g, tokens.accent_b) } else { (tokens.fg_r, tokens.fg_g, tokens.fg_b) }
+        vitro_spike.host.draw_text(cell_x + (cell_w - dw) * 0.5, cell_y + (cell_h - dh) * 0.5 + doff, dp.day_cell_scale, dstr, dr, dg, db, ink_a)
+    }
+    vitro_spike.host.VitroHost.clear_ui_clip()
+
+    let foot_y = cy + ch - 40.0
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: cx + 10.0, y: foot_y - 4.0, w: cw - 20.0, h: 1.0, radius: 0.0,
+        r: tokens.div_r, g: tokens.div_g, b: tokens.div_b, a: tokens.div_a * alpha,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    if dp.cfg.show_today_button {
+        let tx = if dp.rtl { cx + cw - 70.0 } else { cx + 12.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: tx, y: foot_y + 4.0, w: 58.0, h: 24.0, radius: 6.0,
+            r: tokens.pill_r, g: tokens.pill_g, b: tokens.pill_b, a: tokens.pill_a * alpha,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: tokens.pill_border_r, bg: tokens.pill_border_g, bb: tokens.pill_border_b, ba: tokens.pill_border_a * alpha,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let t_lbl = dp.today_button_label.clone()
+        let tw = vitro_spike.font_metrics.measure_text_width_for(dp.font_family, 0.84, t_lbl)
+        let th = vitro_spike.font_metrics.text_cap_height_for(dp.font_family, 0.84)
+        let to = vitro_spike.font_metrics.text_optical_y_offset_for(dp.font_family, 0.84)
+        vitro_spike.host.draw_text(tx + (58.0 - tw) * 0.5, foot_y + 4.0 + (24.0 - th) * 0.5 + to, 0.84, t_lbl, tokens.accent_r, tokens.accent_g, tokens.accent_b, ink_a)
+    }
+    if dp.cfg.displayed_components != SOLID_DATE_COMPONENTS_DATE {
+        let tstr = solid_date_picker_formatted_time(dp)
+        let tw = vitro_spike.font_metrics.measure_text_width_for(dp.font_family, 0.90, tstr)
+        let th = vitro_spike.font_metrics.text_cap_height_for(dp.font_family, 0.90)
+        let to = vitro_spike.font_metrics.text_optical_y_offset_for(dp.font_family, 0.90)
+        let pill_w = max_f32(tw + 20.0, 74.0)
+        let px = if dp.rtl { cx + 12.0 } else { cx + cw - 12.0 - pill_w }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: px, y: foot_y + 4.0, w: pill_w, h: 24.0, radius: 6.0,
+            r: tokens.pill_r, g: tokens.pill_g, b: tokens.pill_b, a: tokens.pill_a * alpha,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: tokens.pill_border_r, bg: tokens.pill_border_g, bb: tokens.pill_border_b, ba: tokens.pill_border_a * alpha,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.draw_text(px + (pill_w - tw) * 0.5, foot_y + 4.0 + (24.0 - th) * 0.5 + to, 0.90, tstr, tokens.fg_r, tokens.fg_g, tokens.fg_b, ink_a)
+    }
+}
+
+pub fn draw_solid_date_picker(
+    dp: SolidDatePickerState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_date_picker_with_env(dp, dp.env, mut reg)
+}
+
+pub fn draw_solid_date_picker_with_env(
+    dp: SolidDatePickerState,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let (bx, by, bw, bh) = solid_date_picker_bounds(dp)
+    let rad = clamp_f32(dp.cfg.corner_radius, 4.0, 20.0)
+    let hov = clamp_f32(dp.hover_spring.value, 0.0, 1.0)
+    let prs = clamp_f32(dp.press_spring.value, 0.0, 1.0)
+    let foc = clamp_f32(dp.focus_spring.value, 0.0, 1.0)
+    let open_t = clamp_f32(dp.open_spring.value, 0.0, 1.0)
+
+    let tokens = vitro_spike.solid_material.resolve_solid_date_picker_tokens(
+        dp.cfg.solid_variant,
+        dp.use_custom_tint,
+        dp.custom_tint_r,
+        dp.custom_tint_g,
+        dp.custom_tint_b,
+        dp.cfg.border_width_px,
+        dp.cfg.border_opacity,
+        dp.cfg.top_highlight_alpha,
+        dp.window_active,
+        dp.cfg.disabled,
+        env,
+    )
+    let is_prominent = dp.cfg.solid_variant == vitro_spike.solid_material.SOLID_DATE_PICKER_PROMINENT
+    let ink_a: f32 = if dp.cfg.disabled { 0.40 } else if dp.window_active { 0.96 } else { 0.72 }
+
+    vitro_spike.meta.register_node(mut reg, dp.id, "SolidDatePicker", bx, by, bw, bh)
+
+    if dp.cfg.style == SOLID_DATE_PICKER_STYLE_GRAPHICAL {
+        draw_solid_calendar_panel(dp, bx, by, bw, bh, rad, 1.0, tokens, env)
+        vitro_spike.solid_material.push_solid_focus_ring_tinted(
+            bx, by, bw, bh, rad, foc, tokens.accent_r, tokens.accent_g, tokens.accent_b, is_prominent, env,
+        )
+        return
+    }
+
+    if dp.solid_enabled {
+        if tokens.has_shadow && dp.shadow_enabled {
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                bx, by, bw, bh, rad, hov * 0.22, prs * 0.18, dp.cfg.disabled, env,
+                dp.shadow_enabled, dp.shadow_ambient_opacity, dp.shadow_ambient_spread_px,
+                dp.shadow_ambient_offset_y_px, dp.shadow_contact_opacity, dp.shadow_contact_offset_y_px,
+            )
+        }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bx, y: by, w: bw, h: bh, radius: rad,
+            r: tokens.bg_r, g: tokens.bg_g, b: tokens.bg_b, a: tokens.bg_a,
+            border_px: tokens.border_px,
+            br: tokens.border_r, bg: tokens.border_g, bb: tokens.border_b, ba: tokens.border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if tokens.top_highlight_a > 0.005 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: bx + rad * 0.5, y: by + 1.0, w: max_f32(bw - rad, 4.0), h: 1.0, radius: 0.0,
+                r: 1.0, g: 1.0, b: 1.0, a: tokens.top_highlight_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+    vitro_spike.solid_material.push_solid_focus_ring_tinted(
+        bx, by, bw, bh, rad, foc, tokens.accent_r, tokens.accent_g, tokens.accent_b, is_prominent, env,
+    )
+
+    if dp.cfg.style == SOLID_DATE_PICKER_STYLE_COMPACT {
+        let d_str = solid_date_picker_formatted_date(dp)
+        let t_str = solid_date_picker_formatted_time(dp)
+        let cap_h = vitro_spike.font_metrics.text_cap_height_for(dp.font_family, 0.96)
+        let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(dp.font_family, 0.96)
+        let inner_h = max_f32(bh - 10.0, 22.0)
+        let inner_y = by + (bh - inner_h) * 0.5
+        let inner_rad = vitro_spike.solid_material.solid_concentric_inner_radius(rad, 5.0, 6.0)
+
+        if dp.label.len() > 0 {
+            let lbl_x = if dp.rtl {
+                let lw = vitro_spike.font_metrics.measure_text_width_for(dp.font_family, dp.label_scale, dp.label)
+                bx + bw - 12.0 - lw
+            } else {
+                bx + 12.0
+            }
+            vitro_spike.host.draw_text(lbl_x, by + (bh - cap_h) * 0.5 + opt_y, dp.label_scale, dp.label, tokens.fg_r, tokens.fg_g, tokens.fg_b, ink_a)
+        }
+
+        let cursor_right = if dp.rtl { bx + 8.0 } else { bx + bw - 8.0 }
+        if dp.cfg.displayed_components != SOLID_DATE_COMPONENTS_DATE {
+            let tw = vitro_spike.font_metrics.measure_text_width_for(dp.font_family, 0.94, t_str)
+            let pw = max_f32(tw + 16.0, 64.0)
+            let px = if dp.rtl { cursor_right } else { cursor_right - pw }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: px, y: inner_y, w: pw, h: inner_h, radius: inner_rad,
+                r: tokens.pill_r, g: tokens.pill_g, b: tokens.pill_b, a: tokens.pill_a,
+                border_px: 1.0, br: tokens.pill_border_r, bg: tokens.pill_border_g, bb: tokens.pill_border_b, ba: tokens.pill_border_a,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.draw_text(px + (pw - tw) * 0.5, inner_y + (inner_h - cap_h) * 0.5 + opt_y, 0.94, t_str, if dp.open { tokens.accent_r } else { tokens.fg_r }, if dp.open { tokens.accent_g } else { tokens.fg_g }, if dp.open { tokens.accent_b } else { tokens.fg_b }, ink_a)
+            cursor_right = if dp.rtl { px + pw + 6.0 } else { px - 6.0 }
+        }
+        if dp.cfg.displayed_components != SOLID_DATE_COMPONENTS_HOUR_MINUTE {
+            let dw = vitro_spike.font_metrics.measure_text_width_for(dp.font_family, 0.94, d_str)
+            let pw = max_f32(dw + 16.0, 88.0)
+            let px = if dp.rtl { cursor_right } else { cursor_right - pw }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: px, y: inner_y, w: pw, h: inner_h, radius: inner_rad,
+                r: tokens.pill_r, g: tokens.pill_g, b: tokens.pill_b, a: tokens.pill_a,
+                border_px: 1.0, br: tokens.pill_border_r, bg: tokens.pill_border_g, bb: tokens.pill_border_b, ba: tokens.pill_border_a,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.draw_text(px + (pw - dw) * 0.5, inner_y + (inner_h - cap_h) * 0.5 + opt_y, 0.94, d_str, if dp.open { tokens.accent_r } else { tokens.fg_r }, if dp.open { tokens.accent_g } else { tokens.fg_g }, if dp.open { tokens.accent_b } else { tokens.fg_b }, ink_a)
+        }
+
+        if open_t > 0.02 {
+            let (px, py, pw, ph) = solid_date_picker_popover_rect(dp)
+            vitro_spike.meta.register_node(mut reg, "${dp.id}_popover", "SolidDatePickerPopover", px, py, pw, ph)
+            draw_solid_calendar_panel(dp, px, py, pw, ph, clamp_f32(rad + 2.0, 10.0, 16.0), open_t, tokens, env)
+        }
+    } else {
+        let y_str = "${dp.cfg.year}"
+        let m_str = if dp.cfg.month < 10 { "0${dp.cfg.month}" } else { "${dp.cfg.month}" }
+        let d_str = if dp.cfg.day < 10 { "0${dp.cfg.day}" } else { "${dp.cfg.day}" }
+        let h_str = if dp.cfg.hour < 10 { "0${dp.cfg.hour}" } else { "${dp.cfg.hour}" }
+        let min_str = if dp.cfg.minute < 10 { "0${dp.cfg.minute}" } else { "${dp.cfg.minute}" }
+        let cap_h = vitro_spike.font_metrics.text_cap_height_for(dp.font_family, 0.96)
+        let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(dp.font_family, 0.96)
+        let seg_y = by + 5.0
+        let seg_h = max_f32(bh - 10.0, 22.0)
+
+        let cx = bx + 10.0
+        let segs_count: i32 = if dp.cfg.displayed_components == SOLID_DATE_COMPONENTS_DATE { 3 } else if dp.cfg.displayed_components == SOLID_DATE_COMPONENTS_HOUR_MINUTE { 2 } else { 5 }
+        for si in 0..segs_count {
+            let field_id = if dp.cfg.displayed_components == SOLID_DATE_COMPONENTS_HOUR_MINUTE { si + 3 } else { si }
+            let txt = match field_id {
+                0 => y_str.clone(),
+                1 => m_str.clone(),
+                2 => d_str.clone(),
+                3 => h_str.clone(),
+                _ => min_str.clone(),
+            }
+            let sw = if field_id == 0 { 44.0f32 } else { 28.0f32 }
+            let is_act = dp.active_field == field_id
+            if is_act {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: cx, y: seg_y, w: sw, h: seg_h, radius: 5.0,
+                    r: tokens.sel_r, g: tokens.sel_g, b: tokens.sel_b, a: tokens.sel_a,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+            let tw = vitro_spike.font_metrics.measure_text_width_for(dp.font_family, 0.96, txt)
+            let (tr, tg, tb) = if is_act { (tokens.sel_fg_r, tokens.sel_fg_g, tokens.sel_fg_b) } else { (tokens.fg_r, tokens.fg_g, tokens.fg_b) }
+            vitro_spike.host.draw_text(cx + (sw - tw) * 0.5, seg_y + (seg_h - cap_h) * 0.5 + opt_y, 0.96, txt, tr, tg, tb, ink_a)
+            cx = cx + sw + 2.0
+            if field_id == 0 || field_id == 1 {
+                vitro_spike.host.draw_text(cx, seg_y + (seg_h - cap_h) * 0.5 + opt_y, 0.96, "/", tokens.sub_r, tokens.sub_g, tokens.sub_b, ink_a * 0.70)
+                cx = cx + 8.0
+            } else if field_id == 2 && dp.cfg.displayed_components == SOLID_DATE_COMPONENTS_BOTH {
+                cx = cx + 8.0
+            } else if field_id == 3 {
+                vitro_spike.host.draw_text(cx, seg_y + (seg_h - cap_h) * 0.5 + opt_y, 0.96, ":", tokens.sub_r, tokens.sub_g, tokens.sub_b, ink_a * 0.70)
+                cx = cx + 7.0
+            }
+        }
+        let st_w: f32 = 22.0
+        let st_x = bx + bw - st_w - 6.0
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: st_x, y: seg_y, w: st_w, h: seg_h, radius: 5.0,
+            r: tokens.pill_r, g: tokens.pill_g, b: tokens.pill_b, a: tokens.pill_a,
+            border_px: 1.0, br: tokens.pill_border_r, bg: tokens.pill_border_g, bb: tokens.pill_border_b, ba: tokens.pill_border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.draw_text(st_x + 7.0, seg_y + 2.0, 0.70, "^", tokens.fg_r, tokens.fg_g, tokens.fg_b, ink_a)
+        vitro_spike.host.draw_text(st_x + 7.0, seg_y + seg_h * 0.5, 0.70, "v", tokens.fg_r, tokens.fg_g, tokens.fg_b, ink_a)
+    }
+}
+
+// --- Unity-Style SolidDatePickerEditorProps Bridges & Studio Preview Factory ---
+
+pub fn default_solid_date_picker_preview() -> SolidDatePickerState {
+    solid_date_picker_new("solid_date_picker_preview", "Schedule", 40.0, 40.0, SOLID_DATE_PICKER_STYLE_GRAPHICAL, 0)
+}
+
+pub fn solid_date_picker_to_editor_props(dp: SolidDatePickerState) -> vitro_spike.meta.SolidDatePickerEditorProps {
+    vitro_spike.meta.SolidDatePickerEditorProps {
+        width: dp.cfg.width,
+        height: dp.cfg.height,
+        corner_radius: dp.cfg.corner_radius,
+        calendar_width_px: dp.calendar_width_px,
+        calendar_height_px: dp.calendar_height_px,
+        popover_gap_px: dp.popover_gap_px,
+        year: dp.cfg.year,
+        month: dp.cfg.month,
+        day: dp.cfg.day,
+        hour: dp.cfg.hour,
+        minute: dp.cfg.minute,
+        view_year: dp.view_year,
+        view_month: dp.view_month,
+        min_year: dp.cfg.min_year,
+        max_year: dp.cfg.max_year,
+        style: dp.cfg.style,
+        displayed_components: dp.cfg.displayed_components,
+        use_24h: dp.cfg.use_24h,
+        first_weekday: dp.cfg.first_weekday,
+        show_today_button: dp.cfg.show_today_button,
+        label: dp.label.clone(),
+        today_button_label: dp.today_button_label.clone(),
+        solid_variant: dp.cfg.solid_variant,
+        solid_enabled: dp.solid_enabled,
+        border_width_px: dp.cfg.border_width_px,
+        border_opacity: dp.cfg.border_opacity,
+        top_highlight_alpha: dp.cfg.top_highlight_alpha,
+        use_custom_tint: dp.use_custom_tint,
+        custom_tint_r: dp.custom_tint_r,
+        custom_tint_g: dp.custom_tint_g,
+        custom_tint_b: dp.custom_tint_b,
+        font_family: dp.font_family,
+        label_scale: dp.label_scale,
+        header_scale: dp.header_scale,
+        day_cell_scale: dp.day_cell_scale,
+        disabled: dp.cfg.disabled,
+        window_active: dp.window_active,
+        open: dp.open,
+        focused: dp.focused,
+        hovered: dp.hovered,
+        pressed: dp.pressed,
+        active_field: dp.active_field,
+        hovered_day: dp.hovered_day,
+        hovered_nav: dp.hovered_nav,
+        use_custom_springs: dp.use_custom_springs,
+        open_spring_duration: dp.open_spring_duration,
+        open_spring_bounce: dp.open_spring_bounce,
+        month_slide_duration: dp.month_slide_duration,
+        month_slide_bounce: dp.month_slide_bounce,
+        selection_spring_duration: dp.selection_spring_duration,
+        selection_spring_bounce: dp.selection_spring_bounce,
+        hover_spring_duration: dp.hover_spring_duration,
+        hover_spring_bounce: dp.hover_spring_bounce,
+        press_spring_duration: dp.press_spring_duration,
+        press_spring_bounce: dp.press_spring_bounce,
+        focus_spring_duration: dp.focus_spring_duration,
+        focus_spring_bounce: dp.focus_spring_bounce,
+        shadow_enabled: dp.shadow_enabled,
+        shadow_ambient_opacity: dp.shadow_ambient_opacity,
+        shadow_ambient_spread_px: dp.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: dp.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: dp.shadow_contact_opacity,
+        shadow_contact_offset_y_px: dp.shadow_contact_offset_y_px,
+        rtl: dp.rtl,
+        backdrop_luma: dp.env.backdrop_luma,
+        reduce_transparency: dp.env.reduce_transparency,
+        increase_contrast: dp.env.increase_contrast,
+        reduce_motion: dp.env.reduce_motion,
+        x: dp.x,
+        y: dp.y,
+        damage_pad_px: dp.damage_pad_px,
+    }
+}
+
+pub fn solid_date_picker_apply_editor_props(
+    mut dp: SolidDatePickerState,
+    p: vitro_spike.meta.SolidDatePickerEditorProps,
+) {
+    dp.x = p.x
+    dp.y = p.y
+    dp.cfg.width = clamp_f32(p.width, 160.0, 520.0)
+    dp.cfg.height = clamp_f32(p.height, 28.0, 64.0)
+    dp.cfg.corner_radius = clamp_f32(p.corner_radius, 0.0, 24.0)
+    dp.calendar_width_px = clamp_f32(p.calendar_width_px, 240.0, 420.0)
+    dp.calendar_height_px = clamp_f32(p.calendar_height_px, 260.0, 420.0)
+    dp.popover_gap_px = clamp_f32(p.popover_gap_px, 0.0, 20.0)
+    dp.cfg.min_year = clamp_i32(p.min_year, 1900, 2050)
+    dp.cfg.max_year = clamp_i32(p.max_year, dp.cfg.min_year, 2200)
+    solid_date_picker_set_date(mut dp, p.year, p.month, p.day)
+    solid_date_picker_set_time(mut dp, p.hour, p.minute)
+    dp.view_year = clamp_i32(p.view_year, dp.cfg.min_year, dp.cfg.max_year)
+    dp.view_month = clamp_i32(p.view_month, 1, 12)
+    dp.cfg.style = clamp_i32(p.style, 0, 2)
+    dp.cfg.displayed_components = clamp_i32(p.displayed_components, 0, 2)
+    dp.cfg.use_24h = p.use_24h
+    dp.cfg.first_weekday = clamp_i32(p.first_weekday, 0, 6)
+    dp.cfg.show_today_button = p.show_today_button
+    dp.label = p.label.clone()
+    dp.today_button_label = p.today_button_label.clone()
+    set_solid_date_picker_variant(mut dp, p.solid_variant)
+    dp.solid_enabled = p.solid_enabled
+    dp.cfg.border_width_px = clamp_f32(p.border_width_px, 0.0, 4.0)
+    dp.cfg.border_opacity = clamp_f32(p.border_opacity, 0.0, 1.0)
+    dp.cfg.top_highlight_alpha = clamp_f32(p.top_highlight_alpha, 0.0, 0.35)
+    set_solid_date_picker_tint(mut dp, p.use_custom_tint, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+    dp.font_family = clamp_i32(p.font_family, 0, 1)
+    dp.label_scale = clamp_f32(p.label_scale, 0.72, 1.3)
+    dp.header_scale = clamp_f32(p.header_scale, 0.85, 1.4)
+    dp.day_cell_scale = clamp_f32(p.day_cell_scale, 0.75, 1.3)
+    set_solid_date_picker_disabled(mut dp, p.disabled)
+    set_solid_date_picker_window_active(mut dp, p.window_active)
+    dp.open = p.open && dp.cfg.style == SOLID_DATE_PICKER_STYLE_COMPACT && !dp.cfg.disabled
+    dp.focused = p.focused
+    dp.hovered = p.hovered
+    dp.pressed = p.pressed
+    dp.active_field = clamp_i32(p.active_field, 0, 4)
+    dp.hovered_day = p.hovered_day
+    dp.hovered_nav = p.hovered_nav
+    dp.use_custom_springs = p.use_custom_springs
+    dp.open_spring_duration = clamp_f32(p.open_spring_duration, 0.08, 0.60)
+    dp.open_spring_bounce = clamp_f32(p.open_spring_bounce, -0.5, 0.6)
+    dp.month_slide_duration = clamp_f32(p.month_slide_duration, 0.08, 0.60)
+    dp.month_slide_bounce = clamp_f32(p.month_slide_bounce, -0.5, 0.6)
+    dp.selection_spring_duration = clamp_f32(p.selection_spring_duration, 0.08, 0.60)
+    dp.selection_spring_bounce = clamp_f32(p.selection_spring_bounce, -0.5, 0.6)
+    dp.hover_spring_duration = clamp_f32(p.hover_spring_duration, 0.08, 0.60)
+    dp.hover_spring_bounce = clamp_f32(p.hover_spring_bounce, -0.5, 0.6)
+    dp.press_spring_duration = clamp_f32(p.press_spring_duration, 0.08, 0.60)
+    dp.press_spring_bounce = clamp_f32(p.press_spring_bounce, -0.5, 0.6)
+    dp.focus_spring_duration = clamp_f32(p.focus_spring_duration, 0.08, 0.60)
+    dp.focus_spring_bounce = clamp_f32(p.focus_spring_bounce, -0.5, 0.6)
+    dp.shadow_enabled = p.shadow_enabled
+    dp.shadow_ambient_opacity = clamp_f32(p.shadow_ambient_opacity, 0.0, 0.5)
+    dp.shadow_ambient_spread_px = clamp_f32(p.shadow_ambient_spread_px, 0.0, 40.0)
+    dp.shadow_ambient_offset_y_px = clamp_f32(p.shadow_ambient_offset_y_px, 0.0, 24.0)
+    dp.shadow_contact_opacity = clamp_f32(p.shadow_contact_opacity, 0.0, 0.5)
+    dp.shadow_contact_offset_y_px = clamp_f32(p.shadow_contact_offset_y_px, 0.0, 12.0)
+    dp.rtl = p.rtl
+    set_solid_date_picker_env(mut dp, vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    })
+    dp.damage_pad_px = clamp_f32(p.damage_pad_px, 8.0, 64.0)
+    vitro_spike.spring.retarget(mut dp.open_spring, if dp.open { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut dp.focus_spring, if dp.focused { 1.0 } else { 0.0 })
+}
+
+pub fn solid_date_picker_from_editor_props(
+    id: str,
+    p: vitro_spike.meta.SolidDatePickerEditorProps,
+) -> SolidDatePickerState {
+    let dp = solid_date_picker_new(id, p.label, p.x, p.y, p.style, 0)
+    solid_date_picker_apply_editor_props(mut dp, p)
+    dp
+}
+
+pub fn solid_date_picker_get_editor_prop(dp: SolidDatePickerState, key: str) -> f32 {
+    vitro_spike.meta.get_solid_date_picker_editor_prop(solid_date_picker_to_editor_props(dp), key)
+}
+
+pub fn solid_date_picker_set_editor_prop(mut dp: SolidDatePickerState, key: str, val: f32) -> bool {
+    let p = solid_date_picker_to_editor_props(dp)
+    if !vitro_spike.meta.set_solid_date_picker_editor_prop(mut p, key, val) {
+        return false
+    }
+    solid_date_picker_apply_editor_props(mut dp, p)
+    true
+}
+
+pub fn solid_date_picker_get_editor_str(dp: SolidDatePickerState, key: str) -> str {
+    vitro_spike.meta.get_solid_date_picker_editor_str(solid_date_picker_to_editor_props(dp), key)
+}
+
+pub fn solid_date_picker_set_editor_str(mut dp: SolidDatePickerState, key: str, val: str) -> bool {
+    let p = solid_date_picker_to_editor_props(dp)
+    if !vitro_spike.meta.set_solid_date_picker_editor_str(mut p, key, val) {
+        return false
+    }
+    solid_date_picker_apply_editor_props(mut dp, p)
+    true
+}
+
+pub fn solid_date_picker_editor_props_json(dp: SolidDatePickerState) -> str {
+    vitro_spike.meta.dump_solid_date_picker_editor_props_json(solid_date_picker_to_editor_props(dp))
+}
+
+pub fn solid_date_picker_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_date_picker_meta_json()
+}
+
+fn min_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}

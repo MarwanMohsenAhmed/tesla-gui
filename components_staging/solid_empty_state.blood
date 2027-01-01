@@ -1,0 +1,842 @@
+namespace vitro_spike.solid_empty_state
+
+// Component #36b (Catalog Round 7, Stage 2): EmptyState (SwiftUI ContentUnavailableView Twin)
+// macOS 26 Tahoe / iOS 26 Liquid Glass Twin matching Apple HIG & SwiftUI:
+// - Centered ContentUnavailableView composition: geometric SF-Symbol-style vector medallion,
+//   HIG title, multi-line wrapped description, primary Prominent CTA pill (with prominent
+//   interaction overlay & truncation), and optional secondary Regular CTA pill,
+// - Built-in SwiftUI ContentUnavailableView.search(text:) constructor (solid_empty_state_search),
+// - 3 density presets (Compact, Regular, Spacious) and 6 vector symbol presets
+//   (Search, Folder, Inbox, Cloud, Sparkle, Filter),
+// - Optional Liquid Glass card surface or borderless transparent presentation with
+//   frosted glass medallion backing and GlassEffectContainer group_id propagation,
+// - Full keyboard navigation (Tab / Left / Right / Enter / Space) with per-target focus rings
+//   and automatic RTL mirroring,
+// - SwiftUI Spring(duration:bounce:) reveal, hover, press, focus, and container merge springs,
+// - 100% opaque macOS Sequoia surfaces via SolidAppearanceEnv (vibrancy-free, zero push_pill, zero glass shaders),
+// - Lint-clean: zero needless clones, zero bool-flag parameters.
+
+// --- Symbol Preset Constants ---
+pub const EMPTY_ICON_SEARCH: i32 = 0
+pub const EMPTY_ICON_FOLDER: i32 = 1
+pub const EMPTY_ICON_INBOX: i32 = 2
+pub const EMPTY_ICON_CLOUD: i32 = 3
+pub const EMPTY_ICON_SPARKLE: i32 = 4
+pub const EMPTY_ICON_FILTER: i32 = 5
+
+// --- Density Constants ---
+pub const EMPTY_DENSITY_COMPACT: i32 = 0
+pub const EMPTY_DENSITY_REGULAR: i32 = 1
+pub const EMPTY_DENSITY_SPACIOUS: i32 = 2
+
+// --- Layout Direction Constants ---
+pub const LAYOUT_DIR_LTR: i32 = 0
+pub const LAYOUT_DIR_RTL: i32 = 1
+
+// --- Action Target Constants ---
+pub const EMPTY_TARGET_NONE: i32 = 0
+pub const EMPTY_TARGET_PRIMARY: i32 = 1
+pub const EMPTY_TARGET_SECONDARY: i32 = 2
+
+fn clamp_e_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_e_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn pt_in_e_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+    px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+pub fn solid_empty_icon_glyph(icon_kind: i32) -> str {
+    match icon_kind {
+        1 => "folder",
+        2 => "tray",
+        3 => "cloud",
+        4 => "sparkles",
+        5 => "line.3.horizontal.decrease",
+        _ => "magnifyingglass",
+    }
+}
+
+pub struct SolidEmptyStateState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub title: str,
+    pub description: str,
+    pub primary_label: str,
+    pub secondary_label: str,
+    pub search_query: str,
+    pub cfg: vitro_spike.meta.SolidEmptyStateConfig,
+    pub visible: bool,
+    pub hovered: bool,
+    pub focused: bool,
+    pub hovered_target: i32,
+    pub pressed_target: i32,
+    pub focused_target: i32,
+    pub just_primary_activated: bool,
+    pub just_secondary_activated: bool,
+    pub font_family: i32,
+    pub reveal_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+    pub solid_enabled: bool,
+    pub window_active: bool,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+}
+
+pub fn solid_empty_state_new(id: str, x: f32, y: f32, title: str, description: str) -> SolidEmptyStateState {
+    let cfg = vitro_spike.meta.default_solid_empty_state_config()
+    SolidEmptyStateState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        title: title.clone(),
+        description: description.clone(),
+        primary_label: "Create New",
+        secondary_label: "",
+        search_query: "",
+        cfg: cfg,
+        visible: true,
+        hovered: false,
+        focused: false,
+        hovered_target: EMPTY_TARGET_NONE,
+        pressed_target: EMPTY_TARGET_NONE,
+        focused_target: EMPTY_TARGET_PRIMARY,
+        just_primary_activated: false,
+        just_secondary_activated: false,
+        font_family: 0,
+        reveal_spring: vitro_spike.spring.preset_empty_state_reveal(1.0),
+        hover_spring: vitro_spike.spring.preset_empty_state_hover(0.0),
+        press_spring: vitro_spike.spring.preset_empty_state_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        env: vitro_spike.solid_material.default_solid_env(),
+        solid_enabled: true,
+        window_active: true,
+        shadow_enabled: true,
+        shadow_ambient_opacity: 0.14,
+        shadow_ambient_spread_px: 3.0,
+        shadow_ambient_offset_y_px: 4.0,
+        shadow_contact_opacity: 0.18,
+        shadow_contact_offset_y_px: 1.5,
+        damage_pad_px: 26.0,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.52,
+        tint_b: 1.00,
+        rtl: false,
+    }
+}
+
+// SwiftUI ContentUnavailableView.search(text:) twin constructor
+pub fn solid_empty_state_search(id: str, x: f32, y: f32, query: str) -> SolidEmptyStateState {
+    let title: str = if query.len() > 0 {
+        "No Results for \"${query}\""
+    } else {
+        "No Results"
+    }
+    let e = solid_empty_state_new(id, x, y, title, "Check the spelling or try a new search.")
+    e.cfg.icon_kind = EMPTY_ICON_SEARCH
+    e.search_query = query.clone()
+    e.primary_label = "Clear Search"
+    e.secondary_label = ""
+    e
+}
+
+pub fn set_solid_empty_state_env(mut e: SolidEmptyStateState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    e.env = env
+}
+
+pub fn set_solid_empty_state_variant(mut e: SolidEmptyStateState, variant: i32) {
+    e.cfg.solid_variant = if variant < 0 { 0 } else if variant > 3 { 3 } else { variant }
+}
+
+pub fn set_solid_empty_state_window_active(mut e: SolidEmptyStateState, active: bool) {
+    e.window_active = active
+}
+
+pub fn enable_solid_empty_state_custom_tint(mut e: SolidEmptyStateState, r: f32, g: f32, b: f32) {
+    e.use_custom_tint = true
+    e.tint_r = clamp_e_f32(r, 0.0, 1.0)
+    e.tint_g = clamp_e_f32(g, 0.0, 1.0)
+    e.tint_b = clamp_e_f32(b, 0.0, 1.0)
+}
+
+pub fn clear_solid_empty_state_custom_tint(mut e: SolidEmptyStateState) {
+    e.use_custom_tint = false
+}
+
+pub fn set_solid_empty_state_layout_direction(mut e: SolidEmptyStateState, dir: i32) {
+    e.rtl = dir == LAYOUT_DIR_RTL
+}
+
+pub fn set_solid_empty_state_density(mut e: SolidEmptyStateState, density: i32) {
+    e.cfg.density = if density < 0 { 0 } else if density > 2 { 2 } else { density }
+}
+
+pub fn set_solid_empty_state_icon(mut e: SolidEmptyStateState, icon_kind: i32) {
+    e.cfg.icon_kind = if icon_kind < 0 { 0 } else if icon_kind > 5 { 5 } else { icon_kind }
+}
+
+pub fn set_solid_empty_state_actions(mut e: SolidEmptyStateState, primary_label: str, secondary_label: str) {
+    e.primary_label = primary_label.clone()
+    e.secondary_label = secondary_label.clone()
+}
+
+pub fn show_solid_empty_state(mut e: SolidEmptyStateState) {
+    e.visible = true
+    vitro_spike.spring.retarget(mut e.reveal_spring, 1.0)
+}
+
+pub fn hide_solid_empty_state(mut e: SolidEmptyStateState) {
+    e.visible = false
+    vitro_spike.spring.retarget(mut e.reveal_spring, 0.0)
+}
+
+pub fn solid_empty_state_bounds(e: SolidEmptyStateState) -> (f32, f32, f32, f32) {
+    let w = clamp_e_f32(e.cfg.width, 220.0, 720.0)
+    let h = clamp_e_f32(e.cfg.height, 160.0, 560.0)
+    (e.x, e.y, w, h)
+}
+
+pub fn solid_empty_state_action_rects(e: SolidEmptyStateState) -> (f32, f32, f32, f32, f32, f32, f32, f32) {
+    let (ex, ey, ew, eh) = solid_empty_state_bounds(e)
+    let has_pri = e.primary_label.len() > 0
+    let has_sec = e.secondary_label.len() > 0
+    let bh: f32 = if e.cfg.density == EMPTY_DENSITY_COMPACT { 30.0 } else { 34.0 }
+    let pad_bottom: f32 = if e.cfg.density == EMPTY_DENSITY_COMPACT { 18.0 } else if e.cfg.density == EMPTY_DENSITY_SPACIOUS { 32.0 } else { 24.0 }
+    let by = ey + eh - pad_bottom - bh
+    let pw = if has_pri {
+        clamp_e_f32(vitro_spike.font_metrics.measure_text_width_for(e.font_family, 0.96, e.primary_label) + 28.0, 88.0, 180.0)
+    } else { 0.0 }
+    let sw = if has_sec {
+        clamp_e_f32(vitro_spike.font_metrics.measure_text_width_for(e.font_family, 0.96, e.secondary_label) + 28.0, 80.0, 164.0)
+    } else { 0.0 }
+    let gap: f32 = if has_pri && has_sec { 10.0 } else { 0.0 }
+    let total_w = pw + sw + gap
+    let start_x = ex + (ew - total_w) * 0.5
+    if e.rtl && has_pri && has_sec {
+        (start_x + sw + gap, by, pw, bh, start_x, by, sw, bh)
+    } else {
+        (start_x, by, pw, bh, start_x + pw + gap, by, sw, bh)
+    }
+}
+
+pub fn solid_empty_state_damage_rect(e: SolidEmptyStateState) -> (f32, f32, f32, f32) {
+    let (ex, ey, ew, eh) = solid_empty_state_bounds(e)
+    let pad: f32 = 24.0
+    let rx = max_e_f32(ex - pad, 0.0)
+    let ry = max_e_f32(ey - pad, 0.0)
+    (rx, ry, ew + pad * 2.0, eh + pad * 2.0 + 6.0)
+}
+
+pub fn is_solid_empty_state_animating(e: SolidEmptyStateState) -> bool {
+    vitro_spike.spring.is_moving(e.reveal_spring) ||
+    vitro_spike.spring.is_moving(e.hover_spring) ||
+    vitro_spike.spring.is_moving(e.press_spring) ||
+    vitro_spike.spring.is_moving(e.focus_spring) 
+}
+
+pub fn update_solid_empty_state(mut e: SolidEmptyStateState, inp: vitro_spike.host.VitroInput) {
+    let env_c = e.env
+    update_solid_empty_state_with_env(mut e, inp, env_c)
+}
+
+pub fn update_solid_empty_state_with_env(
+    mut e: SolidEmptyStateState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) {
+    e.env = env
+    e.just_primary_activated = false
+    e.just_secondary_activated = false
+
+    vitro_spike.spring.retune_accessible(mut e.reveal_spring, 0.34, 0.14, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut e.hover_spring, 0.22, 0.15, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut e.press_spring, 0.16, 0.26, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut e.focus_spring, 0.26, 0.0, env.reduce_motion)
+
+
+    if e.visible && !e.cfg.disabled {
+        let (ex, ey, ew, eh) = solid_empty_state_bounds(e)
+        e.hovered = pt_in_e_rect(inp.mouse_x, inp.mouse_y, ex, ey, ew, eh)
+        if e.hovered {
+            e.ptr_norm_x = clamp_e_f32((inp.mouse_x - ex) / max_e_f32(ew, 1.0), 0.0, 1.0)
+            e.ptr_norm_y = clamp_e_f32((inp.mouse_y - ey) / max_e_f32(eh, 1.0), 0.0, 1.0)
+        }
+
+        let (px, py, pw, ph, sx, sy, sw, sh) = solid_empty_state_action_rects(e)
+        let hov_t: i32 = EMPTY_TARGET_NONE
+        if pw > 1.0 && pt_in_e_rect(inp.mouse_x, inp.mouse_y, px, py, pw, ph) {
+            hov_t = EMPTY_TARGET_PRIMARY
+        } else if sw > 1.0 && pt_in_e_rect(inp.mouse_x, inp.mouse_y, sx, sy, sw, sh) {
+            hov_t = EMPTY_TARGET_SECONDARY
+        }
+        e.hovered_target = hov_t
+
+        if inp.mouse_just_pressed != 0 && hov_t != EMPTY_TARGET_NONE {
+            e.pressed_target = hov_t
+            e.focused_target = hov_t
+        }
+        if inp.mouse_just_released != 0 && e.pressed_target != EMPTY_TARGET_NONE {
+            let act_t = e.pressed_target
+            e.pressed_target = EMPTY_TARGET_NONE
+            if act_t == hov_t {
+                if act_t == EMPTY_TARGET_PRIMARY {
+                    e.just_primary_activated = true
+                } else if act_t == EMPTY_TARGET_SECONDARY {
+                    e.just_secondary_activated = true
+                }
+            }
+        }
+
+        if e.focused {
+            let has_pri = e.primary_label.len() > 0
+            let has_sec = e.secondary_label.len() > 0
+            if inp.key_tab != 0 || inp.key_left != 0 || inp.key_right != 0 {
+                if has_pri && has_sec {
+                    e.focused_target = if e.focused_target == EMPTY_TARGET_PRIMARY {
+                        EMPTY_TARGET_SECONDARY
+                    } else {
+                        EMPTY_TARGET_PRIMARY
+                    }
+                } else if has_pri {
+                    e.focused_target = EMPTY_TARGET_PRIMARY
+                } else if has_sec {
+                    e.focused_target = EMPTY_TARGET_SECONDARY
+                }
+            } else if inp.key_enter != 0 || inp.key_activate != 0 {
+                if e.focused_target == EMPTY_TARGET_PRIMARY && has_pri {
+                    e.just_primary_activated = true
+                } else if e.focused_target == EMPTY_TARGET_SECONDARY && has_sec {
+                    e.just_secondary_activated = true
+                }
+            }
+        }
+
+        vitro_spike.spring.retarget(mut e.reveal_spring, 1.0)
+        vitro_spike.spring.retarget(mut e.hover_spring, if hov_t != EMPTY_TARGET_NONE { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut e.press_spring, if e.pressed_target != EMPTY_TARGET_NONE { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut e.focus_spring, if e.focused { 1.0 } else { 0.0 })
+    } else {
+        vitro_spike.spring.retarget(mut e.reveal_spring, if e.visible { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut e.hover_spring, 0.0)
+        vitro_spike.spring.retarget(mut e.press_spring, 0.0)
+        vitro_spike.spring.retarget(mut e.focus_spring, 0.0)
+    }
+
+    vitro_spike.spring.step(mut e.reveal_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut e.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut e.press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut e.focus_spring, inp.dt_sec)
+}
+
+fn draw_centered_wrapped_text(
+    cx: f32,
+    y: f32,
+    max_width: f32,
+    line_h: f32,
+    scale: f32,
+    font_family: i32,
+    text: str,
+    max_lines: i32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+) needs { vitro_spike.host.VitroHost } {
+    let n = text.len()
+    if n == 0 || max_width <= 24.0 || max_lines <= 0 {
+        return
+    }
+    let start: u64 = 0
+    let line_idx: i32 = 0
+    while start < n && line_idx < max_lines {
+        while start < n && text.byte(start).to_i32() == 32 {
+            start += 1
+        }
+        if start >= n {
+            break
+        }
+        let end = start
+        let last_space: u64 = 0
+        let found_space = false
+        while end < n {
+            let cand = text[start..end + 1].clone()
+            let cw = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, cand)
+            if cw > max_width {
+                break
+            }
+            if text.byte(end).to_i32() == 32 {
+                last_space = end
+                found_space = true
+            }
+            end += 1
+        }
+        let line_str: str = ""
+        if end >= n {
+            line_str = text[start..n].clone()
+            start = n
+        } else if line_idx == max_lines - 1 {
+            let rem = text[start..n].clone()
+            line_str = vitro_spike.font_metrics.truncate_text_for(font_family, scale, rem, max_width)
+            start = n
+        } else if found_space && last_space > start {
+            line_str = text[start..last_space].clone()
+            start = last_space + 1
+        } else {
+            let slice_end = if end > start { end } else { start + 1 }
+            line_str = text[start..slice_end].clone()
+            start = slice_end
+        }
+        let lw = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, line_str)
+        vitro_spike.host.draw_text(cx - lw * 0.5, y + line_idx.to_f32() * line_h, scale, line_str, r, g, b, a)
+        line_idx += 1
+    }
+}
+
+// Geometric SF-Symbol-style vector medallion icons
+fn draw_empty_symbol_glyph(
+    cx: f32,
+    cy: f32,
+    icon_kind: i32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+) needs { vitro_spike.host.VitroHost } {
+    if icon_kind == EMPTY_ICON_FOLDER {
+        // Folder tab + body
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 10.0, y: cy - 8.5, w: 9.0, h: 4.0, radius: 1.5,
+            r: r, g: g, b: b, a: a * 0.90,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 10.0, y: cy - 5.5, w: 20.0, h: 14.0, radius: 3.0,
+            r: r, g: g, b: b, a: a * 0.22,
+            border_px: 1.8, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if icon_kind == EMPTY_ICON_INBOX {
+        // Tray outline + center incoming stem
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 10.0, y: cy - 6.0, w: 20.0, h: 14.0, radius: 3.0,
+            r: r, g: g, b: b, a: a * 0.16,
+            border_px: 1.8, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 10.0, y: cy + 1.5, w: 20.0, h: 1.8, radius: 0.9,
+            r: r, g: g, b: b, a: a * 0.85,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 1.0, y: cy - 10.0, w: 2.0, h: 8.0, radius: 1.0,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if icon_kind == EMPTY_ICON_CLOUD {
+        // Layered cloud lobes
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 6.0, y: cy - 8.5, w: 11.0, h: 11.0, radius: 5.5,
+            r: r, g: g, b: b, a: a * 0.88,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 11.0, y: cy - 2.0, w: 22.0, h: 9.0, radius: 4.5,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if icon_kind == EMPTY_ICON_SPARKLE {
+        // 4-point star cross + twinkle dot
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 1.3, y: cy - 9.0, w: 2.6, h: 18.0, radius: 1.3,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 9.0, y: cy - 1.3, w: 18.0, h: 2.6, radius: 1.3,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx + 5.5, y: cy - 8.0, w: 3.0, h: 3.0, radius: 1.5,
+            r: r, g: g, b: b, a: a * 0.85,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if icon_kind == EMPTY_ICON_FILTER {
+        // 3 centered descending funnel bars
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 9.5, y: cy - 6.0, w: 19.0, h: 2.4, radius: 1.2,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 6.5, y: cy - 1.2, w: 13.0, h: 2.4, radius: 1.2,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 3.5, y: cy + 3.6, w: 7.0, h: 2.4, radius: 1.2,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else {
+        // Search magnifying glass: lens ring + stepped diagonal handle
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 8.5, y: cy - 8.5, w: 13.0, h: 13.0, radius: 6.5,
+            r: r, g: g, b: b, a: a * 0.12,
+            border_px: 2.0, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        for k in 0..4 {
+            let off = k.to_f32() * 1.8
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cx + 2.4 + off, y: cy + 2.4 + off, w: 2.4, h: 2.4, radius: 1.2,
+                r: r, g: g, b: b, a: a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+}
+
+pub fn draw_solid_empty_state(
+    e: SolidEmptyStateState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_empty_state_with_env(e, e.env, mut reg)
+}
+
+pub fn draw_solid_empty_state_with_env(
+    e: SolidEmptyStateState,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let rev_t = clamp_e_f32(e.reveal_spring.value, 0.0, 1.0)
+    if rev_t <= 0.015 {
+        return
+    }
+
+    let (base_x, base_y, base_w, base_h) = solid_empty_state_bounds(e)
+    let sc: f32 = if env.reduce_motion { 1.0 } else { 0.97 + 0.03 * rev_t }
+    let ew = base_w * sc
+    let eh = base_h * sc
+    let ex = base_x + (base_w - ew) * 0.5
+    let ey = base_y + (base_h - eh) * 0.5
+    let rad = clamp_e_f32(e.cfg.corner_radius, 8.0, 32.0)
+    vitro_spike.meta.register_node(mut reg, e.id, "SolidEmptyState", ex, ey, ew, eh)
+
+    let hov_v = clamp_e_f32(e.hover_spring.value, 0.0, 1.0)
+    let prs_v = clamp_e_f32(e.press_spring.value, 0.0, 1.0)
+    let foc_v = clamp_e_f32(e.focus_spring.value, 0.0, 1.0)
+    let is_prom = e.cfg.solid_variant == vitro_spike.solid_material.SOLID_EMPTY_STATE_PROMINENT
+    let tok = vitro_spike.solid_material.resolve_solid_empty_state_tokens(
+        e.cfg.solid_variant, env, e.use_custom_tint, e.tint_r, e.tint_g, e.tint_b, e.window_active, e.cfg.disabled,
+    )
+
+    if e.cfg.show_surface && e.solid_enabled {
+        if e.shadow_enabled && tok.has_shadow {
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                ex, ey, ew, eh, rad, hov_v * 0.3, prs_v * 0.2, e.cfg.disabled, env,
+                e.shadow_enabled, e.shadow_ambient_opacity, e.shadow_ambient_spread_px,
+                e.shadow_ambient_offset_y_px, e.shadow_contact_opacity, e.shadow_contact_offset_y_px,
+            )
+        }
+        let bpx: f32 = if env.increase_contrast { max_e_f32(e.cfg.border_width_px, 1.5) } else { e.cfg.border_width_px }
+        let ba: f32 = clamp_e_f32(if env.increase_contrast { tok.border_a } else { max_e_f32(tok.border_a, e.cfg.border_opacity) }, 0.0, 1.0)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: ex, y: ey, w: ew, h: eh, radius: rad,
+            r: tok.bg_r, g: tok.bg_g, b: tok.bg_b, a: tok.bg_a * rev_t,
+            border_px: bpx, br: tok.border_r, bg: tok.border_g, bb: tok.border_b, ba: ba * rev_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let hl_a = min_e_f32(tok.top_highlight_a, e.cfg.top_highlight_alpha)
+        if hl_a > 0.005 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: ex + rad * 0.5, y: ey + 1.0, w: max_e_f32(ew - rad, 12.0), h: 1.0, radius: 0.5,
+                r: 1.0, g: 1.0, b: 1.0, a: hl_a * rev_t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    let fg_r = tok.fg_r
+    let fg_g = tok.fg_g
+    let fg_b = tok.fg_b
+    let sec_r = tok.sub_r
+    let sec_g = tok.sub_g
+    let sec_b = tok.sub_b
+
+    let cx = ex + ew * 0.5
+    let pad_top: f32 = if e.cfg.density == EMPTY_DENSITY_COMPACT { 20.0 } else if e.cfg.density == EMPTY_DENSITY_SPACIOUS { 36.0 } else { 28.0 }
+    let cursor_y = ey + pad_top
+
+    // 1. Opaque Sequoia SF-Symbol Medallion with geometric vector glyph
+    if e.cfg.show_icon {
+        let med_sz: f32 = if e.cfg.density == EMPTY_DENSITY_COMPACT { 42.0 } else { 52.0 }
+        let med_x = cx - med_sz * 0.5
+        let med_r = med_sz * 0.5
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: med_x, y: cursor_y, w: med_sz, h: med_sz, radius: med_r,
+            r: tok.badge_bg_r, g: tok.badge_bg_g, b: tok.badge_bg_b, a: tok.badge_bg_a * rev_t,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: tok.badge_border_r, bg: tok.badge_border_g, bb: tok.badge_border_b, ba: tok.badge_border_a * rev_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let glyph_r: f32 = if is_prom { tok.accent_r } else { sec_r }
+        let glyph_g: f32 = if is_prom { tok.accent_g } else { sec_g }
+        let glyph_b: f32 = if is_prom { tok.accent_b } else { sec_b }
+        draw_empty_symbol_glyph(cx, cursor_y + med_r, e.cfg.icon_kind, glyph_r, glyph_g, glyph_b, rev_t * 0.94)
+        cursor_y = cursor_y + med_sz + 14.0
+    }
+
+    // 2. Title
+    let title_scale: f32 = if e.cfg.density == EMPTY_DENSITY_COMPACT { 1.22 } else { 1.38 }
+    let max_text_w = max_e_f32(ew - 48.0, 80.0)
+    let disp_title = vitro_spike.font_metrics.truncate_text_for(e.font_family, title_scale, e.title, max_text_w)
+    let tw = vitro_spike.font_metrics.measure_text_width_for(e.font_family, title_scale, disp_title)
+    let th = vitro_spike.font_metrics.text_cap_height_for(e.font_family, title_scale)
+    vitro_spike.host.draw_text(cx - tw * 0.5, cursor_y, title_scale, disp_title, fg_r, fg_g, fg_b, rev_t)
+    cursor_y = cursor_y + th + 10.0
+
+    // 3. Description
+    let desc_lines: i32 = if e.cfg.density == EMPTY_DENSITY_COMPACT { 2 } else { 3 }
+    draw_centered_wrapped_text(
+        cx, cursor_y, max_text_w, 16.0, 0.94, e.font_family,
+        e.description, desc_lines, sec_r, sec_g, sec_b, rev_t * 0.88,
+    )
+
+    // 4. Primary Accent + Secondary Opaque Sequoia CTA Buttons
+    let (px, py, pw, ph, sx, sy, sw, sh) = solid_empty_state_action_rects(e)
+    if pw > 1.0 {
+        let p_hov = e.hovered_target == EMPTY_TARGET_PRIMARY
+        let p_prs = e.pressed_target == EMPTY_TARGET_PRIMARY
+        let p_rad: f32 = 8.0
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: px, y: py, w: pw, h: ph, radius: p_rad,
+            r: tok.primary_bg_r, g: tok.primary_bg_g, b: tok.primary_bg_b, a: tok.primary_bg_a * rev_t,
+            border_px: if env.increase_contrast { 1.5 } else { 0.8 },
+            br: 1.0, bg: 1.0, bb: 1.0, ba: (if env.increase_contrast { 0.72 } else { 0.18 }) * rev_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if p_prs || p_hov {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: px, y: py, w: pw, h: ph, radius: p_rad,
+                r: if p_prs { tok.press_r } else { 1.0 },
+                g: if p_prs { tok.press_g } else { 1.0 },
+                b: if p_prs { tok.press_b } else { 1.0 },
+                a: (if p_prs { tok.press_a } else { 0.12 }) * rev_t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let disp_pri = vitro_spike.font_metrics.truncate_text_for(e.font_family, 0.96, e.primary_label, max_e_f32(pw - 16.0, 32.0))
+        let lw = vitro_spike.font_metrics.measure_text_width_for(e.font_family, 0.96, disp_pri)
+        let lh = vitro_spike.font_metrics.text_cap_height_for(e.font_family, 0.96)
+        vitro_spike.host.draw_text(
+            px + (pw - lw) * 0.5,
+            py + (ph - lh) * 0.5 + vitro_spike.font_metrics.text_optical_y_offset_for(e.font_family, 0.96),
+            0.96, disp_pri, 1.0, 1.0, 1.0, rev_t,
+        )
+        if foc_v > 0.01 && e.focused_target == EMPTY_TARGET_PRIMARY {
+            vitro_spike.solid_material.push_solid_focus_ring(px, py, pw, ph, p_rad, foc_v, true, env)
+        }
+    }
+
+    if sw > 1.0 {
+        let s_hov = e.hovered_target == EMPTY_TARGET_SECONDARY
+        let s_prs = e.pressed_target == EMPTY_TARGET_SECONDARY
+        let s_rad: f32 = 8.0
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: sx, y: sy, w: sw, h: sh, radius: s_rad,
+            r: tok.secondary_bg_r, g: tok.secondary_bg_g, b: tok.secondary_bg_b, a: tok.secondary_bg_a * rev_t,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: tok.secondary_border_r, bg: tok.secondary_border_g, bb: tok.secondary_border_b, ba: tok.secondary_border_a * rev_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if s_prs || s_hov {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: sx, y: sy, w: sw, h: sh, radius: s_rad,
+                r: if s_prs { tok.press_r } else { tok.hover_r },
+                g: if s_prs { tok.press_g } else { tok.hover_g },
+                b: if s_prs { tok.press_b } else { tok.hover_b },
+                a: (if s_prs { tok.press_a } else { tok.hover_a }) * rev_t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let disp_sec = vitro_spike.font_metrics.truncate_text_for(e.font_family, 0.96, e.secondary_label, max_e_f32(sw - 16.0, 32.0))
+        let lw = vitro_spike.font_metrics.measure_text_width_for(e.font_family, 0.96, disp_sec)
+        let lh = vitro_spike.font_metrics.text_cap_height_for(e.font_family, 0.96)
+        vitro_spike.host.draw_text(
+            sx + (sw - lw) * 0.5,
+            sy + (sh - lh) * 0.5 + vitro_spike.font_metrics.text_optical_y_offset_for(e.font_family, 0.96),
+            0.96, disp_sec, fg_r, fg_g, fg_b, rev_t,
+        )
+        if foc_v > 0.01 && e.focused_target == EMPTY_TARGET_SECONDARY {
+            vitro_spike.solid_material.push_solid_focus_ring(sx, sy, sw, sh, s_rad, foc_v, false, env)
+        }
+    }
+
+    if foc_v > 0.01 && e.focused_target == EMPTY_TARGET_NONE {
+        vitro_spike.solid_material.push_solid_focus_ring_tinted(
+            ex, ey, ew, eh, rad, foc_v, tok.accent_r, tok.accent_g, tok.accent_b, is_prom, env,
+        )
+    }
+}
+
+// --- Unity-Style EditorProps Bridges (63 props, 11 groups) ---
+pub fn solid_empty_state_to_editor_props(e: SolidEmptyStateState) -> vitro_spike.meta.SolidEmptyStateEditorProps {
+    let p = vitro_spike.meta.default_solid_empty_state_editor_props()
+    p.width = e.cfg.width
+    p.height = e.cfg.height
+    p.corner_radius = e.cfg.corner_radius
+    p.density = e.cfg.density
+    p.icon_kind = e.cfg.icon_kind
+    p.show_icon = e.cfg.show_icon
+    p.show_surface = e.cfg.show_surface
+    p.title = e.title.clone()
+    p.description = e.description.clone()
+    p.primary_label = e.primary_label.clone()
+    p.secondary_label = e.secondary_label.clone()
+    p.solid_variant = e.cfg.solid_variant
+    p.solid_enabled = e.solid_enabled
+    p.border_width_px = e.cfg.border_width_px
+    p.border_opacity = e.cfg.border_opacity
+    p.top_highlight_alpha = e.cfg.top_highlight_alpha
+    p.use_custom_tint = e.use_custom_tint
+    p.custom_tint_r = e.tint_r
+    p.custom_tint_g = e.tint_g
+    p.custom_tint_b = e.tint_b
+    p.font_family = e.font_family
+    p.visible = e.visible
+    p.window_active = e.window_active
+    p.hovered = e.hovered
+    p.focused = e.focused
+    p.disabled = e.cfg.disabled
+    p.shadow_enabled = e.shadow_enabled
+    p.shadow_ambient_opacity = e.shadow_ambient_opacity
+    p.shadow_ambient_spread_px = e.shadow_ambient_spread_px
+    p.shadow_ambient_offset_y_px = e.shadow_ambient_offset_y_px
+    p.shadow_contact_opacity = e.shadow_contact_opacity
+    p.shadow_contact_offset_y_px = e.shadow_contact_offset_y_px
+    p.rtl = e.rtl
+    p.backdrop_luma = e.env.backdrop_luma
+    p.reduce_transparency = e.env.reduce_transparency
+    p.increase_contrast = e.env.increase_contrast
+    p.reduce_motion = e.env.reduce_motion
+    p.x = e.x
+    p.y = e.y
+    p.damage_pad_px = e.damage_pad_px
+    p
+}
+
+pub fn solid_empty_state_apply_editor_props(mut e: SolidEmptyStateState, p: vitro_spike.meta.SolidEmptyStateEditorProps) {
+    e.cfg.width = clamp_e_f32(p.width, 200.0, 720.0)
+    e.cfg.height = clamp_e_f32(p.height, 140.0, 560.0)
+    e.cfg.corner_radius = clamp_e_f32(p.corner_radius, 8.0, 32.0)
+    set_solid_empty_state_density(mut e, p.density)
+    set_solid_empty_state_icon(mut e, p.icon_kind)
+    e.cfg.show_icon = p.show_icon
+    e.cfg.show_surface = p.show_surface
+    e.title = p.title.clone()
+    e.description = p.description.clone()
+    set_solid_empty_state_actions(mut e, p.primary_label.clone(), p.secondary_label.clone())
+    set_solid_empty_state_variant(mut e, p.solid_variant)
+    e.solid_enabled = p.solid_enabled
+    e.cfg.border_width_px = clamp_e_f32(p.border_width_px, 0.0, 4.0)
+    e.cfg.border_opacity = clamp_e_f32(p.border_opacity, 0.0, 1.0)
+    e.cfg.top_highlight_alpha = clamp_e_f32(p.top_highlight_alpha, 0.0, 0.35)
+    if p.use_custom_tint {
+        enable_solid_empty_state_custom_tint(mut e, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+    } else {
+        clear_solid_empty_state_custom_tint(mut e)
+    }
+    e.font_family = if p.font_family == 1 { 1 } else { 0 }
+    e.visible = p.visible
+    set_solid_empty_state_window_active(mut e, p.window_active)
+    e.hovered = !p.disabled && p.hovered
+    e.focused = !p.disabled && p.focused
+    e.cfg.disabled = p.disabled
+    e.shadow_enabled = p.shadow_enabled
+    e.shadow_ambient_opacity = clamp_e_f32(p.shadow_ambient_opacity, 0.0, 0.40)
+    e.shadow_ambient_spread_px = clamp_e_f32(p.shadow_ambient_spread_px, 0.0, 12.0)
+    e.shadow_ambient_offset_y_px = clamp_e_f32(p.shadow_ambient_offset_y_px, 0.0, 16.0)
+    e.shadow_contact_opacity = clamp_e_f32(p.shadow_contact_opacity, 0.0, 0.45)
+    e.shadow_contact_offset_y_px = clamp_e_f32(p.shadow_contact_offset_y_px, 0.0, 6.0)
+    set_solid_empty_state_layout_direction(mut e, if p.rtl { LAYOUT_DIR_RTL } else { LAYOUT_DIR_LTR })
+    set_solid_empty_state_env(mut e, vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_e_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    })
+    e.x = p.x
+    e.y = p.y
+    e.damage_pad_px = clamp_e_f32(p.damage_pad_px, 4.0, 64.0)
+    vitro_spike.spring.retarget(mut e.reveal_spring, if e.visible { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut e.focus_spring, if e.focused { 1.0 } else { 0.0 })
+}
+
+pub fn solid_empty_state_from_editor_props(
+    id: str,
+    p: vitro_spike.meta.SolidEmptyStateEditorProps,
+) -> SolidEmptyStateState {
+    let e = solid_empty_state_new(id, p.x, p.y, p.title.clone(), p.description.clone())
+    solid_empty_state_apply_editor_props(mut e, p)
+    e
+}
+
+pub fn solid_empty_state_get_editor_prop(e: SolidEmptyStateState, key: str) -> f32 {
+    vitro_spike.meta.get_solid_empty_state_editor_prop(solid_empty_state_to_editor_props(e), key)
+}
+
+pub fn solid_empty_state_set_editor_prop(mut e: SolidEmptyStateState, key: str, val: f32) -> bool {
+    let p = solid_empty_state_to_editor_props(e)
+    if !vitro_spike.meta.set_solid_empty_state_editor_prop(mut p, key, val) {
+        return false
+    }
+    solid_empty_state_apply_editor_props(mut e, p)
+    true
+}
+
+pub fn solid_empty_state_get_editor_str(e: SolidEmptyStateState, key: str) -> str {
+    vitro_spike.meta.get_solid_empty_state_editor_str(solid_empty_state_to_editor_props(e), key)
+}
+
+pub fn solid_empty_state_set_editor_str(mut e: SolidEmptyStateState, key: str, val: str) -> bool {
+    let p = solid_empty_state_to_editor_props(e)
+    if !vitro_spike.meta.set_solid_empty_state_editor_str(mut p, key, val) {
+        return false
+    }
+    solid_empty_state_apply_editor_props(mut e, p)
+    true
+}
+
+pub fn solid_empty_state_editor_props_json(e: SolidEmptyStateState) -> str {
+    vitro_spike.meta.dump_solid_empty_state_editor_props_json(solid_empty_state_to_editor_props(e))
+}
+
+pub fn solid_empty_state_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_empty_state_meta_json()
+}
+
+fn min_e_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}

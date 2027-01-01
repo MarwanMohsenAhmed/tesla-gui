@@ -1,0 +1,576 @@
+namespace vitro_spike.solid_focus_ring
+
+// Catalog Round 8 Stage 4 — Component #7: SolidFocusRing (Separate macOS Sequoia Solid Twin)
+// Crisp macOS Sequoia (macOS 15) / HIG opaque keyboard focus ring & traversal manager:
+// - Styles: Default (0), Prominent (1), Accent (2), HighContrast (3), Inset (4)
+// - Visibility Policies: Always (0), KeyboardOnly (1 — Full Keyboard Access), Never (2)
+// - Shapes: RoundedRect (0), Capsule (1), Circle (2)
+// - Vibrancy-free: ZERO Tahoe translucent glass halo, ZERO VitroHost.push_pill passes.
+//   Uses crisp Sequoia System Accent Blue (#007AFF light / #0A84FF dark) with an optional
+//   1px high-contrast inner separator ring, inactive-window graphite desaturation,
+//   Increase Contrast 3.25px ring + 1.5px dual separator, Reduce Motion instant snap & zero
+//   pulse, Tab / Shift+Tab / Escape traversal, and full SolidFocusRingEditorProps + JSON bridges.
+
+pub const SOLID_FOCUS_POLICY_ALWAYS: i32 = 0
+pub const SOLID_FOCUS_POLICY_KEYBOARD_ONLY: i32 = 1
+pub const SOLID_FOCUS_POLICY_NEVER: i32 = 2
+
+pub const SOLID_FOCUS_SHAPE_ROUNDED_RECT: i32 = 0
+pub const SOLID_FOCUS_SHAPE_CAPSULE: i32 = 1
+pub const SOLID_FOCUS_SHAPE_CIRCLE: i32 = 2
+
+pub struct SolidFocusNode {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub corner_radius: f32,
+    pub shape: i32,
+    pub style: i32,
+    pub enabled: bool,
+    pub is_text_input: bool,
+    pub focus_effect_disabled: bool,
+}
+
+pub struct SolidFocusRingState {
+    pub cfg: vitro_spike.meta.SolidFocusRingConfig,
+    pub hc_stroke_px: f32,
+    pub inset_px: f32,
+    pub pulse_on_acquire: bool,
+    pub focus_effect_disabled: bool,
+    pub wrap_traversal: bool,
+    pub accent_r: f32,
+    pub accent_g: f32,
+    pub accent_b: f32,
+    pub active: bool,
+    pub window_active: bool,
+    pub keyboard_modality: bool,
+    pub target_is_text_input: bool,
+    pub target_shape: i32,
+    pub target_id: str,
+    pub separator_width_px: f32,
+    pub separator_opacity: f32,
+    pub rtl: bool,
+    pub damage_pad_px: f32,
+    pub use_custom_springs: bool,
+    pub alpha_spring_duration: f32,
+    pub alpha_spring_bounce: f32,
+    pub morph_spring_duration: f32,
+    pub morph_spring_bounce: f32,
+    pub pulse_spring_duration: f32,
+    pub pulse_spring_bounce: f32,
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+    pub x_spring: vitro_spike.spring.Spring1D,
+    pub y_spring: vitro_spike.spring.Spring1D,
+    pub w_spring: vitro_spike.spring.Spring1D,
+    pub h_spring: vitro_spike.spring.Spring1D,
+    pub r_spring: vitro_spike.spring.Spring1D,
+    pub alpha_spring: vitro_spike.spring.Spring1D,
+    pub pulse_spring: vitro_spike.spring.Spring1D,
+}
+
+pub struct SolidFocusRingManager {
+    pub nodes: Vec<SolidFocusNode>,
+    pub focused_index: i32,
+    pub ring: SolidFocusRingState,
+}
+
+fn clamp_sfr_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_sfr_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+pub fn solid_focus_ring_new() -> SolidFocusRingState {
+    SolidFocusRingState {
+        cfg: vitro_spike.meta.default_solid_focus_ring_config(),
+        hc_stroke_px: 3.25,
+        inset_px: 1.5,
+        pulse_on_acquire: true,
+        focus_effect_disabled: false,
+        wrap_traversal: true,
+        accent_r: vitro_spike.solid_material.ACCENT_DARK_R,
+        accent_g: vitro_spike.solid_material.ACCENT_DARK_G,
+        accent_b: vitro_spike.solid_material.ACCENT_DARK_B,
+        active: false,
+        window_active: true,
+        keyboard_modality: false,
+        target_is_text_input: false,
+        target_shape: SOLID_FOCUS_SHAPE_ROUNDED_RECT,
+        target_id: "",
+        separator_width_px: 1.0,
+        separator_opacity: 0.88,
+        rtl: false,
+        damage_pad_px: 10.0,
+        use_custom_springs: false,
+        alpha_spring_duration: 0.16,
+        alpha_spring_bounce: 0.0,
+        morph_spring_duration: 0.20,
+        morph_spring_bounce: 0.06,
+        pulse_spring_duration: 0.22,
+        pulse_spring_bounce: 0.14,
+        env: vitro_spike.solid_material.default_solid_env(),
+        x_spring: vitro_spike.spring.preset_focus_ring_morph(0.0),
+        y_spring: vitro_spike.spring.preset_focus_ring_morph(0.0),
+        w_spring: vitro_spike.spring.preset_focus_ring_morph(160.0),
+        h_spring: vitro_spike.spring.preset_focus_ring_morph(36.0),
+        r_spring: vitro_spike.spring.preset_focus_ring_morph(8.0),
+        alpha_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        pulse_spring: vitro_spike.spring.preset_focus_ring_pulse(0.0),
+    }
+}
+
+pub fn solid_focus_manager_new() -> SolidFocusRingManager {
+    let nodes: Vec<SolidFocusNode> = []
+    SolidFocusRingManager {
+        nodes: nodes,
+        focused_index: -1,
+        ring: solid_focus_ring_new(),
+    }
+}
+
+pub fn solid_focus_manager_clear_nodes(mut mgr: SolidFocusRingManager) {
+    let empty: Vec<SolidFocusNode> = []
+    mgr.nodes = empty
+}
+
+pub fn solid_focus_manager_register(
+    mut mgr: SolidFocusRingManager,
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    corner_radius: f32,
+    shape: i32,
+    style: i32,
+    enabled: bool,
+    is_text_input: bool,
+) {
+    mgr.nodes.push(SolidFocusNode {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+        corner_radius: corner_radius,
+        shape: shape,
+        style: style,
+        enabled: enabled,
+        is_text_input: is_text_input,
+        focus_effect_disabled: false,
+    })
+}
+
+pub fn solid_focus_ring_should_show(r: SolidFocusRingState) -> bool {
+    if !r.active || r.focus_effect_disabled || r.cfg.policy == SOLID_FOCUS_POLICY_NEVER {
+        return false
+    }
+    if r.cfg.policy == SOLID_FOCUS_POLICY_ALWAYS {
+        return true
+    }
+    r.keyboard_modality || r.target_is_text_input
+}
+
+pub fn solid_focus_ring_set_target(
+    mut r: SolidFocusRingState,
+    id: str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    shape: i32,
+    style: i32,
+    is_text_input: bool,
+    keyboard_triggered: bool,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) {
+    r.env = env
+    let changed = (r.target_id != id) || !r.active
+    let was_hidden = r.alpha_spring.value <= 0.05
+    r.active = true
+    r.target_id = id.clone()
+    r.target_shape = shape
+    r.cfg.style = style
+    r.target_is_text_input = is_text_input
+    r.keyboard_modality = keyboard_triggered
+
+    let snap = !r.cfg.morph_enabled || env.reduce_motion || was_hidden
+    if snap {
+        r.x_spring.value = x
+        r.x_spring.target = x
+        r.x_spring.velocity = 0.0
+        r.y_spring.value = y
+        r.y_spring.target = y
+        r.y_spring.velocity = 0.0
+        r.w_spring.value = w
+        r.w_spring.target = w
+        r.w_spring.velocity = 0.0
+        r.h_spring.value = h
+        r.h_spring.target = h
+        r.h_spring.velocity = 0.0
+        r.r_spring.value = radius
+        r.r_spring.target = radius
+        r.r_spring.velocity = 0.0
+    } else {
+        vitro_spike.spring.retarget(mut r.x_spring, x)
+        vitro_spike.spring.retarget(mut r.y_spring, y)
+        vitro_spike.spring.retarget(mut r.w_spring, w)
+        vitro_spike.spring.retarget(mut r.h_spring, h)
+        vitro_spike.spring.retarget(mut r.r_spring, radius)
+    }
+    if changed && r.pulse_on_acquire && !env.reduce_motion {
+        r.pulse_spring.value = 1.0
+        r.pulse_spring.target = 0.0
+        r.pulse_spring.velocity = 0.0
+    }
+}
+
+pub fn solid_focus_manager_set_focus_by_id(
+    mut mgr: SolidFocusRingManager,
+    id: str,
+    keyboard_triggered: bool,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) -> bool {
+    let n = mgr.nodes.len().to_i32()
+    for i in 0..n {
+        let nd = mgr.nodes[i.to_u64()]
+        if nd.id == id && nd.enabled && !nd.focus_effect_disabled {
+            mgr.focused_index = i
+            solid_focus_ring_set_target(
+                mut mgr.ring, nd.id, nd.x, nd.y, nd.width, nd.height,
+                nd.corner_radius, nd.shape, nd.style, nd.is_text_input, keyboard_triggered, env,
+            )
+            return true
+        }
+    }
+    false
+}
+
+pub fn solid_focus_ring_clear(mut r: SolidFocusRingState) {
+    r.active = false
+    r.target_id = ""
+    vitro_spike.spring.retarget(mut r.alpha_spring, 0.0)
+}
+
+pub fn solid_focus_ring_is_animating(r: SolidFocusRingState) -> bool {
+    vitro_spike.spring.is_moving(r.alpha_spring)
+        || vitro_spike.spring.is_moving(r.pulse_spring)
+        || vitro_spike.spring.is_moving(r.x_spring)
+        || vitro_spike.spring.is_moving(r.y_spring)
+        || vitro_spike.spring.is_moving(r.w_spring)
+        || vitro_spike.spring.is_moving(r.h_spring)
+        || vitro_spike.spring.is_moving(r.r_spring)
+}
+
+pub fn solid_focus_ring_bounds(r: SolidFocusRingState) -> (f32, f32, f32, f32) {
+    (r.x_spring.value, r.y_spring.value, r.w_spring.value, r.h_spring.value)
+}
+
+pub fn solid_focus_ring_damage_rect(r: SolidFocusRingState) -> (f32, f32, f32, f32) {
+    let pulse_pad = clamp_sfr_f32(r.pulse_spring.value, 0.0, 1.0) * 2.0
+    let pad = r.cfg.outset_px + r.cfg.stroke_px + pulse_pad + r.damage_pad_px
+    let cur = vitro_spike.layout.rect_make(
+        r.x_spring.value - pad, r.y_spring.value - pad,
+        r.w_spring.value + pad * 2.0, r.h_spring.value + pad * 2.0,
+    )
+    let tgt = vitro_spike.layout.rect_make(
+        r.x_spring.target - pad, r.y_spring.target - pad,
+        r.w_spring.target + pad * 2.0, r.h_spring.target + pad * 2.0,
+    )
+    let u = vitro_spike.layout.rect_union(cur, tgt)
+    (u.x, u.y, u.width, u.height)
+}
+
+pub fn update_solid_focus_ring(
+    mut r: SolidFocusRingState,
+    dt_sec: f32,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) {
+    r.env = env
+    let dt = clamp_sfr_f32(dt_sec, 0.0, 0.1)
+    let visible = solid_focus_ring_should_show(r)
+
+    let a_dur = if r.use_custom_springs { r.alpha_spring_duration } else { 0.16 }
+    let a_bnc = if r.use_custom_springs { r.alpha_spring_bounce } else { 0.0 }
+    let m_dur = if r.use_custom_springs { r.morph_spring_duration } else { 0.20 }
+    let m_bnc = if r.use_custom_springs { r.morph_spring_bounce } else { 0.06 }
+    let p_dur = if r.use_custom_springs { r.pulse_spring_duration } else { 0.22 }
+    let p_bnc = if r.use_custom_springs { r.pulse_spring_bounce } else { 0.14 }
+
+    vitro_spike.spring.retune_accessible(mut r.alpha_spring, a_dur, a_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut r.pulse_spring, p_dur, p_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut r.x_spring, m_dur, m_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut r.y_spring, m_dur, m_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut r.w_spring, m_dur, m_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut r.h_spring, m_dur, m_bnc, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut r.r_spring, m_dur, m_bnc, env.reduce_motion)
+
+    vitro_spike.spring.retarget(mut r.alpha_spring, if visible { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut r.pulse_spring, 0.0)
+
+    vitro_spike.spring.step(mut r.alpha_spring, dt)
+    vitro_spike.spring.step(mut r.pulse_spring, dt)
+    vitro_spike.spring.step(mut r.x_spring, dt)
+    vitro_spike.spring.step(mut r.y_spring, dt)
+    vitro_spike.spring.step(mut r.w_spring, dt)
+    vitro_spike.spring.step(mut r.h_spring, dt)
+    vitro_spike.spring.step(mut r.r_spring, dt)
+}
+
+pub fn update_solid_focus_manager(
+    mut mgr: SolidFocusRingManager,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) -> str {
+    let n = mgr.nodes.len().to_i32()
+    if inp.key_escape != 0 {
+        mgr.focused_index = -1
+        solid_focus_ring_clear(mut mgr.ring)
+    } else if inp.key_tab != 0 && n > 0 {
+        let dir = if inp.key_shift != 0 { -1 } else { 1 }
+        let start = if mgr.focused_index < 0 {
+            if dir > 0 { 0 } else { n - 1 }
+        } else {
+            (mgr.focused_index + dir + n) % n
+        }
+        let found = -1
+        for step in 0..n {
+            let idx = (start + step * dir + n * 2) % n
+            if mgr.nodes[idx.to_u64()].enabled && !mgr.nodes[idx.to_u64()].focus_effect_disabled {
+                found = idx
+                break
+            }
+        }
+        mgr.focused_index = found
+        if found >= 0 {
+            let nd = mgr.nodes[found.to_u64()]
+            solid_focus_ring_set_target(
+                mut mgr.ring, nd.id, nd.x, nd.y, nd.width, nd.height,
+                nd.corner_radius, nd.shape, nd.style, nd.is_text_input, true, env,
+            )
+        } else {
+            solid_focus_ring_clear(mut mgr.ring)
+        }
+    } else if inp.mouse_just_pressed != 0 {
+        mgr.ring.keyboard_modality = false
+    }
+
+    update_solid_focus_ring(mut mgr.ring, inp.dt_sec, env)
+    mgr.ring.target_id.clone()
+}
+
+pub fn draw_solid_focus_ring(
+    r: SolidFocusRingState,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let fv = clamp_sfr_f32(r.alpha_spring.value, 0.0, 1.0)
+    if fv <= 0.01 || r.w_spring.value <= 1.0 || r.h_spring.value <= 1.0 {
+        return
+    }
+    let x = r.x_spring.value
+    let y = r.y_spring.value
+    let w = r.w_spring.value
+    let h = r.h_spring.value
+    let min_d = min_sfr_f32(w, h)
+    let base_rad = if r.target_shape == SOLID_FOCUS_SHAPE_CAPSULE || r.target_shape == SOLID_FOCUS_SHAPE_CIRCLE {
+        min_d * 0.5
+    } else {
+        clamp_sfr_f32(r.r_spring.value, 0.0, min_d * 0.5)
+    }
+
+    let tok = vitro_spike.solid_material.resolve_solid_focus_ring_tokens(
+        r.cfg.style, r.cfg.stroke_px, r.cfg.outset_px,
+        r.cfg.use_custom_accent || r.cfg.style == vitro_spike.solid_material.SOLID_FOCUS_ACCENT,
+        r.accent_r, r.accent_g, r.accent_b,
+        r.window_active, env,
+    )
+
+    let pulse_px = if env.reduce_motion || !r.pulse_on_acquire { 0.0 } else { clamp_sfr_f32(r.pulse_spring.value, 0.0, 1.0) * 1.6 }
+    let stroke = if env.increase_contrast || r.cfg.style == vitro_spike.solid_material.SOLID_FOCUS_HIGH_CONTRAST {
+        r.hc_stroke_px
+    } else {
+        tok.stroke_px
+    }
+
+    if tok.is_inset {
+        let ins = clamp_sfr_f32(r.inset_px, 0.5, 4.0)
+        let ir = if base_rad > ins { base_rad - ins } else { 2.0 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x + ins, y: y + ins,
+            w: w - ins * 2.0, h: h - ins * 2.0,
+            radius: ir,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: stroke, br: tok.ring_r, bg: tok.ring_g, bb: tok.ring_b, ba: tok.ring_a * fv,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        return
+    }
+
+    // Crisp macOS Sequoia contrast inner separator ring (vibrancy-free, zero soft glass halo)
+    if r.cfg.show_separator && tok.show_separator {
+        let sep_out = 0.75 + pulse_px * 0.35
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: x - sep_out, y: y - sep_out,
+            w: w + sep_out * 2.0, h: h + sep_out * 2.0,
+            radius: base_rad + sep_out,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: if env.increase_contrast { tok.sep_px } else { r.separator_width_px },
+            br: tok.sep_r, bg: tok.sep_g, bb: tok.sep_b, ba: min_sfr_f32(tok.sep_a, r.separator_opacity) * fv,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    let outset = tok.outset_px + pulse_px
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: x - outset, y: y - outset,
+        w: w + outset * 2.0, h: h + outset * 2.0,
+        radius: base_rad + outset,
+        r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+        border_px: stroke, br: tok.ring_r, bg: tok.ring_g, bb: tok.ring_b, ba: tok.ring_a * fv,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+pub fn solid_focus_ring_a11y_role() -> str {
+    "focusring"
+}
+
+pub fn solid_focus_ring_a11y_value(r: SolidFocusRingState) -> str {
+    if r.active && r.target_id.len() > 0 { "focused: ${r.target_id}" } else { "unfocused" }
+}
+
+// --- Unity-Style EditorProps & JSON Bridges ---
+pub fn solid_focus_ring_to_editor_props(r: SolidFocusRingState) -> vitro_spike.meta.SolidFocusRingEditorProps {
+    vitro_spike.meta.SolidFocusRingEditorProps {
+        target_shape: r.target_shape,
+        outset_px: r.cfg.outset_px,
+        stroke_px: r.cfg.stroke_px,
+        hc_stroke_px: r.hc_stroke_px,
+        target_corner_radius: r.r_spring.target,
+        inset_px: r.inset_px,
+        style: r.cfg.style,
+        policy: r.cfg.policy,
+        morph_enabled: r.cfg.morph_enabled,
+        pulse_on_acquire: r.pulse_on_acquire,
+        focus_effect_disabled: r.focus_effect_disabled,
+        wrap_traversal: r.wrap_traversal,
+        use_custom_accent: r.cfg.use_custom_accent,
+        accent_r: r.accent_r,
+        accent_g: r.accent_g,
+        accent_b: r.accent_b,
+        active: r.active,
+        window_active: r.window_active,
+        keyboard_modality: r.keyboard_modality,
+        target_is_text_input: r.target_is_text_input,
+        focused_index: -1,
+        target_id: r.target_id.clone(),
+        use_custom_springs: r.use_custom_springs,
+        alpha_spring_duration: r.alpha_spring_duration,
+        alpha_spring_bounce: r.alpha_spring_bounce,
+        morph_spring_duration: r.morph_spring_duration,
+        morph_spring_bounce: r.morph_spring_bounce,
+        pulse_spring_duration: r.pulse_spring_duration,
+        pulse_spring_bounce: r.pulse_spring_bounce,
+        show_separator: r.cfg.show_separator,
+        separator_width_px: r.separator_width_px,
+        separator_opacity: r.separator_opacity,
+        rtl: r.rtl,
+        backdrop_luma: r.env.backdrop_luma,
+        reduce_transparency: r.env.reduce_transparency,
+        increase_contrast: r.env.increase_contrast,
+        reduce_motion: r.env.reduce_motion,
+        x: r.x_spring.target,
+        y: r.y_spring.target,
+        width: r.w_spring.target,
+        height: r.h_spring.target,
+        damage_pad_px: r.damage_pad_px,
+    }
+}
+
+pub fn solid_focus_ring_apply_editor_props(
+    mut r: SolidFocusRingState,
+    p: vitro_spike.meta.SolidFocusRingEditorProps,
+) {
+    r.target_shape = p.target_shape
+    r.cfg.outset_px = p.outset_px
+    r.cfg.stroke_px = p.stroke_px
+    r.hc_stroke_px = p.hc_stroke_px
+    r.r_spring.target = p.target_corner_radius
+    r.inset_px = p.inset_px
+    r.cfg.style = p.style
+    r.cfg.policy = p.policy
+    r.cfg.morph_enabled = p.morph_enabled
+    r.pulse_on_acquire = p.pulse_on_acquire
+    r.focus_effect_disabled = p.focus_effect_disabled
+    r.wrap_traversal = p.wrap_traversal
+    r.cfg.use_custom_accent = p.use_custom_accent
+    r.accent_r = p.accent_r
+    r.accent_g = p.accent_g
+    r.accent_b = p.accent_b
+    r.active = p.active
+    r.window_active = p.window_active
+    r.keyboard_modality = p.keyboard_modality
+    r.target_is_text_input = p.target_is_text_input
+    r.target_id = p.target_id.clone()
+    r.use_custom_springs = p.use_custom_springs
+    r.alpha_spring_duration = p.alpha_spring_duration
+    r.alpha_spring_bounce = p.alpha_spring_bounce
+    r.morph_spring_duration = p.morph_spring_duration
+    r.morph_spring_bounce = p.morph_spring_bounce
+    r.pulse_spring_duration = p.pulse_spring_duration
+    r.pulse_spring_bounce = p.pulse_spring_bounce
+    r.cfg.show_separator = p.show_separator
+    r.separator_width_px = p.separator_width_px
+    r.separator_opacity = p.separator_opacity
+    r.rtl = p.rtl
+    r.env.backdrop_luma = p.backdrop_luma
+    r.env.reduce_transparency = p.reduce_transparency
+    r.env.increase_contrast = p.increase_contrast
+    r.env.reduce_motion = p.reduce_motion
+    r.x_spring.target = p.x
+    r.y_spring.target = p.y
+    r.w_spring.target = p.width
+    r.h_spring.target = p.height
+    r.damage_pad_px = p.damage_pad_px
+}
+
+pub fn solid_focus_ring_from_editor_props(p: vitro_spike.meta.SolidFocusRingEditorProps) -> SolidFocusRingState {
+    let r = solid_focus_ring_new()
+    solid_focus_ring_apply_editor_props(mut r, p)
+    r
+}
+
+pub fn solid_focus_ring_get_editor_prop(r: SolidFocusRingState, key: str) -> f32 {
+    vitro_spike.meta.get_solid_focus_ring_editor_prop(solid_focus_ring_to_editor_props(r), key)
+}
+
+pub fn solid_focus_ring_set_editor_prop(mut r: SolidFocusRingState, key: str, val: f32) -> bool {
+    let p = solid_focus_ring_to_editor_props(r)
+    let ok = vitro_spike.meta.set_solid_focus_ring_editor_prop(mut p, key, val)
+    if ok { solid_focus_ring_apply_editor_props(mut r, p) }
+    ok
+}
+
+pub fn solid_focus_ring_get_editor_str(r: SolidFocusRingState, key: str) -> str {
+    vitro_spike.meta.get_solid_focus_ring_editor_str(solid_focus_ring_to_editor_props(r), key)
+}
+
+pub fn solid_focus_ring_set_editor_str(mut r: SolidFocusRingState, key: str, val: str) -> bool {
+    let p = solid_focus_ring_to_editor_props(r)
+    let ok = vitro_spike.meta.set_solid_focus_ring_editor_str(mut p, key, val)
+    if ok { solid_focus_ring_apply_editor_props(mut r, p) }
+    ok
+}
+
+pub fn solid_focus_ring_editor_props_json(r: SolidFocusRingState) -> str {
+    vitro_spike.meta.dump_solid_focus_ring_editor_props_json(solid_focus_ring_to_editor_props(r))
+}
+
+pub fn solid_focus_ring_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_focus_ring_meta_json()
+}

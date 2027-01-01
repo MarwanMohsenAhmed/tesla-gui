@@ -10,6 +10,11 @@ namespace vitro_spike.inspector
 
 pub struct InspectorState {
     pub active_tab: i32,         // 0=Node, 1=Glass, 2=Motion, 3=Wall
+    pub node_sub_tab: i32,       // 0=Glass, 1=Geom, 2=Look, 3=State, 4=FX
+    pub toggle_look_part: i32,   // 0=Track Colors, 1=Handle
+    pub slider_look_part: i32,   // 0=Track & Fill, 1=Handle
+    pub seg_look_part: i32,      // 0=Track & Labels, 1=Active Capsule
+    pub tabbar_look_part: i32,   // 0=Bar & Tabs, 1=Active Droplet
     pub sidebar_tab: i32,        // 0=Palette, 1=Layers
     pub active_slider: i64,
     pub font_family: i32,        // 0=Inter, 1=Noto Sans
@@ -144,9 +149,9 @@ fn make_studio_palette_list(
         let gidx = grp_indices[i]
         let kd = kinds[gidx.to_u64()]
         let short_n = vitro_spike.sandbox.kind_short_label(kd)
-        let sec = if i == 0 { hdr.clone() } else { "" }
+        let sec = if i == 0 { hdr } else { "" }
         items.push(vitro_spike.solid_list.solid_list_item_ex(
-            kd.clone(),
+            kd,
             short_n,
             "",
             sec,
@@ -350,6 +355,11 @@ pub fn inspector_new() -> InspectorState {
 
     InspectorState {
         active_tab: 0,
+        node_sub_tab: 0,
+        toggle_look_part: 0,
+        slider_look_part: 0,
+        seg_look_part: 0,
+        tabbar_look_part: 0,
         sidebar_tab: 0,
         active_slider: -1,
         font_family: 0,
@@ -859,8 +869,9 @@ pub fn update_and_draw_studio_sidebar(
     ist.studio_sidebar.width_spring.target = sw
     vitro_spike.solid_sidebar.set_solid_sidebar_env(mut ist.studio_sidebar, env)
     vitro_spike.solid_sidebar.reposition_solid_sidebar(mut ist.studio_sidebar, sx, sy, sh)
-    let (_, sb_cons) = vitro_spike.solid_sidebar.update_solid_sidebar_env(mut ist.studio_sidebar, inp, false, env)
-    if sb_cons { consumed = true }
+    // Shell-only container (empty items, no toggle): pass ui_consumed=true and don't propagate
+    // sb_cons so the outer SolidSidebar never swallows clicks/focus meant for Palette or Layers.
+    let (_, _) = vitro_spike.solid_sidebar.update_solid_sidebar_env(mut ist.studio_sidebar, inp, true, env)
     vitro_spike.solid_sidebar.draw_solid_sidebar_env(ist.studio_sidebar, env, mut reg)
 
     let inner_x = sx + 12.0
@@ -1067,17 +1078,17 @@ pub fn update_and_draw_studio_inspector(
     let y = py + 58.0
 
     if ist.active_tab == 0 {
-        // ---- NODE TAB: Selected sandbox instance ComponentMeta editor ----
+        // ---- NODE TAB: Full Real Component Inspector (Glass | Geom | Look | State | FX) ----
         let idx = vitro_spike.sandbox.find_node_index(rt.doc, rt.doc.selected_id.clone())
         if idx < 0 {
             vitro_spike.host.draw_text(tx, y + 12.0, 1.25, "No Component Selected", 0.94, 0.96, 1.0, 0.92)
             vitro_spike.host.draw_text(tx, y + 34.0, 1.08, "Click any component on the canvas", 0.72, 0.76, 0.84, 0.82)
-            vitro_spike.host.draw_text(tx, y + 50.0, 1.08, "or pick one from the left Palette.", 0.72, 0.76, 0.84, 0.82)
+            vitro_spike.host.draw_text(tx, y + 50.0, 1.08, "or click a component in Palette.", 0.72, 0.76, 0.84, 0.82)
         } else {
             let u = idx.to_u64()
             let nd = rt.doc.nodes[u].clone()
 
-            // Selected Node Header Card (SolidSurface secondary)
+            // Selected Node Header Card (shows live Main vs Custom badge)
             let node_card = vitro_spike.solid_surface.solid_surface_new(
                 "studio_insp_node_card", "", "", tx, y, tw, 44.0, 12.0,
                 vitro_spike.solid_material.SOLID_SURFACE_SECONDARY, false,
@@ -1086,222 +1097,1678 @@ pub fn update_and_draw_studio_inspector(
             node_card.appearance = env
             vitro_spike.solid_surface.draw_solid_surface_with_env(node_card, mcfg, mut reg, env)
             draw_component_icon(kind_to_icon_idx(nd.kind), tx + 11.0, y + 15.0, 0.25, 0.68, 1.0, 0.98)
-            vitro_spike.host.draw_text(tx + 32.0, y + 8.0, 1.32, nd.id, 0.98, 0.99, 1.0, 0.98)
-            vitro_spike.host.draw_text(tx + 32.0, y + 25.0, 1.02, nd.kind, 0.56, 0.80, 1.0, 0.92)
-            y += 54.0
+            vitro_spike.host.draw_text(tx + 32.0, y + 8.0, 1.30, nd.id, 0.98, 0.99, 1.0, 0.98)
+            let src_txt = if nd.use_custom_glass { "${nd.kind} · Custom Glass" } else { "${nd.kind} · Main Glass" }
+            vitro_spike.host.draw_text(tx + 32.0, y + 25.0, 0.98, src_txt, 0.56, 0.80, 1.0, 0.92)
+            y += 52.0
 
-            // Geometry Sliders (X, Y, Width) built from SolidSlider
-            vitro_spike.host.draw_text(tx, y, 0.96, "LAYOUT", 0.68, 0.74, 0.84, 0.86)
-            y += 16.0
-            let (nx, cx_chg) = draw_solid_chrome_slider_row(mut ist, 301, tx, y, tw, "Position X", nd.x, 250.0, win_w - 380.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
-            if cx_chg {
-                let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "x", num_value: nx, str_value: "" })
-                rt.dirty = true
+            // Node Sub-Tab Switcher
+            let sub_lbls: Vec<str> = ["Glass", "Geom", "Look", "State", "FX"]
+            let (nsub, sub_chg) = draw_solid_chrome_segmented("studio_node_sub", tx, y, tw, 26.0, sub_lbls.view_of(), ist.node_sub_tab, inp, mcfg, mut reg, ist.font_family, 0)
+            if sub_chg {
+                ist.node_sub_tab = nsub
+                ist.active_slider = -1
                 consumed = true
             }
-            y += 38.0
-            let (ny, cy_chg) = draw_solid_chrome_slider_row(mut ist, 302, tx, y, tw, "Position Y", nd.y, 76.0, win_h - 110.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
-            if cy_chg {
-                let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "y", num_value: ny, str_value: "" })
-                rt.dirty = true
-                consumed = true
-            }
-            y += 38.0
-            let (nw, cw_chg) = draw_solid_chrome_slider_row(mut ist, 303, tx, y, tw, "Width", nd.w, 80.0, 560.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
-            if cw_chg {
-                let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "w", num_value: nw, str_value: "" })
-                rt.dirty = true
-                consumed = true
-            }
-            y += 42.0
+            y += 36.0
 
-            push_box(tx, y, tw, 1.0, 0.0, 1.0, 1.0, 1.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0)
-            y += 10.0
-            vitro_spike.host.draw_text(tx, y, 0.96, "PROPERTIES", 0.68, 0.74, 0.84, 0.86)
-            y += 18.0
-
-            if nd.kind == "GlassButton" || nd.kind == "SolidButton" {
-                vitro_spike.host.draw_text(tx, y, 1.12, "Variant", 0.92, 0.95, 1.0, 0.90)
-                y += 16.0
-                let vlbls: Vec<str> = ["Reg", "Clear", "Prom", "Destr"]
-                let (nv, vchg) = draw_solid_chrome_segmented("studio_p_btn_var", tx, y, tw, 28.0, vlbls.view_of(), nd.variant, inp, mcfg, mut reg, ist.font_family, 0)
-                if vchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "variant", num_value: nv.to_f32(), str_value: "" })
+            if ist.node_sub_tab == 0 {
+                // ---- GLASS SOURCE: Inherit Main Glass OR Custom Per-Component Override ----
+                vitro_spike.host.draw_text(tx, y, 0.96, "GLASS SOURCE", 0.68, 0.74, 0.84, 0.86)
+                y += 18.0
+                let (ucg, ucg_chg) = draw_solid_chrome_toggle_row("studio_n_custom_glass", tx, y, tw, "Use Custom Glass", nd.use_custom_glass, inp, mcfg, mut reg, ist.font_family)
+                if ucg_chg {
+                    rt.doc.nodes[u].use_custom_glass = ucg
+                    if ucg {
+                        // Seed custom glass with current Main Glass so tweaking starts seamlessly
+                        rt.doc.nodes[u].custom_glass = cfg
+                        rt.doc.nodes[u].surface_props.variant = cfg.variant
+                        rt.doc.nodes[u].button_props.variant = cfg.variant
+                        rt.doc.nodes[u].join_props.variant = cfg.variant
+                        rt.doc.nodes[u].toggle_props.glass_variant = cfg.variant
+                        rt.doc.nodes[u].slider_props.glass_variant = cfg.variant
+                        rt.doc.nodes[u].seg_props.glass_variant = cfg.variant
+                        rt.doc.nodes[u].tabbar_props.glass_variant = cfg.variant
+                        rt.doc.nodes[u].tf_props.glass_variant = cfg.variant
+                        rt.doc.nodes[u].sf_props.glass_variant = cfg.variant
+                        rt.doc.nodes[u].stepper_props.glass_variant = cfg.variant
+                    }
                     rt.dirty = true
                     consumed = true
-                }
-                y += 36.0
-                vitro_spike.host.draw_text(tx, y, 1.12, "Size", 0.92, 0.95, 1.0, 0.90)
-                y += 16.0
-                let slbls: Vec<str> = ["Small", "Medium", "Large"]
-                let (ns, schg) = draw_solid_chrome_segmented("studio_p_btn_sz", tx, y, tw, 28.0, slbls.view_of(), nd.size, inp, mcfg, mut reg, ist.font_family, 0)
-                if schg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "size", num_value: ns.to_f32(), str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-                y += 38.0
-                let (nload, lchg) = draw_solid_chrome_toggle_row("studio_p_loading", tx, y, tw, "Loading Spinner", nd.loading, inp, mcfg, mut reg, ist.font_family)
-                if lchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "loading", num_value: if nload { 1.0 } else { 0.0 }, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-                y += 30.0
-                let (ndis, dchg) = draw_solid_chrome_toggle_row("studio_p_disabled", tx, y, tw, "Disabled", nd.disabled, inp, mcfg, mut reg, ist.font_family)
-                if dchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "disabled", num_value: if ndis { 1.0 } else { 0.0 }, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-            } else if nd.kind == "GlassSurface" || nd.kind == "SolidSurface" {
-                let vlbls: Vec<str> = ["Regular", "Clear"]
-                let (nv, vchg) = draw_solid_chrome_segmented("studio_p_surf_var", tx, y, tw, 28.0, vlbls.view_of(), nd.variant, inp, mcfg, mut reg, ist.font_family, 0)
-                if vchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "variant", num_value: nv.to_f32(), str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-                y += 38.0
-                let (nref, rchg) = draw_solid_chrome_slider_row(mut ist, 310, tx, y, tw, "Refraction", nd.value, 0.0, 64.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
-                if rchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "refraction_strength", num_value: nref, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-                y += 40.0
-                let (ncr, cchg) = draw_solid_chrome_slider_row(mut ist, 311, tx, y, tw, "Corner Radius", nd.corner_radius, 8.0, 48.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
-                if cchg {
-                    rt.doc.nodes[u].corner_radius = ncr
-                    rt.dirty = true
-                    consumed = true
-                }
-            } else if nd.kind == "GlassToggle" || nd.kind == "SolidToggle" {
-                let (non, ochg) = draw_solid_chrome_toggle_row("studio_p_tg_val", tx, y, tw, "Value (On/Off)", nd.value >= 0.5, inp, mcfg, mut reg, ist.font_family)
-                if ochg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "value", num_value: if non { 1.0 } else { 0.0 }, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
+                    toast = if ucg { "Custom Glass Enabled" } else { "Inheriting Main Glass" }
                 }
                 y += 34.0
-                vitro_spike.host.draw_text(tx, y, 1.12, "Tint Accent", 0.92, 0.95, 1.0, 0.90)
+
+                if !rt.doc.nodes[u].use_custom_glass {
+                    let info_card = vitro_spike.solid_surface.solid_surface_new(
+                        "studio_insp_inherit_card", "", "", tx, y, tw, 76.0, 12.0,
+                        vitro_spike.solid_material.SOLID_SURFACE_SECONDARY, false,
+                    )
+                    info_card.font_family = ist.font_family
+                    info_card.appearance = env
+                    vitro_spike.solid_surface.draw_solid_surface_with_env(info_card, mcfg, mut reg, env)
+                    vitro_spike.host.draw_text(tx + 12.0, y + 12.0, 1.06, "Inheriting from Main Glass", 0.92, 0.96, 1.0, 0.95)
+                    vitro_spike.host.draw_text(tx + 12.0, y + 32.0, 0.94, "Refr ${fmt_f32_2(cfg.refraction_strength)}  ·  Bevel ${fmt_f32_2(cfg.bevel_width_px)}  ·  Blur ${fmt_f32_2(cfg.blur_mix)}", 0.72, 0.80, 0.92, 0.88)
+                    vitro_spike.host.draw_text(tx + 12.0, y + 50.0, 0.94, "Rim ${fmt_f32_2(cfg.rim_intensity)}  ·  Disp ${fmt_f32_2(cfg.dispersion)}  ·  Tint ${fmt_f32_2(cfg.tint_alpha)}", 0.72, 0.80, 0.92, 0.88)
+                    y += 88.0
+                    let edit_lbls: Vec<str> = ["Open Main Glass Tab"]
+                    let (_, o_chg) = draw_solid_chrome_segmented("studio_n_open_main", tx, y, tw, 28.0, edit_lbls.view_of(), 0, inp, mcfg, mut reg, ist.font_family, 1)
+                    if o_chg {
+                        ist.active_tab = 1
+                        consumed = true
+                    }
+                } else {
+                    let sync_lbls: Vec<str> = ["Copy From Main Glass"]
+                    let (_, s_chg) = draw_solid_chrome_segmented("studio_n_sync_main", tx, y, tw, 26.0, sync_lbls.view_of(), 0, inp, mcfg, mut reg, ist.font_family, 1)
+                    if s_chg {
+                        rt.doc.nodes[u].custom_glass = cfg
+                        rt.doc.nodes[u].surface_props.variant = cfg.variant
+                        rt.doc.nodes[u].button_props.variant = cfg.variant
+                        rt.doc.nodes[u].join_props.variant = cfg.variant
+                        rt.doc.nodes[u].toggle_props.glass_variant = cfg.variant
+                        rt.doc.nodes[u].slider_props.glass_variant = cfg.variant
+                        rt.doc.nodes[u].seg_props.glass_variant = cfg.variant
+                        rt.doc.nodes[u].tabbar_props.glass_variant = cfg.variant
+                        rt.doc.nodes[u].tf_props.glass_variant = cfg.variant
+                        rt.doc.nodes[u].sf_props.glass_variant = cfg.variant
+                        rt.doc.nodes[u].stepper_props.glass_variant = cfg.variant
+                        rt.dirty = true
+                        consumed = true
+                        toast = "Synced Custom Glass from Main"
+                    }
+                    y += 36.0
+                    let step_y: f32 = 40.0
+                    let cg = rt.doc.nodes[u].custom_glass
+                    let (v0, c0) = draw_solid_chrome_slider_row(mut ist, 401, tx, y, tw, "Refraction", cg.refraction_strength, 0.0, 60.0, "px", false, inp, mcfg, mut reg, ist.font_family, 1)
+                    if c0 { rt.doc.nodes[u].custom_glass.refraction_strength = v0; rt.dirty = true; consumed = true }
+                    y += step_y
+                    let (v1, c1) = draw_solid_chrome_slider_row(mut ist, 402, tx, y, tw, "Bevel Width", cg.bevel_width_px, 4.0, 64.0, "px", false, inp, mcfg, mut reg, ist.font_family, 1)
+                    if c1 { rt.doc.nodes[u].custom_glass.bevel_width_px = v1; rt.dirty = true; consumed = true }
+                    y += step_y
+                    let (v2, c2) = draw_solid_chrome_slider_row(mut ist, 403, tx, y, tw, "Blur Mix", cg.blur_mix, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                    if c2 { rt.doc.nodes[u].custom_glass.blur_mix = v2; rt.dirty = true; consumed = true }
+                    y += step_y
+                    let (v3, c3) = draw_solid_chrome_slider_row(mut ist, 404, tx, y, tw, "Rim Specular", cg.rim_intensity, 0.0, 2.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                    if c3 { rt.doc.nodes[u].custom_glass.rim_intensity = v3; rt.dirty = true; consumed = true }
+                    y += step_y
+                    let (v4, c4) = draw_solid_chrome_slider_row(mut ist, 405, tx, y, tw, "Dispersion", cg.dispersion, 0.0, 12.0, "px", false, inp, mcfg, mut reg, ist.font_family, 1)
+                    if c4 { rt.doc.nodes[u].custom_glass.dispersion = v4; rt.dirty = true; consumed = true }
+                    y += step_y
+                    let (v5, c5) = draw_solid_chrome_slider_row(mut ist, 406, tx, y, tw, "Tint Alpha", cg.tint_alpha, 0.0, 0.6, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                    if c5 { rt.doc.nodes[u].custom_glass.tint_alpha = v5; rt.dirty = true; consumed = true }
+                    y += step_y
+                    let (v6, c6) = draw_solid_chrome_slider_row(mut ist, 407, tx, y, tw, "Clarity", cg.clarity, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                    if c6 { rt.doc.nodes[u].custom_glass.clarity = v6; rt.dirty = true; consumed = true }
+                }
+            } else if ist.node_sub_tab == 1 {
+                // ---- GEOMETRY & SHAPE ----
+                vitro_spike.host.draw_text(tx, y, 0.96, "SIZE & GEOMETRY", 0.68, 0.74, 0.84, 0.86)
                 y += 16.0
-                let tlbls: Vec<str> = ["Green", "Blue", "Orange"]
-                let (nt, tchg) = draw_solid_chrome_segmented("studio_p_tg_tint", tx, y, tw, 28.0, tlbls.view_of(), nd.tint_variant, inp, mcfg, mut reg, ist.font_family, 1)
-                if tchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "tint_variant", num_value: nt.to_f32(), str_value: "" })
-                    rt.dirty = true
-                    consumed = true
+                if nd.kind == "TextField" {
+                    let tfp = nd.tf_props.clone()
+                    let (nx, cx_c) = draw_solid_chrome_slider_row(mut ist, 1050, tx, y, tw, "Position X", nd.x, 240.0, win_w - 320.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cx_c { rt.doc.nodes[u].x = nx; rt.doc.nodes[u].tf_props.x = nx; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (ny, cy_c) = draw_solid_chrome_slider_row(mut ist, 1051, tx, y, tw, "Position Y", nd.y, 70.0, win_h - 100.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cy_c { rt.doc.nodes[u].y = ny; rt.doc.nodes[u].tf_props.y = ny; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "SIZE PRESET", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let sz_lbls: Vec<str> = ["Small", "Regular", "Large"]
+                    let (nsz, sz_c) = draw_solid_chrome_segmented("studio_tf_size", tx, y, tw, 24.0, sz_lbls.view_of(), tfp.size_preset, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sz_c {
+                        let sh = vitro_spike.textfield.textfield_preset_height(nsz)
+                        rt.doc.nodes[u].size = nsz
+                        rt.doc.nodes[u].h = sh
+                        rt.doc.nodes[u].tf_props.size_preset = nsz
+                        rt.doc.nodes[u].tf_props.height = sh
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 32.0
+                    let (fw, fw_c) = draw_solid_chrome_slider_row(mut ist, 1052, tx, y, tw, "Width", nd.w, 88.0, 640.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if fw_c { rt.doc.nodes[u].w = fw; rt.doc.nodes[u].tf_props.width = fw; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (fh, fh_c) = draw_solid_chrome_slider_row(mut ist, 1053, tx, y, tw, "Height", nd.h, 28.0, 56.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if fh_c { rt.doc.nodes[u].h = fh; rt.doc.nodes[u].tf_props.height = fh; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (pill_m, pm_c) = draw_solid_chrome_toggle_row("studio_tf_pill", tx, y, tw, "Pill Shape", tfp.is_pill, inp, mcfg, mut reg, ist.font_family)
+                    if pm_c { rt.doc.nodes[u].tf_props.is_pill = pill_m; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "DIRECTION", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let dir_lbls: Vec<str> = ["LTR", "RTL"]
+                    let (ndir, dir_c) = draw_solid_chrome_segmented("studio_tf_dir", tx, y, tw, 24.0, dir_lbls.view_of(), tfp.text_dir, inp, mcfg, mut reg, ist.font_family, 0)
+                    if dir_c { rt.doc.nodes[u].tf_props.text_dir = ndir; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassStepper" {
+                    let stp = nd.stepper_props.clone()
+                    let (nx, cx_c) = draw_solid_chrome_slider_row(mut ist, 1200, tx, y, tw, "Position X", nd.x, 240.0, win_w - 320.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cx_c { rt.doc.nodes[u].x = nx; rt.doc.nodes[u].stepper_props.x = nx; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (ny, cy_c) = draw_solid_chrome_slider_row(mut ist, 1201, tx, y, tw, "Position Y", nd.y, 70.0, win_h - 100.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cy_c { rt.doc.nodes[u].y = ny; rt.doc.nodes[u].stepper_props.y = ny; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "SIZE PRESET", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let sz_lbls: Vec<str> = ["Small", "Regular", "Large"]
+                    let (nsz, sz_c) = draw_solid_chrome_segmented("studio_st_size", tx, y, tw, 24.0, sz_lbls.view_of(), stp.size_preset, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sz_c {
+                        let (sw2, sh2) = vitro_spike.stepper.stepper_dimensions_for_size(nsz, stp.show_value)
+                        rt.doc.nodes[u].size = nsz
+                        rt.doc.nodes[u].w = sw2
+                        rt.doc.nodes[u].h = sh2
+                        rt.doc.nodes[u].stepper_props.size_preset = nsz
+                        rt.doc.nodes[u].stepper_props.width = sw2
+                        rt.doc.nodes[u].stepper_props.height = sh2
+                        rt.doc.nodes[u].corner_radius = sh2 * 0.5
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 32.0
+                    let (sw_s, sw_c) = draw_solid_chrome_slider_row(mut ist, 1202, tx, y, tw, "Width", nd.w, 76.0, 260.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sw_c { rt.doc.nodes[u].w = sw_s; rt.doc.nodes[u].stepper_props.width = sw_s; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (sh_s, sh_c) = draw_solid_chrome_slider_row(mut ist, 1203, tx, y, tw, "Height", nd.h, 26.0, 56.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sh_c { rt.doc.nodes[u].h = sh_s; rt.doc.nodes[u].stepper_props.height = sh_s; rt.doc.nodes[u].corner_radius = sh_s * 0.5; rt.dirty = true; consumed = true }
+                    y += 34.0
+                    let (sv_t, sv_c) = draw_solid_chrome_toggle_row("studio_st_shval", tx, y, tw, "Show Center Value", stp.show_value, inp, mcfg, mut reg, ist.font_family)
+                    if sv_c {
+                        let (sw2, sh2) = vitro_spike.stepper.stepper_dimensions_for_size(stp.size_preset, sv_t)
+                        rt.doc.nodes[u].w = sw2
+                        rt.doc.nodes[u].h = sh2
+                        rt.doc.nodes[u].stepper_props.show_value = sv_t
+                        rt.doc.nodes[u].stepper_props.width = sw2
+                        rt.doc.nodes[u].stepper_props.height = sh2
+                        rt.dirty = true; consumed = true
+                    }
+                } else if nd.kind == "SearchField" {
+                    let sfp = nd.sf_props.clone()
+                    let (nx, cx_c) = draw_solid_chrome_slider_row(mut ist, 1100, tx, y, tw, "Position X", nd.x, 240.0, win_w - 320.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cx_c { rt.doc.nodes[u].x = nx; rt.doc.nodes[u].sf_props.x = nx; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (ny, cy_c) = draw_solid_chrome_slider_row(mut ist, 1101, tx, y, tw, "Position Y", nd.y, 70.0, win_h - 100.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cy_c { rt.doc.nodes[u].y = ny; rt.doc.nodes[u].sf_props.y = ny; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "SIZE PRESET", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let sz_lbls: Vec<str> = ["Small", "Regular", "Large"]
+                    let (nsz, sz_c) = draw_solid_chrome_segmented("studio_sf_size", tx, y, tw, 24.0, sz_lbls.view_of(), sfp.size_preset, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sz_c {
+                        let sh = vitro_spike.searchfield.searchfield_preset_height(nsz)
+                        rt.doc.nodes[u].size = nsz
+                        rt.doc.nodes[u].h = sh
+                        rt.doc.nodes[u].corner_radius = sh * 0.5
+                        rt.doc.nodes[u].sf_props.size_preset = nsz
+                        rt.doc.nodes[u].sf_props.height = sh
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 32.0
+                    let (cw_s, cw_c) = draw_solid_chrome_slider_row(mut ist, 1102, tx, y, tw, "Collapsed Width", nd.w, 120.0, 480.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cw_c {
+                        rt.doc.nodes[u].w = cw_s
+                        rt.doc.nodes[u].sf_props.collapsed_width = cw_s
+                        if rt.doc.nodes[u].sf_props.expanded_width < cw_s { rt.doc.nodes[u].sf_props.expanded_width = cw_s }
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 38.0
+                    let (ew_s, ew_c) = draw_solid_chrome_slider_row(mut ist, 1103, tx, y, tw, "Expanded Width", sfp.expanded_width, 120.0, 640.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if ew_c { rt.doc.nodes[u].sf_props.expanded_width = ew_s; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (fh_s, fh_c) = draw_solid_chrome_slider_row(mut ist, 1104, tx, y, tw, "Height", nd.h, 32.0, 56.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if fh_c {
+                        rt.doc.nodes[u].h = fh_s
+                        rt.doc.nodes[u].corner_radius = fh_s * 0.5
+                        rt.doc.nodes[u].sf_props.height = fh_s
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 38.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "DIRECTION", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let dir_lbls: Vec<str> = ["LTR", "RTL"]
+                    let (ndir, dir_c) = draw_solid_chrome_segmented("studio_sf_dir", tx, y, tw, 24.0, dir_lbls.view_of(), sfp.text_dir, inp, mcfg, mut reg, ist.font_family, 0)
+                    if dir_c { rt.doc.nodes[u].sf_props.text_dir = ndir; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassTabBar" {
+                    let tbp = nd.tabbar_props.clone()
+                    let (nx, cx_c) = draw_solid_chrome_slider_row(mut ist, 1000, tx, y, tw, "Position X", nd.x, 240.0, win_w - 320.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cx_c { rt.doc.nodes[u].x = nx; rt.doc.nodes[u].tabbar_props.x = nx; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (ny, cy_c) = draw_solid_chrome_slider_row(mut ist, 1001, tx, y, tw, "Position Y", nd.y, 70.0, win_h - 100.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cy_c { rt.doc.nodes[u].y = ny; rt.doc.nodes[u].tabbar_props.y = ny; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "SIZE PRESET", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let sz_lbls: Vec<str> = ["Compact", "Regular", "Large"]
+                    let (nsz, sz_c) = draw_solid_chrome_segmented("studio_tb_size", tx, y, tw, 24.0, sz_lbls.view_of(), tbp.size_preset, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sz_c {
+                        let sh: f32 = if nsz == 0 { 48.0 } else if nsz == 2 { 62.0 } else { 56.0 }
+                        rt.doc.nodes[u].size = nsz
+                        rt.doc.nodes[u].h = sh
+                        rt.doc.nodes[u].tabbar_props.size_preset = nsz
+                        rt.doc.nodes[u].tabbar_props.height = sh
+                        rt.doc.nodes[u].corner_radius = sh * 0.5
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 32.0
+                    let (tw_s, tw_c) = draw_solid_chrome_slider_row(mut ist, 1002, tx, y, tw, "Width", nd.w, 168.0, 760.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if tw_c { rt.doc.nodes[u].w = tw_s; rt.doc.nodes[u].tabbar_props.width = tw_s; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (th_s, th_c) = draw_solid_chrome_slider_row(mut ist, 1003, tx, y, tw, "Height", nd.h, 48.0, 68.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if th_c { rt.doc.nodes[u].h = th_s; rt.doc.nodes[u].tabbar_props.height = th_s; rt.doc.nodes[u].corner_radius = th_s * 0.5; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "TAB COUNT", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let cnt_lbls: Vec<str> = ["2", "3", "4", "5"]
+                    let cnt_sel = if tbp.tab_count < 2 { 0 } else if tbp.tab_count > 5 { 3 } else { tbp.tab_count - 2 }
+                    let (ncnt, cnt_c) = draw_solid_chrome_segmented("studio_tb_cnt", tx, y, tw, 24.0, cnt_lbls.view_of(), cnt_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cnt_c {
+                        let cval = ncnt + 2
+                        rt.doc.nodes[u].tabbar_props.tab_count = cval
+                        if rt.doc.nodes[u].tabbar_props.selected_index >= cval {
+                            rt.doc.nodes[u].tabbar_props.selected_index = cval - 1
+                        }
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 30.0
+                    let (srch, srch_c) = draw_solid_chrome_toggle_row("studio_tb_srch", tx, y, tw, "Detached Search Pill", tbp.has_search_tab, inp, mcfg, mut reg, ist.font_family)
+                    if srch_c { rt.doc.nodes[u].tabbar_props.has_search_tab = srch; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (minz, minz_c) = draw_solid_chrome_toggle_row("studio_tb_min", tx, y, tw, "Minimized Mode", tbp.minimized, inp, mcfg, mut reg, ist.font_family)
+                    if minz_c { rt.doc.nodes[u].tabbar_props.minimized = minz; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "DIRECTION", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let dir_lbls: Vec<str> = ["LTR", "RTL"]
+                    let (ndir, dir_c) = draw_solid_chrome_segmented("studio_tb_dir", tx, y, tw, 24.0, dir_lbls.view_of(), tbp.text_dir, inp, mcfg, mut reg, ist.font_family, 0)
+                    if dir_c { rt.doc.nodes[u].tabbar_props.text_dir = ndir; rt.dirty = true; consumed = true }
+                } else if nd.kind == "SegmentedControl" {
+                    let sgp = nd.seg_props.clone()
+                    let (nx, cx_c) = draw_solid_chrome_slider_row(mut ist, 950, tx, y, tw, "Position X", nd.x, 240.0, win_w - 320.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cx_c { rt.doc.nodes[u].x = nx; rt.doc.nodes[u].seg_props.x = nx; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (ny, cy_c) = draw_solid_chrome_slider_row(mut ist, 951, tx, y, tw, "Position Y", nd.y, 70.0, win_h - 100.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cy_c { rt.doc.nodes[u].y = ny; rt.doc.nodes[u].seg_props.y = ny; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "SIZE PRESET", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let sz_lbls: Vec<str> = ["Small", "Regular", "Large"]
+                    let (nsz, sz_c) = draw_solid_chrome_segmented("studio_sg_size", tx, y, tw, 24.0, sz_lbls.view_of(), sgp.size_preset, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sz_c {
+                        let sh: f32 = if nsz == 0 { 28.0 } else if nsz == 2 { 40.0 } else { 34.0 }
+                        rt.doc.nodes[u].size = nsz
+                        rt.doc.nodes[u].h = sh
+                        rt.doc.nodes[u].seg_props.size_preset = nsz
+                        rt.doc.nodes[u].seg_props.height = sh
+                        rt.doc.nodes[u].corner_radius = sh * 0.5
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 32.0
+                    let (sw_s, sw_c) = draw_solid_chrome_slider_row(mut ist, 952, tx, y, tw, "Width", nd.w, 132.0, 640.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sw_c { rt.doc.nodes[u].w = sw_s; rt.doc.nodes[u].seg_props.width = sw_s; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (sh_s, sh_c) = draw_solid_chrome_slider_row(mut ist, 953, tx, y, tw, "Height", nd.h, 28.0, 56.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sh_c { rt.doc.nodes[u].h = sh_s; rt.doc.nodes[u].seg_props.height = sh_s; rt.doc.nodes[u].corner_radius = sh_s * 0.5; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "SEGMENTS", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let cnt_lbls: Vec<str> = ["2", "3", "4", "5"]
+                    let cnt_sel = if sgp.segment_count < 2 { 0 } else if sgp.segment_count > 5 { 3 } else { sgp.segment_count - 2 }
+                    let (ncnt, cnt_c) = draw_solid_chrome_segmented("studio_sg_cnt", tx, y, tw, 24.0, cnt_lbls.view_of(), cnt_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cnt_c {
+                        let cval = ncnt + 2
+                        rt.doc.nodes[u].seg_props.segment_count = cval
+                        if rt.doc.nodes[u].seg_props.selected_index >= cval {
+                            rt.doc.nodes[u].seg_props.selected_index = cval - 1
+                        }
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 32.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "DIRECTION", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let dir_lbls: Vec<str> = ["LTR", "RTL"]
+                    let (ndir, dir_c) = draw_solid_chrome_segmented("studio_sg_dir", tx, y, tw, 24.0, dir_lbls.view_of(), sgp.text_dir, inp, mcfg, mut reg, ist.font_family, 0)
+                    if dir_c { rt.doc.nodes[u].seg_props.text_dir = ndir; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassSlider" {
+                    let slp = nd.slider_props.clone()
+                    let (nx, cx_c) = draw_solid_chrome_slider_row(mut ist, 900, tx, y, tw, "Position X", nd.x, 240.0, win_w - 320.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cx_c { rt.doc.nodes[u].x = nx; rt.doc.nodes[u].slider_props.x = nx; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (ny, cy_c) = draw_solid_chrome_slider_row(mut ist, 901, tx, y, tw, "Position Y", nd.y, 70.0, win_h - 100.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cy_c { rt.doc.nodes[u].y = ny; rt.doc.nodes[u].slider_props.y = ny + nd.h * 0.5; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (sw_s, sw_c) = draw_solid_chrome_slider_row(mut ist, 902, tx, y, tw, "Track Width", nd.w, 80.0, 640.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sw_c { rt.doc.nodes[u].w = sw_s; rt.doc.nodes[u].slider_props.width = sw_s; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (th_s, th_c) = draw_solid_chrome_slider_row(mut ist, 903, tx, y, tw, "Track Height", slp.track_height_px, 3.0, 16.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if th_c { rt.doc.nodes[u].slider_props.track_height_px = th_s; rt.doc.nodes[u].corner_radius = th_s * 0.5; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (tw_s, tw_c) = draw_solid_chrome_slider_row(mut ist, 904, tx, y, tw, "Thumb Half W", slp.thumb_half_w, 6.0, 24.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if tw_c { rt.doc.nodes[u].slider_props.thumb_half_w = tw_s; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (thh_s, thh_c) = draw_solid_chrome_slider_row(mut ist, 905, tx, y, tw, "Thumb Half H", slp.thumb_half_h, 5.0, 18.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if thh_c { rt.doc.nodes[u].slider_props.thumb_half_h = thh_s; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (mh_s, mh_c) = draw_solid_chrome_slider_row(mut ist, 906, tx, y, tw, "Min Hit Target", slp.min_hit_target_px, 28.0, 88.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if mh_c { rt.doc.nodes[u].slider_props.min_hit_target_px = mh_s; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassToggle" {
+                    let tp = nd.toggle_props.clone()
+                    let (nx, cx_c) = draw_solid_chrome_slider_row(mut ist, 820, tx, y, tw, "Position X", nd.x, 240.0, win_w - 320.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cx_c { rt.doc.nodes[u].x = nx; rt.doc.nodes[u].toggle_props.x = nx; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (ny, cy_c) = draw_solid_chrome_slider_row(mut ist, 821, tx, y, tw, "Position Y", nd.y, 70.0, win_h - 100.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cy_c { rt.doc.nodes[u].y = ny; rt.doc.nodes[u].toggle_props.y = ny; rt.dirty = true; consumed = true }
+                    y += 40.0
+                    vitro_spike.host.draw_text(tx, y, 1.04, "Toggle Size", 0.90, 0.94, 1.0, 0.90)
+                    y += 16.0
+                    let sz_lbls: Vec<str> = ["Small", "Regular", "Large"]
+                    let (nsz, sz_c) = draw_solid_chrome_segmented("studio_tg_size", tx, y, tw, 26.0, sz_lbls.view_of(), tp.size_preset, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sz_c {
+                        let (tw2, th2) = vitro_spike.toggle.toggle_dimensions_for_size(nsz)
+                        rt.doc.nodes[u].size = nsz
+                        rt.doc.nodes[u].w = tw2
+                        rt.doc.nodes[u].h = th2
+                        rt.doc.nodes[u].toggle_props.size_preset = nsz
+                        rt.doc.nodes[u].toggle_props.track_w = tw2
+                        rt.doc.nodes[u].toggle_props.track_h = th2
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 36.0
+                    let (tw_s, tw_c) = draw_solid_chrome_slider_row(mut ist, 822, tx, y, tw, "Track Width", tp.track_w, 32.0, 120.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if tw_c { rt.doc.nodes[u].w = tw_s; rt.doc.nodes[u].toggle_props.track_w = tw_s; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (th_s, th_c) = draw_solid_chrome_slider_row(mut ist, 823, tx, y, tw, "Track Height", tp.track_h, 18.0, 56.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if th_c { rt.doc.nodes[u].h = th_s; rt.doc.nodes[u].toggle_props.track_h = th_s; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (ta_s, ta_c) = draw_solid_chrome_slider_row(mut ist, 824, tx, y, tw, "Thumb Aspect", tp.thumb_aspect, 1.0, 1.6, "x", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if ta_c { rt.doc.nodes[u].toggle_props.thumb_aspect = ta_s; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (mh_s, mh_c) = draw_solid_chrome_slider_row(mut ist, 825, tx, y, tw, "Min Hit Target", tp.min_hit_target_px, 28.0, 88.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if mh_c { rt.doc.nodes[u].toggle_props.min_hit_target_px = mh_s; rt.dirty = true; consumed = true }
+                } else if nd.kind == "ButtonGroup" {
+                    let gp = nd.group_props
+                    vitro_spike.host.draw_text(tx, y, 0.96, "STACK LAYOUT", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let st_lbls: Vec<str> = ["Free", "H", "V", "Grid"]
+                    let (nst, st_c) = draw_solid_chrome_segmented("studio_bg_stack", tx, y, tw, 26.0, st_lbls.view_of(), gp.stack_mode, inp, mcfg, mut reg, ist.font_family, 1)
+                    if st_c { rt.doc.nodes[u].group_props.stack_mode = nst; vitro_spike.sandbox.layout_button_groups(mut rt.doc); rt.dirty = true; consumed = true }
+                    y += 34.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "MERGE TYPE", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let mt_lbls: Vec<str> = ["Auto", "Liquid", "Bar", "Split"]
+                    let (nmt, mt_c) = draw_solid_chrome_segmented("studio_bg_mtype", tx, y, tw, 26.0, mt_lbls.view_of(), gp.merge_type, inp, mcfg, mut reg, ist.font_family, 1)
+                    if mt_c { rt.doc.nodes[u].group_props.merge_type = nmt; vitro_spike.sandbox.layout_button_groups(mut rt.doc); rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (gres, gres_c) = draw_solid_chrome_slider_row(mut ist, 720, tx, y, tw, "Pull Resistance", gp.resistance, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                    if gres_c { rt.doc.nodes[u].group_props.resistance = gres; rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (gk, gk_c) = draw_solid_chrome_slider_row(mut ist, 721, tx, y, tw, "Smooth Min K", gp.smooth_min_k, 0.0, 48.0, "px", true, inp, mcfg, mut reg, ist.font_family, 1)
+                    if gk_c { rt.doc.nodes[u].group_props.smooth_min_k = gk; rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (gthr, gthr_c) = draw_solid_chrome_slider_row(mut ist, 722, tx, y, tw, "Merge Distance", gp.merge_threshold_px, 4.0, 120.0, "px", true, inp, mcfg, mut reg, ist.font_family, 1)
+                    if gthr_c { rt.doc.nodes[u].group_props.merge_threshold_px = gthr; rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (ggap, ggap_c) = draw_solid_chrome_slider_row(mut ist, 723, tx, y, tw, "Stack Gap", gp.gap_px, 0.0, 64.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if ggap_c { rt.doc.nodes[u].group_props.gap_px = ggap; vitro_spike.sandbox.layout_button_groups(mut rt.doc); rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (gcol, gcol_c) = draw_solid_chrome_slider_row(mut ist, 724, tx, y, tw, "Grid Columns", gp.grid_cols.to_f32(), 1.0, 6.0, "", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if gcol_c { rt.doc.nodes[u].group_props.grid_cols = gcol.to_i32(); vitro_spike.sandbox.layout_button_groups(mut rt.doc); rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (gbar, gbar_c) = draw_solid_chrome_slider_row(mut ist, 725, tx, y, tw, "Bar Radius", gp.bar_corner_radius, 0.0, 44.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if gbar_c { rt.doc.nodes[u].group_props.bar_corner_radius = gbar; rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (gdiv, gdiv_c) = draw_solid_chrome_toggle_row("studio_bg_div", tx, y, tw, "Show Bar Dividers", gp.show_dividers, inp, mcfg, mut reg, ist.font_family)
+                    if gdiv_c { rt.doc.nodes[u].group_props.show_dividers = gdiv; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassJoinButton" {
+                    let jp = nd.join_props.clone()
+                    vitro_spike.host.draw_text(tx, y, 0.96, "GROUP ID (ISOLATION)", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let gid_lbls: Vec<str> = ["ID 1", "ID 2", "ID 3", "ID 4"]
+                    let gid_sel = if jp.group_id >= 1 && jp.group_id <= 4 { jp.group_id - 1 } else { -1 }
+                    let (ngid, gid_c) = draw_solid_chrome_segmented("studio_jb_gid", tx, y, tw, 26.0, gid_lbls.view_of(), gid_sel, inp, mcfg, mut reg, ist.font_family, 1)
+                    if gid_c {
+                        rt.doc.nodes[u].join_props.group_id = ngid + 1
+                        vitro_spike.sandbox.ensure_button_groups(mut rt.doc)
+                        rt.dirty = true; consumed = true
+                        toast = "Assigned to ButtonGroup (${ngid + 1})"
+                    }
+                    y += 32.0
+                    let open_lbls: Vec<str> = ["Edit ButtonGroup (${jp.group_id})"]
+                    let (_, og_c) = draw_solid_chrome_segmented("studio_jb_openg", tx, y, tw, 26.0, open_lbls.view_of(), 0, inp, mcfg, mut reg, ist.font_family, 0)
+                    if og_c {
+                        rt.doc.selected_id = "ButtonGroup (${jp.group_id})"
+                        consumed = true
+                    }
+                    y += 34.0
+                    let (nx, cx_c) = draw_solid_chrome_slider_row(mut ist, 620, tx, y, tw, "Position X", nd.x, 240.0, win_w - 320.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cx_c { rt.doc.nodes[u].x = nx; rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (ny, cy_c) = draw_solid_chrome_slider_row(mut ist, 621, tx, y, tw, "Position Y", nd.y, 70.0, win_h - 100.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cy_c { rt.doc.nodes[u].y = ny; rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (jw, jw_c) = draw_solid_chrome_slider_row(mut ist, 625, tx, y, tw, "Width", nd.w, 44.0, 260.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if jw_c { rt.doc.nodes[u].w = jw; rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (jh, jh_c) = draw_solid_chrome_slider_row(mut ist, 626, tx, y, tw, "Height", nd.h, 28.0, 88.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if jh_c { rt.doc.nodes[u].h = jh; rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (jcr, jcr_c) = draw_solid_chrome_slider_row(mut ist, 627, tx, y, tw, "Corner Radius", jp.corner_radius, 0.0, 44.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if jcr_c { rt.doc.nodes[u].join_props.corner_radius = jcr; rt.doc.nodes[u].corner_radius = jcr; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassButton" {
+                    let (nx, cx_c) = draw_solid_chrome_slider_row(mut ist, 520, tx, y, tw, "Position X", nd.x, 240.0, win_w - 320.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cx_c { rt.doc.nodes[u].x = nx; rt.doc.nodes[u].button_props.cx = nx + nd.w * 0.5; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (ny, cy_c) = draw_solid_chrome_slider_row(mut ist, 521, tx, y, tw, "Position Y", nd.y, 70.0, win_h - 100.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cy_c { rt.doc.nodes[u].y = ny; rt.doc.nodes[u].button_props.cy = ny + nd.h * 0.5; rt.dirty = true; consumed = true }
+                    y += 40.0
+                    vitro_spike.host.draw_text(tx, y, 1.04, "HIG Size", 0.90, 0.94, 1.0, 0.90)
+                    y += 16.0
+                    let sz_lbls: Vec<str> = ["Small", "Medium", "Large"]
+                    let (nsz, sz_c) = draw_solid_chrome_segmented("studio_b_size", tx, y, tw, 26.0, sz_lbls.view_of(), nd.button_props.size, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sz_c {
+                        let sh = vitro_spike.button.size_height(nsz)
+                        rt.doc.nodes[u].size = nsz
+                        rt.doc.nodes[u].h = sh
+                        rt.doc.nodes[u].corner_radius = sh * 0.5
+                        rt.doc.nodes[u].button_props.size = nsz
+                        rt.doc.nodes[u].button_props.height = sh
+                        rt.doc.nodes[u].button_props.corner_radius = sh * 0.5
+                        rt.doc.nodes[u].button_props.padding_x = vitro_spike.button.size_padding_x(nsz)
+                        rt.doc.nodes[u].button_props.text_scale = vitro_spike.button.size_text_scale(nsz)
+                        rt.doc.nodes[u].button_props.icon_size_px = vitro_spike.button.size_icon_px(nsz)
+                        rt.doc.nodes[u].button_props.icon_gap_px = vitro_spike.button.size_icon_gap(nsz)
+                        rt.doc.nodes[u].button_props.cy = nd.y + sh * 0.5
+                        rt.dirty = true
+                        consumed = true
+                    }
+                    y += 34.0
+                    let (nw, cw_c) = draw_solid_chrome_slider_row(mut ist, 522, tx, y, tw, "Width", nd.w, 36.0, 420.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cw_c { rt.doc.nodes[u].w = nw; rt.doc.nodes[u].button_props.width = nw; rt.doc.nodes[u].button_props.cx = nd.x + nw * 0.5; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (nh, ch_c) = draw_solid_chrome_slider_row(mut ist, 523, tx, y, tw, "Height", nd.h, 28.0, 88.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if ch_c { rt.doc.nodes[u].h = nh; rt.doc.nodes[u].button_props.height = nh; rt.doc.nodes[u].button_props.cy = nd.y + nh * 0.5; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (ncr, cr_c) = draw_solid_chrome_slider_row(mut ist, 524, tx, y, tw, "Corner Radius", nd.button_props.corner_radius, 0.0, 44.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cr_c { rt.doc.nodes[u].corner_radius = ncr; rt.doc.nodes[u].button_props.corner_radius = ncr; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (npx, px_c) = draw_solid_chrome_slider_row(mut ist, 525, tx, y, tw, "Padding X", nd.button_props.padding_x, 4.0, 40.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if px_c { rt.doc.nodes[u].button_props.padding_x = npx; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (nmh, mh_c) = draw_solid_chrome_slider_row(mut ist, 526, tx, y, tw, "Min Hit Target", nd.button_props.min_hit_target_px, 28.0, 88.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if mh_c { rt.doc.nodes[u].button_props.min_hit_target_px = nmh; rt.dirty = true; consumed = true }
+                } else {
+                    let (nx, cx_c) = draw_solid_chrome_slider_row(mut ist, 420, tx, y, tw, "Position X", nd.x, 240.0, win_w - 320.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cx_c { rt.doc.nodes[u].x = nx; rt.doc.nodes[u].surface_props.x = nx; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (ny, cy_c) = draw_solid_chrome_slider_row(mut ist, 421, tx, y, tw, "Position Y", nd.y, 70.0, win_h - 100.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cy_c { rt.doc.nodes[u].y = ny; rt.doc.nodes[u].surface_props.y = ny; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (nw, cw_c) = draw_solid_chrome_slider_row(mut ist, 422, tx, y, tw, "Width", nd.w, 44.0, 760.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cw_c { rt.doc.nodes[u].w = nw; rt.doc.nodes[u].surface_props.width = nw; rt.dirty = true; consumed = true }
+                    y += 38.0
+                    let (nh, ch_c) = draw_solid_chrome_slider_row(mut ist, 423, tx, y, tw, "Height", nd.h, 44.0, 560.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if ch_c { rt.doc.nodes[u].h = nh; rt.doc.nodes[u].surface_props.height = nh; rt.dirty = true; consumed = true }
+                    y += 40.0
+                    vitro_spike.host.draw_text(tx, y, 1.04, "Shape", 0.90, 0.94, 1.0, 0.90)
+                    y += 16.0
+                    let sh_lbls: Vec<str> = ["RoundRect", "Capsule", "Circle"]
+                    let (nsh, sh_c) = draw_solid_chrome_segmented("studio_n_shape", tx, y, tw, 26.0, sh_lbls.view_of(), nd.surface_props.shape_kind, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sh_c { rt.doc.nodes[u].surface_props.shape_kind = nsh; rt.dirty = true; consumed = true }
+                    y += 34.0
+                    let (ncr, cr_c) = draw_solid_chrome_slider_row(mut ist, 424, tx, y, tw, "Corner Radius", nd.surface_props.corner_radius, 0.0, 128.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cr_c { rt.doc.nodes[u].corner_radius = ncr; rt.doc.nodes[u].surface_props.corner_radius = ncr; rt.dirty = true; consumed = true }
+                    y += 40.0
+                    vitro_spike.host.draw_text(tx, y, 1.04, "Padding", 0.90, 0.94, 1.0, 0.90)
+                    y += 16.0
+                    let pd_lbls: Vec<str> = ["Compact", "Regular", "Spacious"]
+                    let (npd, pd_c) = draw_solid_chrome_segmented("studio_n_pad", tx, y, tw, 26.0, pd_lbls.view_of(), nd.surface_props.padding_preset, inp, mcfg, mut reg, ist.font_family, 0)
+                    if pd_c { rt.doc.nodes[u].surface_props.padding_preset = npd; rt.dirty = true; consumed = true }
+                    y += 34.0
+                    let (ncc, cc_c) = draw_solid_chrome_toggle_row("studio_n_conc", tx, y, tw, "Concentric Radius", nd.surface_props.concentric_inner_radius, inp, mcfg, mut reg, ist.font_family)
+                    if cc_c { rt.doc.nodes[u].surface_props.concentric_inner_radius = ncc; rt.dirty = true; consumed = true }
                 }
-                y += 38.0
-                let (ndis, dchg) = draw_solid_chrome_toggle_row("studio_p_tg_dis", tx, y, tw, "Disabled", nd.disabled, inp, mcfg, mut reg, ist.font_family)
-                if dchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "disabled", num_value: if ndis { 1.0 } else { 0.0 }, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
+            } else if ist.node_sub_tab == 2 {
+                // ---- LOOK: Variant, Glass Enabled, Tinted, Custom Tint RGB, Content/Typography ----
+                if nd.kind == "TextField" {
+                    let tfp = nd.tf_props.clone()
+                    let tfs = nd.tf_style
+                    vitro_spike.host.draw_text(tx, y, 0.94, "SHELL VARIANT", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let fv_lbls: Vec<str> = ["Regular", "Clear", "Chrome"]
+                    let fv_sel = if tfp.glass_variant == 0 { 0 } else if tfp.glass_variant == 1 { 1 } else { 2 }
+                    let (nfv, fv_c) = draw_solid_chrome_segmented("studio_tf_var", tx, y, tw, 24.0, fv_lbls.view_of(), fv_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if fv_c {
+                        let mat_v = if nfv == 0 { 0 } else if nfv == 1 { 1 } else { 3 }
+                        rt.doc.nodes[u].variant = mat_v
+                        rt.doc.nodes[u].tf_props.glass_variant = mat_v
+                        rt.doc.nodes[u].use_custom_glass = true
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 30.0
+                    let (fge, fge_c) = draw_solid_chrome_toggle_row("studio_tf_gen", tx, y, tw, "Glass Enabled", tfs.glass_enabled, inp, mcfg, mut reg, ist.font_family)
+                    if fge_c { rt.doc.nodes[u].tf_style.glass_enabled = fge; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (fct, fct_c) = draw_solid_chrome_toggle_row("studio_tf_ctint", tx, y, tw, "Custom Tint RGB", tfp.use_custom_tint, inp, mcfg, mut reg, ist.font_family)
+                    if fct_c { rt.doc.nodes[u].tf_props.use_custom_tint = fct; rt.dirty = true; consumed = true }
+                    y += 24.0
+                    if rt.doc.nodes[u].tf_props.use_custom_tint {
+                        let (tr, tr_c) = draw_solid_chrome_slider_row(mut ist, 1060, tx, y, tw, "Tint Red", tfp.custom_tint_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tr_c { rt.doc.nodes[u].tf_props.custom_tint_r = tr; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        let (tg2, tg_c) = draw_solid_chrome_slider_row(mut ist, 1061, tx, y, tw, "Tint Green", tfp.custom_tint_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tg_c { rt.doc.nodes[u].tf_props.custom_tint_g = tg2; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        let (tb, tb_c) = draw_solid_chrome_slider_row(mut ist, 1062, tx, y, tw, "Tint Blue", tfp.custom_tint_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tb_c { rt.doc.nodes[u].tf_props.custom_tint_b = tb; rt.dirty = true; consumed = true }
+                        y += 34.0
+                    }
+                    vitro_spike.host.draw_text(tx, y, 0.94, "INPUT WELL", 0.78, 0.82, 0.90, 0.92)
+                    y += 14.0
+                    let (uwc, uwc_c) = draw_solid_chrome_toggle_row("studio_tf_uwell", tx, y, tw, "Custom Well RGB", tfs.use_custom_well_color, inp, mcfg, mut reg, ist.font_family)
+                    if uwc_c { rt.doc.nodes[u].tf_style.use_custom_well_color = uwc; rt.dirty = true; consumed = true }
+                    y += 24.0
+                    let (wa, wa_c) = draw_solid_chrome_slider_row(mut ist, 1063, tx, y, tw, "Well Opacity", tfs.well_alpha, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if wa_c { rt.doc.nodes[u].tf_style.well_alpha = wa; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    if rt.doc.nodes[u].tf_style.use_custom_well_color {
+                        let (r0, r0_c) = draw_solid_chrome_slider_row(mut ist, 1064, tx, y, tw, "Well Red", tfs.well_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if r0_c { rt.doc.nodes[u].tf_style.well_r = r0; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        let (g0, g0_c) = draw_solid_chrome_slider_row(mut ist, 1065, tx, y, tw, "Well Green", tfs.well_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if g0_c { rt.doc.nodes[u].tf_style.well_g = g0; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        let (b0, b0_c) = draw_solid_chrome_slider_row(mut ist, 1066, tx, y, tw, "Well Blue", tfs.well_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if b0_c { rt.doc.nodes[u].tf_style.well_b = b0; rt.dirty = true; consumed = true }
+                    }
+                } else if nd.kind == "GlassStepper" {
+                    let stp = nd.stepper_props.clone()
+                    let sts = nd.stepper_style.clone()
+                    vitro_spike.host.draw_text(tx, y, 0.94, "CAPSULE VARIANT", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let sv_lbls: Vec<str> = ["Regular", "Clear", "Prom", "Chrome"]
+                    let sv_sel = if stp.glass_variant <= 3 { stp.glass_variant } else { -1 }
+                    let (nsv, sv_c) = draw_solid_chrome_segmented("studio_st_var", tx, y, tw, 24.0, sv_lbls.view_of(), sv_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sv_c { rt.doc.nodes[u].variant = nsv; rt.doc.nodes[u].stepper_props.glass_variant = nsv; rt.doc.nodes[u].use_custom_glass = true; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    let (sge, sge_c) = draw_solid_chrome_toggle_row("studio_st_gen", tx, y, tw, "Glass Enabled", stp.glass_enabled, inp, mcfg, mut reg, ist.font_family)
+                    if sge_c { rt.doc.nodes[u].stepper_props.glass_enabled = sge; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (sdv, sdv_c) = draw_solid_chrome_toggle_row("studio_st_div", tx, y, tw, "Show Dividers", sts.show_dividers, inp, mcfg, mut reg, ist.font_family)
+                    if sdv_c { rt.doc.nodes[u].stepper_style.show_dividers = sdv; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (sct, sct_c) = draw_solid_chrome_toggle_row("studio_st_ctint", tx, y, tw, "Custom Tint RGB", stp.use_custom_tint, inp, mcfg, mut reg, ist.font_family)
+                    if sct_c { rt.doc.nodes[u].stepper_props.use_custom_tint = sct; rt.dirty = true; consumed = true }
+                    y += 24.0
+                    if rt.doc.nodes[u].stepper_props.use_custom_tint {
+                        let (tr, tr_c) = draw_solid_chrome_slider_row(mut ist, 1210, tx, y, tw, "Tint Red", stp.custom_tint_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tr_c { rt.doc.nodes[u].stepper_props.custom_tint_r = tr; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        let (tg2, tg_c) = draw_solid_chrome_slider_row(mut ist, 1211, tx, y, tw, "Tint Green", stp.custom_tint_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tg_c { rt.doc.nodes[u].stepper_props.custom_tint_g = tg2; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        let (tb, tb_c) = draw_solid_chrome_slider_row(mut ist, 1212, tx, y, tw, "Tint Blue", stp.custom_tint_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tb_c { rt.doc.nodes[u].stepper_props.custom_tint_b = tb; rt.dirty = true; consumed = true }
+                        y += 34.0
+                    }
+                    vitro_spike.host.draw_text(tx, y, 0.94, "CAPSULE COLOR", 0.78, 0.82, 0.90, 0.92)
+                    y += 14.0
+                    let (ucc, ucc_c) = draw_solid_chrome_toggle_row("studio_st_ucc", tx, y, tw, "Custom Capsule RGB", sts.use_custom_capsule_color, inp, mcfg, mut reg, ist.font_family)
+                    if ucc_c { rt.doc.nodes[u].stepper_style.use_custom_capsule_color = ucc; rt.dirty = true; consumed = true }
+                    y += 24.0
+                    let (ca, ca_c) = draw_solid_chrome_slider_row(mut ist, 1213, tx, y, tw, "Capsule Opacity", sts.capsule_alpha, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if ca_c { rt.doc.nodes[u].stepper_style.capsule_alpha = ca; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    if rt.doc.nodes[u].stepper_style.use_custom_capsule_color {
+                        let (r0, r0_c) = draw_solid_chrome_slider_row(mut ist, 1214, tx, y, tw, "Capsule Red", sts.capsule_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if r0_c { rt.doc.nodes[u].stepper_style.capsule_r = r0; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        let (g0, g0_c) = draw_solid_chrome_slider_row(mut ist, 1215, tx, y, tw, "Capsule Green", sts.capsule_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if g0_c { rt.doc.nodes[u].stepper_style.capsule_g = g0; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        let (b0, b0_c) = draw_solid_chrome_slider_row(mut ist, 1216, tx, y, tw, "Capsule Blue", sts.capsule_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if b0_c { rt.doc.nodes[u].stepper_style.capsule_b = b0; rt.dirty = true; consumed = true }
+                    }
+                } else if nd.kind == "SearchField" {
+                    let sfp = nd.sf_props.clone()
+                    vitro_spike.host.draw_text(tx, y, 0.94, "SHELL VARIANT", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let sv_lbls: Vec<str> = ["Regular", "Clear", "Chrome"]
+                    let sv_sel = if sfp.glass_variant == 0 { 0 } else if sfp.glass_variant == 1 { 1 } else { 2 }
+                    let (nsv, sv_c) = draw_solid_chrome_segmented("studio_sf_var", tx, y, tw, 24.0, sv_lbls.view_of(), sv_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sv_c {
+                        let mat_v = if nsv == 0 { 0 } else if nsv == 1 { 1 } else { 3 }
+                        rt.doc.nodes[u].variant = mat_v
+                        rt.doc.nodes[u].sf_props.glass_variant = mat_v
+                        rt.doc.nodes[u].use_custom_glass = true
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 30.0
+                    let (sge, sge_c) = draw_solid_chrome_toggle_row("studio_sf_gen", tx, y, tw, "Glass Enabled", sfp.glass_enabled, inp, mcfg, mut reg, ist.font_family)
+                    if sge_c { rt.doc.nodes[u].sf_props.glass_enabled = sge; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (sct, sct_c) = draw_solid_chrome_toggle_row("studio_sf_ctint", tx, y, tw, "Custom Tint RGB", sfp.use_custom_tint, inp, mcfg, mut reg, ist.font_family)
+                    if sct_c { rt.doc.nodes[u].sf_props.use_custom_tint = sct; rt.dirty = true; consumed = true }
+                    y += 24.0
+                    if rt.doc.nodes[u].sf_props.use_custom_tint {
+                        let (tr, tr_c) = draw_solid_chrome_slider_row(mut ist, 1110, tx, y, tw, "Tint Red", sfp.custom_tint_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tr_c { rt.doc.nodes[u].sf_props.custom_tint_r = tr; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        let (tg2, tg_c) = draw_solid_chrome_slider_row(mut ist, 1111, tx, y, tw, "Tint Green", sfp.custom_tint_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tg_c { rt.doc.nodes[u].sf_props.custom_tint_g = tg2; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        let (tb, tb_c) = draw_solid_chrome_slider_row(mut ist, 1112, tx, y, tw, "Tint Blue", sfp.custom_tint_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tb_c { rt.doc.nodes[u].sf_props.custom_tint_b = tb; rt.dirty = true; consumed = true }
+                        y += 34.0
+                    }
+                    vitro_spike.host.draw_text(tx, y, 0.94, "RECENT POPOVER", 0.78, 0.82, 0.90, 0.92)
+                    y += 14.0
+                    let (srp, srp_c) = draw_solid_chrome_toggle_row("studio_sf_pop", tx, y, tw, "Show Recent Popover", sfp.show_recent_popover, inp, mcfg, mut reg, ist.font_family)
+                    if srp_c { rt.doc.nodes[u].sf_props.show_recent_popover = srp; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (spr, spr_c) = draw_solid_chrome_slider_row(mut ist, 1113, tx, y, tw, "Popover Radius", sfp.popover_radius, 6.0, 28.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if spr_c { rt.doc.nodes[u].sf_props.popover_radius = spr; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (snk, snk_c) = draw_solid_chrome_slider_row(mut ist, 1114, tx, y, tw, "Neck Blend K", sfp.popover_neck_k, 0.0, 36.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if snk_c { rt.doc.nodes[u].sf_props.popover_neck_k = snk; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (shh, shh_c) = draw_solid_chrome_slider_row(mut ist, 1115, tx, y, tw, "Header Height", sfp.popover_header_h, 18.0, 44.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if shh_c { rt.doc.nodes[u].sf_props.popover_header_h = shh; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (srh, srh_c) = draw_solid_chrome_slider_row(mut ist, 1116, tx, y, tw, "Row Height", sfp.popover_row_h, 22.0, 48.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if srh_c { rt.doc.nodes[u].sf_props.popover_row_h = srh; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (sbp, sbp_c) = draw_solid_chrome_slider_row(mut ist, 1117, tx, y, tw, "Bottom Pad", sfp.popover_bottom_pad, 2.0, 20.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sbp_c { rt.doc.nodes[u].sf_props.popover_bottom_pad = sbp; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (smr, smr_c) = draw_solid_chrome_slider_row(mut ist, 1118, tx, y, tw, "Max Recent", sfp.max_recent_items.to_f32(), 0.0, 8.0, "", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if smr_c { rt.doc.nodes[u].sf_props.max_recent_items = smr.to_i32(); rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (shs, shs_c) = draw_solid_chrome_slider_row(mut ist, 1119, tx, y, tw, "Header Scale", sfp.popover_header_scale, 0.7, 1.6, "x", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if shs_c { rt.doc.nodes[u].sf_props.popover_header_scale = shs; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (srs, srs_c) = draw_solid_chrome_slider_row(mut ist, 1120, tx, y, tw, "Row Scale", sfp.popover_row_scale, 0.7, 1.8, "x", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if srs_c { rt.doc.nodes[u].sf_props.popover_row_scale = srs; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (scts, scts_c) = draw_solid_chrome_toggle_row("studio_sf_ctsh", tx, y, tw, "Clear Text Shadow", sfp.clear_text_shadow, inp, mcfg, mut reg, ist.font_family)
+                    if scts_c { rt.doc.nodes[u].sf_props.clear_text_shadow = scts; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassTabBar" {
+                    let tbp = nd.tabbar_props.clone()
+                    let tbs = nd.tabbar_style
+                    let part_lbls: Vec<str> = ["Bar & Tabs", "Active Droplet"]
+                    let (npt, pt_c) = draw_solid_chrome_segmented("studio_tb_lpart", tx, y, tw, 24.0, part_lbls.view_of(), ist.tabbar_look_part, inp, mcfg, mut reg, ist.font_family, 1)
+                    if pt_c { ist.tabbar_look_part = npt; ist.active_slider = -1; consumed = true }
+                    y += 32.0
+                    if ist.tabbar_look_part == 0 {
+                        vitro_spike.host.draw_text(tx, y, 0.94, "BAR VARIANT", 0.68, 0.74, 0.84, 0.86)
+                        y += 14.0
+                        let bv_lbls: Vec<str> = ["Regular", "Clear", "Prom", "Chrome"]
+                        let bv_sel = if tbp.glass_variant <= 3 { tbp.glass_variant } else { -1 }
+                        let (nbv, bv_c) = draw_solid_chrome_segmented("studio_tb_var", tx, y, tw, 24.0, bv_lbls.view_of(), bv_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                        if bv_c { rt.doc.nodes[u].variant = nbv; rt.doc.nodes[u].tabbar_props.glass_variant = nbv; rt.doc.nodes[u].use_custom_glass = true; rt.dirty = true; consumed = true }
+                        y += 30.0
+                        let (bge, bge_c) = draw_solid_chrome_toggle_row("studio_tb_gen", tx, y, tw, "Glass Enabled", tbs.glass_enabled, inp, mcfg, mut reg, ist.font_family)
+                        if bge_c { rt.doc.nodes[u].tabbar_style.glass_enabled = bge; rt.dirty = true; consumed = true }
+                        y += 26.0
+                        let (sbd, sbd_c) = draw_solid_chrome_toggle_row("studio_tb_bdg", tx, y, tw, "Show Badges", tbs.show_badges, inp, mcfg, mut reg, ist.font_family)
+                        if sbd_c { rt.doc.nodes[u].tabbar_style.show_badges = sbd; rt.dirty = true; consumed = true }
+                        y += 28.0
+                        vitro_spike.host.draw_text(tx, y, 0.94, "ACCENT TINT", 0.44, 0.78, 1.0, 0.92)
+                        y += 14.0
+                        let tc_lbls: Vec<str> = ["Blue", "Coral", "Green", "Violet"]
+                        let (ntc, tc_c) = draw_solid_chrome_segmented("studio_tb_tcol", tx, y, tw, 24.0, tc_lbls.view_of(), tbp.tint_variant, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tc_c { rt.doc.nodes[u].tint_variant = ntc; rt.doc.nodes[u].tabbar_props.tint_variant = ntc; rt.doc.nodes[u].tabbar_props.use_custom_tint = false; rt.dirty = true; consumed = true }
+                        y += 28.0
+                        let (bct, bct_c) = draw_solid_chrome_toggle_row("studio_tb_ctint", tx, y, tw, "Custom Tint RGB", tbp.use_custom_tint, inp, mcfg, mut reg, ist.font_family)
+                        if bct_c { rt.doc.nodes[u].tabbar_props.use_custom_tint = bct; rt.dirty = true; consumed = true }
+                        y += 24.0
+                        if rt.doc.nodes[u].tabbar_props.use_custom_tint {
+                            let (tr, tr_c) = draw_solid_chrome_slider_row(mut ist, 1010, tx, y, tw, "Tint Red", tbp.custom_tint_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if tr_c { rt.doc.nodes[u].tabbar_props.custom_tint_r = tr; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (tg2, tg_c) = draw_solid_chrome_slider_row(mut ist, 1011, tx, y, tw, "Tint Green", tbp.custom_tint_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if tg_c { rt.doc.nodes[u].tabbar_props.custom_tint_g = tg2; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (tb, tb_c) = draw_solid_chrome_slider_row(mut ist, 1012, tx, y, tw, "Tint Blue", tbp.custom_tint_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if tb_c { rt.doc.nodes[u].tabbar_props.custom_tint_b = tb; rt.dirty = true; consumed = true }
+                            y += 34.0
+                        }
+                        vitro_spike.host.draw_text(tx, y, 0.94, "BAR COLOR", 0.78, 0.82, 0.90, 0.92)
+                        y += 14.0
+                        let (ubc, ubc_c) = draw_solid_chrome_toggle_row("studio_tb_ubr", tx, y, tw, "Custom Bar RGB", tbs.use_custom_bar_color, inp, mcfg, mut reg, ist.font_family)
+                        if ubc_c { rt.doc.nodes[u].tabbar_style.use_custom_bar_color = ubc; rt.dirty = true; consumed = true }
+                        y += 24.0
+                        let (ba, ba_c) = draw_solid_chrome_slider_row(mut ist, 1013, tx, y, tw, "Bar Opacity", tbs.bar_alpha, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if ba_c { rt.doc.nodes[u].tabbar_style.bar_alpha = ba; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        if rt.doc.nodes[u].tabbar_style.use_custom_bar_color {
+                            let (r0, r0_c) = draw_solid_chrome_slider_row(mut ist, 1014, tx, y, tw, "Bar Red", tbs.bar_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                            if r0_c { rt.doc.nodes[u].tabbar_style.bar_r = r0; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (g0, g0_c) = draw_solid_chrome_slider_row(mut ist, 1015, tx, y, tw, "Bar Green", tbs.bar_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                            if g0_c { rt.doc.nodes[u].tabbar_style.bar_g = g0; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (b0, b0_c) = draw_solid_chrome_slider_row(mut ist, 1016, tx, y, tw, "Bar Blue", tbs.bar_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                            if b0_c { rt.doc.nodes[u].tabbar_style.bar_b = b0; rt.dirty = true; consumed = true }
+                        }
+                    } else {
+                        let (dgm, dgm_c) = draw_solid_chrome_toggle_row("studio_tb_dgm", tx, y, tw, "Glass Lens Droplet", tbs.droplet_glass_mode, inp, mcfg, mut reg, ist.font_family)
+                        if dgm_c { rt.doc.nodes[u].tabbar_style.droplet_glass_mode = dgm; rt.dirty = true; consumed = true }
+                        y += 30.0
+                        let (dbr, dbr_c) = draw_solid_chrome_slider_row(mut ist, 1020, tx, y, tw, "Frost (Rest)", tbs.droplet_blur_rest, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if dbr_c { rt.doc.nodes[u].tabbar_style.droplet_blur_rest = dbr; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (dbp, dbp_c) = draw_solid_chrome_slider_row(mut ist, 1021, tx, y, tw, "Frost (Press)", tbs.droplet_blur_press, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if dbp_c { rt.doc.nodes[u].tabbar_style.droplet_blur_press = dbp; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (drm, drm_c) = draw_solid_chrome_slider_row(mut ist, 1022, tx, y, tw, "Droplet Rim", tbs.droplet_rim, 0.0, 2.5, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if drm_c { rt.doc.nodes[u].tabbar_style.droplet_rim = drm; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (udc, udc_c) = draw_solid_chrome_toggle_row("studio_tb_udc", tx, y, tw, "Custom Droplet RGB", tbs.use_custom_droplet_color, inp, mcfg, mut reg, ist.font_family)
+                        if udc_c { rt.doc.nodes[u].tabbar_style.use_custom_droplet_color = udc; rt.dirty = true; consumed = true }
+                        y += 26.0
+                        let (da, da_c) = draw_solid_chrome_slider_row(mut ist, 1023, tx, y, tw, "Droplet Opacity", tbs.droplet_alpha, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if da_c { rt.doc.nodes[u].tabbar_style.droplet_alpha = da; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        if rt.doc.nodes[u].tabbar_style.use_custom_droplet_color {
+                            let (dr, dr_c) = draw_solid_chrome_slider_row(mut ist, 1024, tx, y, tw, "Droplet Red", tbs.droplet_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if dr_c { rt.doc.nodes[u].tabbar_style.droplet_r = dr; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (dg2, dg_c) = draw_solid_chrome_slider_row(mut ist, 1025, tx, y, tw, "Droplet Green", tbs.droplet_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if dg_c { rt.doc.nodes[u].tabbar_style.droplet_g = dg2; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (db, db_c) = draw_solid_chrome_slider_row(mut ist, 1026, tx, y, tw, "Droplet Blue", tbs.droplet_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if db_c { rt.doc.nodes[u].tabbar_style.droplet_b = db; rt.dirty = true; consumed = true }
+                        }
+                    }
+                } else if nd.kind == "SegmentedControl" {
+                    let sgp = nd.seg_props.clone()
+                    let sgs = nd.seg_style
+                    let part_lbls: Vec<str> = ["Track & Labels", "Active Capsule"]
+                    let (npt, pt_c) = draw_solid_chrome_segmented("studio_sg_lpart", tx, y, tw, 24.0, part_lbls.view_of(), ist.seg_look_part, inp, mcfg, mut reg, ist.font_family, 1)
+                    if pt_c { ist.seg_look_part = npt; ist.active_slider = -1; consumed = true }
+                    y += 32.0
+                    if ist.seg_look_part == 0 {
+                        vitro_spike.host.draw_text(tx, y, 0.94, "TRACK VARIANT", 0.68, 0.74, 0.84, 0.86)
+                        y += 14.0
+                        let sv_lbls: Vec<str> = ["Regular", "Clear", "Prom", "Chrome"]
+                        let sv_sel = if sgp.glass_variant <= 3 { sgp.glass_variant } else { -1 }
+                        let (nsv, sv_c) = draw_solid_chrome_segmented("studio_sg_var", tx, y, tw, 24.0, sv_lbls.view_of(), sv_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                        if sv_c { rt.doc.nodes[u].variant = nsv; rt.doc.nodes[u].seg_props.glass_variant = nsv; rt.doc.nodes[u].use_custom_glass = true; rt.dirty = true; consumed = true }
+                        y += 30.0
+                        let (sge, sge_c) = draw_solid_chrome_toggle_row("studio_sg_gen", tx, y, tw, "Glass Enabled", sgs.glass_enabled, inp, mcfg, mut reg, ist.font_family)
+                        if sge_c { rt.doc.nodes[u].seg_style.glass_enabled = sge; rt.dirty = true; consumed = true }
+                        y += 26.0
+                        let (sdv, sdv_c) = draw_solid_chrome_toggle_row("studio_sg_div", tx, y, tw, "Show Dividers", sgs.show_dividers, inp, mcfg, mut reg, ist.font_family)
+                        if sdv_c { rt.doc.nodes[u].seg_style.show_dividers = sdv; rt.dirty = true; consumed = true }
+                        y += 28.0
+                        vitro_spike.host.draw_text(tx, y, 0.94, "ACCENT TINT", 0.44, 0.78, 1.0, 0.92)
+                        y += 14.0
+                        let tc_lbls: Vec<str> = ["Blue", "Coral", "Green", "Violet"]
+                        let (ntc, tc_c) = draw_solid_chrome_segmented("studio_sg_tcol", tx, y, tw, 24.0, tc_lbls.view_of(), sgp.tint_variant, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tc_c { rt.doc.nodes[u].tint_variant = ntc; rt.doc.nodes[u].seg_props.tint_variant = ntc; rt.doc.nodes[u].seg_props.use_custom_tint = false; rt.dirty = true; consumed = true }
+                        y += 28.0
+                        let (sct, sct_c) = draw_solid_chrome_toggle_row("studio_sg_ctint", tx, y, tw, "Custom Tint RGB", sgp.use_custom_tint, inp, mcfg, mut reg, ist.font_family)
+                        if sct_c { rt.doc.nodes[u].seg_props.use_custom_tint = sct; rt.dirty = true; consumed = true }
+                        y += 24.0
+                        if rt.doc.nodes[u].seg_props.use_custom_tint {
+                            let (tr, tr_c) = draw_solid_chrome_slider_row(mut ist, 960, tx, y, tw, "Tint Red", sgp.custom_tint_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if tr_c { rt.doc.nodes[u].seg_props.custom_tint_r = tr; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (tg2, tg_c) = draw_solid_chrome_slider_row(mut ist, 961, tx, y, tw, "Tint Green", sgp.custom_tint_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if tg_c { rt.doc.nodes[u].seg_props.custom_tint_g = tg2; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (tb, tb_c) = draw_solid_chrome_slider_row(mut ist, 962, tx, y, tw, "Tint Blue", sgp.custom_tint_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if tb_c { rt.doc.nodes[u].seg_props.custom_tint_b = tb; rt.dirty = true; consumed = true }
+                            y += 34.0
+                        }
+                        vitro_spike.host.draw_text(tx, y, 0.94, "TRACK COLOR", 0.78, 0.82, 0.90, 0.92)
+                        y += 14.0
+                        let (utc, utc_c) = draw_solid_chrome_toggle_row("studio_sg_utrk", tx, y, tw, "Custom Track RGB", sgs.use_custom_track_color, inp, mcfg, mut reg, ist.font_family)
+                        if utc_c { rt.doc.nodes[u].seg_style.use_custom_track_color = utc; rt.dirty = true; consumed = true }
+                        y += 24.0
+                        let (ta, ta_c) = draw_solid_chrome_slider_row(mut ist, 963, tx, y, tw, "Track Opacity", sgs.track_alpha, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if ta_c { rt.doc.nodes[u].seg_style.track_alpha = ta; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        if rt.doc.nodes[u].seg_style.use_custom_track_color {
+                            let (r0, r0_c) = draw_solid_chrome_slider_row(mut ist, 964, tx, y, tw, "Track Red", sgs.track_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                            if r0_c { rt.doc.nodes[u].seg_style.track_r = r0; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (g0, g0_c) = draw_solid_chrome_slider_row(mut ist, 965, tx, y, tw, "Track Green", sgs.track_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                            if g0_c { rt.doc.nodes[u].seg_style.track_g = g0; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (b0, b0_c) = draw_solid_chrome_slider_row(mut ist, 966, tx, y, tw, "Track Blue", sgs.track_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                            if b0_c { rt.doc.nodes[u].seg_style.track_b = b0; rt.dirty = true; consumed = true }
+                        }
+                    } else {
+                        let (cgm, cgm_c) = draw_solid_chrome_toggle_row("studio_sg_cgm", tx, y, tw, "Glass Lens Capsule", sgs.capsule_glass_mode, inp, mcfg, mut reg, ist.font_family)
+                        if cgm_c { rt.doc.nodes[u].seg_style.capsule_glass_mode = cgm; rt.dirty = true; consumed = true }
+                        y += 30.0
+                        let (cbr, cbr_c) = draw_solid_chrome_slider_row(mut ist, 970, tx, y, tw, "Frost (Rest)", sgs.capsule_blur_rest, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if cbr_c { rt.doc.nodes[u].seg_style.capsule_blur_rest = cbr; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (cbp, cbp_c) = draw_solid_chrome_slider_row(mut ist, 971, tx, y, tw, "Frost (Press)", sgs.capsule_blur_press, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if cbp_c { rt.doc.nodes[u].seg_style.capsule_blur_press = cbp; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (crm, crm_c) = draw_solid_chrome_slider_row(mut ist, 972, tx, y, tw, "Capsule Rim", sgs.capsule_rim, 0.0, 2.5, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if crm_c { rt.doc.nodes[u].seg_style.capsule_rim = crm; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (ucc, ucc_c) = draw_solid_chrome_toggle_row("studio_sg_ucc", tx, y, tw, "Custom Capsule RGB", sgs.use_custom_capsule_color, inp, mcfg, mut reg, ist.font_family)
+                        if ucc_c { rt.doc.nodes[u].seg_style.use_custom_capsule_color = ucc; rt.dirty = true; consumed = true }
+                        y += 26.0
+                        let (ca, ca_c) = draw_solid_chrome_slider_row(mut ist, 973, tx, y, tw, "Capsule Opacity", sgs.capsule_alpha, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if ca_c { rt.doc.nodes[u].seg_style.capsule_alpha = ca; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        if rt.doc.nodes[u].seg_style.use_custom_capsule_color {
+                            let (cr, cr_c) = draw_solid_chrome_slider_row(mut ist, 974, tx, y, tw, "Capsule Red", sgs.capsule_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if cr_c { rt.doc.nodes[u].seg_style.capsule_r = cr; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (cg2, cg_c) = draw_solid_chrome_slider_row(mut ist, 975, tx, y, tw, "Capsule Green", sgs.capsule_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if cg_c { rt.doc.nodes[u].seg_style.capsule_g = cg2; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (cb, cb_c) = draw_solid_chrome_slider_row(mut ist, 976, tx, y, tw, "Capsule Blue", sgs.capsule_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if cb_c { rt.doc.nodes[u].seg_style.capsule_b = cb; rt.dirty = true; consumed = true }
+                        }
+                    }
+                } else if nd.kind == "GlassSlider" {
+                    let slp = nd.slider_props.clone()
+                    let sls = nd.slider_style
+                    let part_lbls: Vec<str> = ["Track & Fill", "Handle"]
+                    let (npt, pt_c) = draw_solid_chrome_segmented("studio_sl_lpart", tx, y, tw, 24.0, part_lbls.view_of(), ist.slider_look_part, inp, mcfg, mut reg, ist.font_family, 1)
+                    if pt_c { ist.slider_look_part = npt; ist.active_slider = -1; consumed = true }
+                    y += 32.0
+                    if ist.slider_look_part == 0 {
+                        vitro_spike.host.draw_text(tx, y, 0.94, "TRACK VARIANT", 0.68, 0.74, 0.84, 0.86)
+                        y += 14.0
+                        let sv_lbls: Vec<str> = ["Regular", "Clear", "Prom", "Chrome"]
+                        let sv_sel = if slp.glass_variant <= 3 { slp.glass_variant } else { -1 }
+                        let (nsv, sv_c) = draw_solid_chrome_segmented("studio_sl_var", tx, y, tw, 24.0, sv_lbls.view_of(), sv_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                        if sv_c { rt.doc.nodes[u].variant = nsv; rt.doc.nodes[u].slider_props.glass_variant = nsv; rt.doc.nodes[u].use_custom_glass = true; rt.dirty = true; consumed = true }
+                        y += 30.0
+                        let (sge, sge_c) = draw_solid_chrome_toggle_row("studio_sl_gen", tx, y, tw, "Glass Enabled", slp.glass_enabled, inp, mcfg, mut reg, ist.font_family)
+                        if sge_c { rt.doc.nodes[u].slider_props.glass_enabled = sge; rt.dirty = true; consumed = true }
+                        y += 28.0
+                        vitro_spike.host.draw_text(tx, y, 0.94, "FILL COLOR", 0.44, 0.78, 1.0, 0.92)
+                        y += 14.0
+                        let sc_lbls: Vec<str> = ["Blue", "Amber", "Green", "Purple"]
+                        let (nsc, sc_c) = draw_solid_chrome_segmented("studio_sl_tcol", tx, y, tw, 24.0, sc_lbls.view_of(), slp.tint_variant, inp, mcfg, mut reg, ist.font_family, 1)
+                        if sc_c { rt.doc.nodes[u].tint_variant = nsc; rt.doc.nodes[u].slider_props.tint_variant = nsc; rt.doc.nodes[u].slider_props.use_custom_tint = false; rt.dirty = true; consumed = true }
+                        y += 28.0
+                        let (fa, fa_c) = draw_solid_chrome_slider_row(mut ist, 910, tx, y, tw, "Fill Opacity", sls.fill_alpha, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if fa_c { rt.doc.nodes[u].slider_style.fill_alpha = fa; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        let (sct, sct_c) = draw_solid_chrome_toggle_row("studio_sl_ctint", tx, y, tw, "Custom Fill RGB", slp.use_custom_tint, inp, mcfg, mut reg, ist.font_family)
+                        if sct_c { rt.doc.nodes[u].slider_props.use_custom_tint = sct; rt.dirty = true; consumed = true }
+                        y += 24.0
+                        if rt.doc.nodes[u].slider_props.use_custom_tint {
+                            let (sr, sr_c) = draw_solid_chrome_slider_row(mut ist, 911, tx, y, tw, "Fill Red", slp.custom_tint_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if sr_c { rt.doc.nodes[u].slider_props.custom_tint_r = sr; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (sg, sg_c) = draw_solid_chrome_slider_row(mut ist, 912, tx, y, tw, "Fill Green", slp.custom_tint_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if sg_c { rt.doc.nodes[u].slider_props.custom_tint_g = sg; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (sb, sb_c) = draw_solid_chrome_slider_row(mut ist, 913, tx, y, tw, "Fill Blue", slp.custom_tint_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if sb_c { rt.doc.nodes[u].slider_props.custom_tint_b = sb; rt.dirty = true; consumed = true }
+                            y += 34.0
+                        }
+                        vitro_spike.host.draw_text(tx, y, 0.94, "TRACK COLOR", 0.78, 0.82, 0.90, 0.92)
+                        y += 14.0
+                        let (utc, utc_c) = draw_solid_chrome_toggle_row("studio_sl_utrk", tx, y, tw, "Custom Track RGB", sls.use_custom_track_color, inp, mcfg, mut reg, ist.font_family)
+                        if utc_c { rt.doc.nodes[u].slider_style.use_custom_track_color = utc; rt.dirty = true; consumed = true }
+                        y += 24.0
+                        let (ta, ta_c) = draw_solid_chrome_slider_row(mut ist, 914, tx, y, tw, "Track Opacity", sls.track_alpha, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if ta_c { rt.doc.nodes[u].slider_style.track_alpha = ta; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        if rt.doc.nodes[u].slider_style.use_custom_track_color {
+                            let (tr, tr_c) = draw_solid_chrome_slider_row(mut ist, 915, tx, y, tw, "Track Red", sls.track_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                            if tr_c { rt.doc.nodes[u].slider_style.track_r = tr; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (tg2, tg_c) = draw_solid_chrome_slider_row(mut ist, 916, tx, y, tw, "Track Green", sls.track_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                            if tg_c { rt.doc.nodes[u].slider_style.track_g = tg2; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (tb, tb_c) = draw_solid_chrome_slider_row(mut ist, 917, tx, y, tw, "Track Blue", sls.track_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                            if tb_c { rt.doc.nodes[u].slider_style.track_b = tb; rt.dirty = true; consumed = true }
+                        }
+                    } else {
+                        // ---- HANDLE (THUMB) FULL CONTROLS ----
+                        let (hgm, hgm_c) = draw_solid_chrome_toggle_row("studio_sl_hgm", tx, y, tw, "Glass Lens Handle", sls.handle_glass_mode, inp, mcfg, mut reg, ist.font_family)
+                        if hgm_c { rt.doc.nodes[u].slider_style.handle_glass_mode = hgm; rt.dirty = true; consumed = true }
+                        y += 28.0
+                        let (thw, thw_c) = draw_solid_chrome_slider_row(mut ist, 920, tx, y, tw, "Thumb Width", slp.thumb_half_w, 6.0, 24.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if thw_c { rt.doc.nodes[u].slider_props.thumb_half_w = thw; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (thh, thh_c) = draw_solid_chrome_slider_row(mut ist, 921, tx, y, tw, "Thumb Height", slp.thumb_half_h, 5.0, 18.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if thh_c { rt.doc.nodes[u].slider_props.thumb_half_h = thh; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (hcr, hcr_c) = draw_solid_chrome_slider_row(mut ist, 922, tx, y, tw, "Handle Radius", sls.handle_corner_radius, 0.0, 24.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                        if hcr_c { rt.doc.nodes[u].slider_style.handle_corner_radius = hcr; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (hps, hps_c) = draw_solid_chrome_slider_row(mut ist, 923, tx, y, tw, "Press Expand", sls.handle_press_scale, 0.0, 0.40, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if hps_c { rt.doc.nodes[u].slider_style.handle_press_scale = hps; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (hbr, hbr_c) = draw_solid_chrome_slider_row(mut ist, 924, tx, y, tw, "Frost (Rest)", sls.handle_blur_rest, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if hbr_c { rt.doc.nodes[u].slider_style.handle_blur_rest = hbr; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (hbp, hbp_c) = draw_solid_chrome_slider_row(mut ist, 925, tx, y, tw, "Frost (Press)", sls.handle_blur_press, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if hbp_c { rt.doc.nodes[u].slider_style.handle_blur_press = hbp; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (hrm, hrm_c) = draw_solid_chrome_slider_row(mut ist, 926, tx, y, tw, "Handle Rim", sls.handle_rim, 0.0, 2.5, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if hrm_c { rt.doc.nodes[u].slider_style.handle_rim = hrm; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (uhc, uhc_c) = draw_solid_chrome_toggle_row("studio_sl_uhc", tx, y, tw, "Custom Handle RGB", sls.use_custom_handle_color, inp, mcfg, mut reg, ist.font_family)
+                        if uhc_c { rt.doc.nodes[u].slider_style.use_custom_handle_color = uhc; rt.dirty = true; consumed = true }
+                        y += 26.0
+                        let (ha, ha_c) = draw_solid_chrome_slider_row(mut ist, 927, tx, y, tw, "Handle Opacity", sls.handle_alpha, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if ha_c { rt.doc.nodes[u].slider_style.handle_alpha = ha; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        if rt.doc.nodes[u].slider_style.use_custom_handle_color {
+                            let (hr, hr_c) = draw_solid_chrome_slider_row(mut ist, 928, tx, y, tw, "Handle Red", sls.handle_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if hr_c { rt.doc.nodes[u].slider_style.handle_r = hr; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (hg, hg_c) = draw_solid_chrome_slider_row(mut ist, 929, tx, y, tw, "Handle Green", sls.handle_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if hg_c { rt.doc.nodes[u].slider_style.handle_g = hg; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (hb, hb_c) = draw_solid_chrome_slider_row(mut ist, 930, tx, y, tw, "Handle Blue", sls.handle_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if hb_c { rt.doc.nodes[u].slider_style.handle_b = hb; rt.dirty = true; consumed = true }
+                        }
+                    }
+                } else if nd.kind == "GlassToggle" {
+                    let tp = nd.toggle_props.clone()
+                    let ts = nd.toggle_style
+                    let part_lbls: Vec<str> = ["Track Colors", "Handle"]
+                    let (npt, pt_c) = draw_solid_chrome_segmented("studio_tg_lpart", tx, y, tw, 24.0, part_lbls.view_of(), ist.toggle_look_part, inp, mcfg, mut reg, ist.font_family, 1)
+                    if pt_c { ist.toggle_look_part = npt; ist.active_slider = -1; consumed = true }
+                    y += 32.0
+                    if ist.toggle_look_part == 0 {
+                        vitro_spike.host.draw_text(tx, y, 0.94, "TRACK VARIANT", 0.68, 0.74, 0.84, 0.86)
+                        y += 14.0
+                        let tv_lbls: Vec<str> = ["Regular", "Clear", "Prom", "Chrome"]
+                        let tv_sel = if tp.glass_variant <= 3 { tp.glass_variant } else { -1 }
+                        let (ntv, tv_c) = draw_solid_chrome_segmented("studio_tg_var", tx, y, tw, 24.0, tv_lbls.view_of(), tv_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                        if tv_c { rt.doc.nodes[u].variant = ntv; rt.doc.nodes[u].toggle_props.glass_variant = ntv; rt.doc.nodes[u].use_custom_glass = true; rt.dirty = true; consumed = true }
+                        y += 30.0
+                        let (tge, tge_c) = draw_solid_chrome_toggle_row("studio_tg_gen", tx, y, tw, "Glass Enabled", tp.glass_enabled, inp, mcfg, mut reg, ist.font_family)
+                        if tge_c { rt.doc.nodes[u].toggle_props.glass_enabled = tge; rt.dirty = true; consumed = true }
+                        y += 28.0
+                        vitro_spike.host.draw_text(tx, y, 0.94, "ON COLOR", 0.44, 0.92, 0.62, 0.92)
+                        y += 14.0
+                        let tc_lbls: Vec<str> = ["Green", "Blue", "Amber", "Purple"]
+                        let (ntc, tc_c) = draw_solid_chrome_segmented("studio_tg_tcol", tx, y, tw, 24.0, tc_lbls.view_of(), tp.tint_variant, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tc_c { rt.doc.nodes[u].tint_variant = ntc; rt.doc.nodes[u].toggle_props.tint_variant = ntc; rt.doc.nodes[u].toggle_props.use_custom_tint = false; rt.dirty = true; consumed = true }
+                        y += 28.0
+                        let (ona, ona_c) = draw_solid_chrome_slider_row(mut ist, 839, tx, y, tw, "ON Opacity", ts.on_tint_alpha, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if ona_c { rt.doc.nodes[u].toggle_style.on_tint_alpha = ona; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        let (tct, tct_c) = draw_solid_chrome_toggle_row("studio_tg_ctint", tx, y, tw, "Custom ON RGB", tp.use_custom_tint, inp, mcfg, mut reg, ist.font_family)
+                        if tct_c { rt.doc.nodes[u].toggle_props.use_custom_tint = tct; rt.dirty = true; consumed = true }
+                        y += 24.0
+                        if rt.doc.nodes[u].toggle_props.use_custom_tint {
+                            let (tr, tr_c) = draw_solid_chrome_slider_row(mut ist, 840, tx, y, tw, "ON Red", tp.custom_tint_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if tr_c { rt.doc.nodes[u].toggle_props.custom_tint_r = tr; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (tg2, tg_c) = draw_solid_chrome_slider_row(mut ist, 841, tx, y, tw, "ON Green", tp.custom_tint_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if tg_c { rt.doc.nodes[u].toggle_props.custom_tint_g = tg2; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (tb, tb_c) = draw_solid_chrome_slider_row(mut ist, 842, tx, y, tw, "ON Blue", tp.custom_tint_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if tb_c { rt.doc.nodes[u].toggle_props.custom_tint_b = tb; rt.dirty = true; consumed = true }
+                            y += 34.0
+                        }
+                        vitro_spike.host.draw_text(tx, y, 0.94, "OFF COLOR", 0.78, 0.82, 0.90, 0.92)
+                        y += 14.0
+                        let (uoc, uoc_c) = draw_solid_chrome_toggle_row("studio_tg_uoff", tx, y, tw, "Custom OFF RGB", ts.use_custom_off_color, inp, mcfg, mut reg, ist.font_family)
+                        if uoc_c { rt.doc.nodes[u].toggle_style.use_custom_off_color = uoc; rt.dirty = true; consumed = true }
+                        y += 24.0
+                        let (ofa, ofa_c) = draw_solid_chrome_slider_row(mut ist, 844, tx, y, tw, "OFF Opacity", ts.off_tint_alpha, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if ofa_c { rt.doc.nodes[u].toggle_style.off_tint_alpha = ofa; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        if rt.doc.nodes[u].toggle_style.use_custom_off_color {
+                            let (ofr, ofr_c) = draw_solid_chrome_slider_row(mut ist, 845, tx, y, tw, "OFF Red", ts.off_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                            if ofr_c { rt.doc.nodes[u].toggle_style.off_r = ofr; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (ofg, ofg_c) = draw_solid_chrome_slider_row(mut ist, 846, tx, y, tw, "OFF Green", ts.off_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                            if ofg_c { rt.doc.nodes[u].toggle_style.off_g = ofg; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (ofb, ofb_c) = draw_solid_chrome_slider_row(mut ist, 847, tx, y, tw, "OFF Blue", ts.off_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                            if ofb_c { rt.doc.nodes[u].toggle_style.off_b = ofb; rt.dirty = true; consumed = true }
+                        }
+                    } else {
+                        // ---- HANDLE (THUMB) FULL CONTROLS ----
+                        let (hgm, hgm_c) = draw_solid_chrome_toggle_row("studio_tg_hgm", tx, y, tw, "Glass Lens Handle", ts.handle_glass_mode, inp, mcfg, mut reg, ist.font_family)
+                        if hgm_c { rt.doc.nodes[u].toggle_style.handle_glass_mode = hgm; rt.dirty = true; consumed = true }
+                        y += 28.0
+                        let (hpd, hpd_c) = draw_solid_chrome_slider_row(mut ist, 850, tx, y, tw, "Handle Inset", ts.handle_pad_px, 0.5, 8.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if hpd_c { rt.doc.nodes[u].toggle_style.handle_pad_px = hpd; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (ta_s, ta_c) = draw_solid_chrome_slider_row(mut ist, 851, tx, y, tw, "Handle Width", tp.thumb_aspect, 1.0, 1.8, "x", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if ta_c { rt.doc.nodes[u].toggle_props.thumb_aspect = ta_s; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (hcr, hcr_c) = draw_solid_chrome_slider_row(mut ist, 852, tx, y, tw, "Handle Radius", ts.handle_corner_radius, 0.0, 28.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                        if hcr_c { rt.doc.nodes[u].toggle_style.handle_corner_radius = hcr; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (hps, hps_c) = draw_solid_chrome_slider_row(mut ist, 853, tx, y, tw, "Press Expand", ts.handle_press_scale, 0.0, 0.40, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if hps_c { rt.doc.nodes[u].toggle_style.handle_press_scale = hps; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (hbr, hbr_c) = draw_solid_chrome_slider_row(mut ist, 854, tx, y, tw, "Frost (Rest)", ts.handle_blur_rest, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if hbr_c { rt.doc.nodes[u].toggle_style.handle_blur_rest = hbr; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (hbp, hbp_c) = draw_solid_chrome_slider_row(mut ist, 855, tx, y, tw, "Frost (Press)", ts.handle_blur_press, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if hbp_c { rt.doc.nodes[u].toggle_style.handle_blur_press = hbp; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (hrm, hrm_c) = draw_solid_chrome_slider_row(mut ist, 856, tx, y, tw, "Handle Rim", ts.handle_rim, 0.0, 2.5, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if hrm_c { rt.doc.nodes[u].toggle_style.handle_rim = hrm; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (uhc, uhc_c) = draw_solid_chrome_toggle_row("studio_tg_uhc", tx, y, tw, "Custom Handle RGB", ts.use_custom_handle_color, inp, mcfg, mut reg, ist.font_family)
+                        if uhc_c { rt.doc.nodes[u].toggle_style.use_custom_handle_color = uhc; rt.dirty = true; consumed = true }
+                        y += 26.0
+                        let (ha, ha_c) = draw_solid_chrome_slider_row(mut ist, 857, tx, y, tw, "Handle Opacity", ts.handle_alpha, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                        if ha_c { rt.doc.nodes[u].toggle_style.handle_alpha = ha; rt.dirty = true; consumed = true }
+                        y += 32.0
+                        if rt.doc.nodes[u].toggle_style.use_custom_handle_color {
+                            let (hr, hr_c) = draw_solid_chrome_slider_row(mut ist, 858, tx, y, tw, "Handle Red", ts.handle_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if hr_c { rt.doc.nodes[u].toggle_style.handle_r = hr; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (hg, hg_c) = draw_solid_chrome_slider_row(mut ist, 859, tx, y, tw, "Handle Green", ts.handle_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if hg_c { rt.doc.nodes[u].toggle_style.handle_g = hg; rt.dirty = true; consumed = true }
+                            y += 32.0
+                            let (hb, hb_c) = draw_solid_chrome_slider_row(mut ist, 861, tx, y, tw, "Handle Blue", ts.handle_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                            if hb_c { rt.doc.nodes[u].toggle_style.handle_b = hb; rt.dirty = true; consumed = true }
+                        }
+                    }
+                } else if nd.kind == "ButtonGroup" {
+                    vitro_spike.host.draw_text(tx, y + 6.0, 1.06, "Auto-Summoned Group", 0.96, 0.80, 0.42, 0.95)
+                    y += 26.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "Use Glass tab to override the", 0.72, 0.80, 0.92, 0.86)
+                    y += 16.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "material for all buttons in this", 0.72, 0.80, 0.92, 0.86)
+                    y += 16.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "group, or Geom for Stack/Merge.", 0.72, 0.80, 0.92, 0.86)
+                } else if nd.kind == "GlassJoinButton" {
+                    let jp = nd.join_props.clone()
+                    vitro_spike.host.draw_text(tx, y, 0.96, "BUTTON VARIANT", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let mv_lbls: Vec<str> = ["Regular", "Clear", "Prom", "Destr"]
+                    let mv_sel = if jp.variant <= 3 { jp.variant } else { -1 }
+                    let (nmv, mv_c) = draw_solid_chrome_segmented("studio_jb_var1", tx, y, tw, 26.0, mv_lbls.view_of(), mv_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if mv_c { rt.doc.nodes[u].variant = nmv; rt.doc.nodes[u].join_props.variant = nmv; rt.doc.nodes[u].use_custom_glass = true; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (jge, jge_c) = draw_solid_chrome_toggle_row("studio_jb_gen", tx, y, tw, "Glass Enabled", jp.glass_enabled, inp, mcfg, mut reg, ist.font_family)
+                    if jge_c { rt.doc.nodes[u].join_props.glass_enabled = jge; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (jtm, jtm_c) = draw_solid_chrome_toggle_row("studio_jb_tmode", tx, y, tw, "Tinted Glass Mode", jp.tinted_mode, inp, mcfg, mut reg, ist.font_family)
+                    if jtm_c { rt.doc.nodes[u].join_props.tinted_mode = jtm; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (jct, jct_c) = draw_solid_chrome_toggle_row("studio_jb_ctint", tx, y, tw, "Custom Tint RGB", jp.use_custom_tint, inp, mcfg, mut reg, ist.font_family)
+                    if jct_c { rt.doc.nodes[u].join_props.use_custom_tint = jct; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    if rt.doc.nodes[u].join_props.use_custom_tint {
+                        let (tr, tr_c) = draw_solid_chrome_slider_row(mut ist, 640, tx, y, tw, "Tint Red", jp.tint_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tr_c { rt.doc.nodes[u].join_props.tint_r = tr; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (tg, tg_c) = draw_solid_chrome_slider_row(mut ist, 641, tx, y, tw, "Tint Green", jp.tint_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tg_c { rt.doc.nodes[u].join_props.tint_g = tg; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (tb, tb_c) = draw_solid_chrome_slider_row(mut ist, 642, tx, y, tw, "Tint Blue", jp.tint_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tb_c { rt.doc.nodes[u].join_props.tint_b = tb; rt.dirty = true; consumed = true }
+                        y += 36.0
+                    }
+                    vitro_spike.host.draw_text(tx, y, 0.96, "CONTENT & ICON", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let cm_lbls: Vec<str> = ["Icon+Text", "Text", "Icon"]
+                    let (ncm, cm_c) = draw_solid_chrome_segmented("studio_jb_cmode", tx, y, tw, 26.0, cm_lbls.view_of(), jp.content_mode, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cm_c { rt.doc.nodes[u].join_props.content_mode = ncm; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    let ic1_lbls: Vec<str> = ["None", "Play", "Plus", "Trash"]
+                    let ic1_sel = if jp.icon_kind <= 3 { jp.icon_kind } else { -1 }
+                    let (ni1, i1_c) = draw_solid_chrome_segmented("studio_jb_ic1", tx, y, tw, 24.0, ic1_lbls.view_of(), ic1_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if i1_c { rt.doc.nodes[u].join_props.icon_kind = ni1; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let ic2_lbls: Vec<str> = ["Spark", "Cam", "Tune", "Lock"]
+                    let ic2_sel = if jp.icon_kind >= 4 { jp.icon_kind - 4 } else { -1 }
+                    let (ni2, i2_c) = draw_solid_chrome_segmented("studio_jb_ic2", tx, y, tw, 24.0, ic2_lbls.view_of(), ic2_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if i2_c { rt.doc.nodes[u].join_props.icon_kind = ni2 + 4; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (jts, jts_c) = draw_solid_chrome_slider_row(mut ist, 643, tx, y, tw, "Text Scale", jp.text_scale, 0.7, 2.2, "x", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if jts_c { rt.doc.nodes[u].join_props.text_scale = jts; rt.dirty = true; consumed = true }
+                    y += 34.0
+                    let (jis, jis_c) = draw_solid_chrome_slider_row(mut ist, 644, tx, y, tw, "Icon Size", jp.icon_size_px, 8.0, 28.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if jis_c { rt.doc.nodes[u].join_props.icon_size_px = jis; rt.dirty = true; consumed = true }
+                    y += 34.0
+                    let (jcts, jcts_c) = draw_solid_chrome_toggle_row("studio_jb_ctsh", tx, y, tw, "Clear Text Shadow", jp.clear_text_shadow, inp, mcfg, mut reg, ist.font_family)
+                    if jcts_c { rt.doc.nodes[u].join_props.clear_text_shadow = jcts; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassButton" {
+                    vitro_spike.host.draw_text(tx, y, 0.96, "BUTTON VARIANT", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let bv1_lbls: Vec<str> = ["Regular", "Clear", "Prom", "Destr"]
+                    let bv1_sel = if nd.button_props.variant <= 3 { nd.button_props.variant } else { -1 }
+                    let (nbv1, bv1_c) = draw_solid_chrome_segmented("studio_b_var1", tx, y, tw, 26.0, bv1_lbls.view_of(), bv1_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if bv1_c { rt.doc.nodes[u].variant = nbv1; rt.doc.nodes[u].button_props.variant = nbv1; rt.doc.nodes[u].use_custom_glass = true; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (bge, bge_c) = draw_solid_chrome_toggle_row("studio_b_gen", tx, y, tw, "Glass Enabled", nd.button_props.glass_enabled, inp, mcfg, mut reg, ist.font_family)
+                    if bge_c { rt.doc.nodes[u].button_props.glass_enabled = bge; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (btm, btm_c) = draw_solid_chrome_toggle_row("studio_b_tmode", tx, y, tw, "Tinted Glass Mode", nd.button_props.tinted_mode, inp, mcfg, mut reg, ist.font_family)
+                    if btm_c { rt.doc.nodes[u].button_props.tinted_mode = btm; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (bct, bct_c) = draw_solid_chrome_toggle_row("studio_b_ctint", tx, y, tw, "Custom Tint RGB", nd.button_props.use_custom_tint, inp, mcfg, mut reg, ist.font_family)
+                    if bct_c { rt.doc.nodes[u].button_props.use_custom_tint = bct; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    if rt.doc.nodes[u].button_props.use_custom_tint {
+                        let (tr, tr_c) = draw_solid_chrome_slider_row(mut ist, 540, tx, y, tw, "Tint Red", nd.button_props.tint_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tr_c { rt.doc.nodes[u].button_props.tint_r = tr; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (tg, tg_c) = draw_solid_chrome_slider_row(mut ist, 541, tx, y, tw, "Tint Green", nd.button_props.tint_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tg_c { rt.doc.nodes[u].button_props.tint_g = tg; rt.dirty = true; consumed = true }
+                        y += 34.0
+                        let (tb, tb_c) = draw_solid_chrome_slider_row(mut ist, 542, tx, y, tw, "Tint Blue", nd.button_props.tint_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tb_c { rt.doc.nodes[u].button_props.tint_b = tb; rt.dirty = true; consumed = true }
+                        y += 36.0
+                    }
+                    vitro_spike.host.draw_text(tx, y, 0.96, "CONTENT & ICON", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let cm_lbls: Vec<str> = ["Icon+Text", "Text", "Icon"]
+                    let (ncm, cm_c) = draw_solid_chrome_segmented("studio_b_cmode", tx, y, tw, 26.0, cm_lbls.view_of(), nd.button_props.content_mode, inp, mcfg, mut reg, ist.font_family, 0)
+                    if cm_c { rt.doc.nodes[u].button_props.content_mode = ncm; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    let ic1_lbls: Vec<str> = ["None", "Play", "Plus", "Trash"]
+                    let ic1_sel = if nd.button_props.icon_kind <= 3 { nd.button_props.icon_kind } else { -1 }
+                    let (ni1, i1_c) = draw_solid_chrome_segmented("studio_b_ic1", tx, y, tw, 24.0, ic1_lbls.view_of(), ic1_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if i1_c { rt.doc.nodes[u].button_props.icon_kind = ni1; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let ic2_lbls: Vec<str> = ["Spark", "Cam", "Tune", "Lock"]
+                    let ic2_sel = if nd.button_props.icon_kind >= 4 { nd.button_props.icon_kind - 4 } else { -1 }
+                    let (ni2, i2_c) = draw_solid_chrome_segmented("studio_b_ic2", tx, y, tw, 24.0, ic2_lbls.view_of(), ic2_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if i2_c { rt.doc.nodes[u].button_props.icon_kind = ni2 + 4; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (bts, bts_c) = draw_solid_chrome_slider_row(mut ist, 543, tx, y, tw, "Text Scale", nd.button_props.text_scale, 0.7, 2.2, "x", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if bts_c { rt.doc.nodes[u].button_props.text_scale = bts; rt.dirty = true; consumed = true }
+                    y += 34.0
+                    let (bis, bis_c) = draw_solid_chrome_slider_row(mut ist, 544, tx, y, tw, "Icon Size", nd.button_props.icon_size_px, 8.0, 28.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if bis_c { rt.doc.nodes[u].button_props.icon_size_px = bis; rt.dirty = true; consumed = true }
+                    y += 34.0
+                    let (big, big_c) = draw_solid_chrome_slider_row(mut ist, 545, tx, y, tw, "Icon Gap", nd.button_props.icon_gap_px, 0.0, 20.0, "px", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if big_c { rt.doc.nodes[u].button_props.icon_gap_px = big; rt.dirty = true; consumed = true }
+                    y += 34.0
+                    let (bcts, bcts_c) = draw_solid_chrome_toggle_row("studio_b_ctsh", tx, y, tw, "Clear Text Shadow", nd.button_props.clear_text_shadow, inp, mcfg, mut reg, ist.font_family)
+                    if bcts_c { rt.doc.nodes[u].button_props.clear_text_shadow = bcts; rt.dirty = true; consumed = true }
+                } else {
+                    vitro_spike.host.draw_text(tx, y, 0.96, "MATERIAL VARIANT", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let v1_lbls: Vec<str> = ["Regular", "Clear", "Prom"]
+                    let v1_sel = if nd.surface_props.variant <= 2 { nd.surface_props.variant } else { -1 }
+                    let (nv1, v1_c) = draw_solid_chrome_segmented("studio_n_var1", tx, y, tw, 26.0, v1_lbls.view_of(), v1_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if v1_c { rt.doc.nodes[u].variant = nv1; rt.doc.nodes[u].surface_props.variant = nv1; rt.doc.nodes[u].use_custom_glass = true; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    let v2_lbls: Vec<str> = ["Chrome", "Identity"]
+                    let v2_sel = if nd.surface_props.variant >= 3 { nd.surface_props.variant - 3 } else { -1 }
+                    let (nv2, v2_c) = draw_solid_chrome_segmented("studio_n_var2", tx, y, tw, 26.0, v2_lbls.view_of(), v2_sel, inp, mcfg, mut reg, ist.font_family, 0)
+                    if v2_c { let tv = nv2 + 3; rt.doc.nodes[u].variant = tv; rt.doc.nodes[u].surface_props.variant = tv; rt.doc.nodes[u].use_custom_glass = true; rt.dirty = true; consumed = true }
+                    y += 34.0
+                    let (nge, ge_c) = draw_solid_chrome_toggle_row("studio_n_gen", tx, y, tw, "Glass Enabled", nd.surface_props.glass_enabled, inp, mcfg, mut reg, ist.font_family)
+                    if ge_c { rt.doc.nodes[u].surface_props.glass_enabled = nge; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (ntm, tm_c) = draw_solid_chrome_toggle_row("studio_n_tmode", tx, y, tw, "Tinted Glass Mode", nd.surface_props.tinted_mode, inp, mcfg, mut reg, ist.font_family)
+                    if tm_c { rt.doc.nodes[u].surface_props.tinted_mode = ntm; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (nct, ct_c) = draw_solid_chrome_toggle_row("studio_n_ctint", tx, y, tw, "Custom Tint RGB", nd.surface_props.use_custom_tint, inp, mcfg, mut reg, ist.font_family)
+                    if ct_c { rt.doc.nodes[u].surface_props.use_custom_tint = nct; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    if rt.doc.nodes[u].surface_props.use_custom_tint {
+                        let (tr, tr_c) = draw_solid_chrome_slider_row(mut ist, 440, tx, y, tw, "Tint Red", nd.surface_props.tint_r, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tr_c { rt.doc.nodes[u].surface_props.tint_r = tr; rt.dirty = true; consumed = true }
+                        y += 36.0
+                        let (tg, tg_c) = draw_solid_chrome_slider_row(mut ist, 441, tx, y, tw, "Tint Green", nd.surface_props.tint_g, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tg_c { rt.doc.nodes[u].surface_props.tint_g = tg; rt.dirty = true; consumed = true }
+                        y += 36.0
+                        let (tb, tb_c) = draw_solid_chrome_slider_row(mut ist, 442, tx, y, tw, "Tint Blue", nd.surface_props.tint_b, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 1)
+                        if tb_c { rt.doc.nodes[u].surface_props.tint_b = tb; rt.dirty = true; consumed = true }
+                        y += 38.0
+                    }
+                    vitro_spike.host.draw_text(tx, y, 0.96, "TYPOGRAPHY", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (tts, tts_c) = draw_solid_chrome_slider_row(mut ist, 443, tx, y, tw, "Title Scale", nd.surface_props.title_scale, 0.7, 2.5, "x", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if tts_c { rt.doc.nodes[u].surface_props.title_scale = tts; rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (sts, sts_c) = draw_solid_chrome_slider_row(mut ist, 444, tx, y, tw, "Subtitle Scale", nd.surface_props.subtitle_scale, 0.6, 2.0, "x", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sts_c { rt.doc.nodes[u].surface_props.subtitle_scale = sts; rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (lgp, lgp_c) = draw_solid_chrome_slider_row(mut ist, 445, tx, y, tw, "Line Gap", nd.surface_props.line_gap_px, 0.0, 24.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if lgp_c { rt.doc.nodes[u].surface_props.line_gap_px = lgp; rt.dirty = true; consumed = true }
+                    y += 36.0
+                    let (cts, cts_c) = draw_solid_chrome_toggle_row("studio_n_ctsh", tx, y, tw, "Clear Text Shadow", nd.surface_props.clear_text_shadow, inp, mcfg, mut reg, ist.font_family)
+                    if cts_c { rt.doc.nodes[u].surface_props.clear_text_shadow = cts; rt.dirty = true; consumed = true }
                 }
-            } else if nd.kind == "GlassSlider" || nd.kind == "SolidSlider" {
-                let (nv, vchg) = draw_solid_chrome_slider_row(mut ist, 312, tx, y, tw, "Value", nd.value, nd.min_val, nd.max_val, "%", true, inp, mcfg, mut reg, ist.font_family, 0)
-                if vchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "value", num_value: nv, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-                y += 40.0
-                let tlbls: Vec<str> = ["Blue", "Green", "Orange"]
-                let (nt, tchg) = draw_solid_chrome_segmented("studio_p_sl_tint", tx, y, tw, 28.0, tlbls.view_of(), nd.tint_variant, inp, mcfg, mut reg, ist.font_family, 0)
-                if tchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "tint_variant", num_value: nt.to_f32(), str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-                y += 38.0
-                let (ntk, kchg) = draw_solid_chrome_toggle_row("studio_p_sl_ticks", tx, y, tw, "Show Ticks", nd.show_ticks, inp, mcfg, mut reg, ist.font_family)
-                if kchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "show_ticks", num_value: if ntk { 1.0 } else { 0.0 }, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-                y += 30.0
-                let (ndis, dchg) = draw_solid_chrome_toggle_row("studio_p_sl_dis", tx, y, tw, "Disabled", nd.disabled, inp, mcfg, mut reg, ist.font_family)
-                if dchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "disabled", num_value: if ndis { 1.0 } else { 0.0 }, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-            } else if nd.kind == "SegmentedControl" || nd.kind == "GlassTabBar" || nd.kind == "SolidSegmented" || nd.kind == "SolidTabBar" {
-                let max_i: f32 = if nd.kind == "GlassTabBar" || nd.kind == "SolidTabBar" { 3.0 } else { 2.0 }
-                let (ns, schg) = draw_solid_chrome_slider_row(mut ist, 313, tx, y, tw, "Selected Index", nd.value, 0.0, max_i, "", true, inp, mcfg, mut reg, ist.font_family, 0)
-                if schg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "selected_index", num_value: ns, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-                y += 42.0
-                let mlbls: Vec<str> = ["Regular", "Clear"]
-                let (nm, mchg) = draw_solid_chrome_segmented("studio_p_seg_mat", tx, y, tw, 28.0, mlbls.view_of(), nd.variant, inp, mcfg, mut reg, ist.font_family, 0)
-                if mchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "material_variant", num_value: nm.to_f32(), str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-            } else if nd.kind == "GlassStepper" || nd.kind == "SolidStepper" {
-                let (nv, vchg) = draw_solid_chrome_slider_row(mut ist, 314, tx, y, tw, "Stepper Value", nd.value, nd.min_val, nd.max_val, "", true, inp, mcfg, mut reg, ist.font_family, 0)
-                if vchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "value", num_value: nv, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-                y += 40.0
-                let (ndis, dchg) = draw_solid_chrome_toggle_row("studio_p_st_dis", tx, y, tw, "Disabled", nd.disabled, inp, mcfg, mut reg, ist.font_family)
-                if dchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "disabled", num_value: if ndis { 1.0 } else { 0.0 }, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-            } else if nd.kind == "TextField" || nd.kind == "SolidTextField" {
-                let (nsec, schg) = draw_solid_chrome_toggle_row("studio_p_tf_sec", tx, y, tw, "Secure Mode", nd.secure_mode, inp, mcfg, mut reg, ist.font_family)
-                if schg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "secure_mode", num_value: if nsec { 1.0 } else { 0.0 }, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-                y += 32.0
-                let (ndis, dchg) = draw_solid_chrome_toggle_row("studio_p_tf_dis", tx, y, tw, "Disabled", nd.disabled, inp, mcfg, mut reg, ist.font_family)
-                if dchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "disabled", num_value: if ndis { 1.0 } else { 0.0 }, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
-            } else if nd.kind == "NavigationSidebar" || nd.kind == "SolidSidebar" {
-                let (ncol, cchg) = draw_solid_chrome_toggle_row("studio_p_sb_col", tx, y, tw, "Collapsed Rail", nd.value >= 0.5, inp, mcfg, mut reg, ist.font_family)
-                if cchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "collapsed", num_value: if ncol { 1.0 } else { 0.0 }, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
+            } else if ist.node_sub_tab == 3 {
+                // ---- STATES & ACCESSIBILITY ----
+                if nd.kind == "TextField" {
+                    let tfp = nd.tf_props.clone()
+                    vitro_spike.host.draw_text(tx, y, 0.96, "FIELD MODES", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (fsec, fs_c) = draw_solid_chrome_toggle_row("studio_tf_sec", tx, y, tw, "SecureField Mode", tfp.secure_mode, inp, mcfg, mut reg, ist.font_family)
+                    if fs_c { rt.doc.nodes[u].secure_mode = fsec; rt.doc.nodes[u].tf_props.secure_mode = fsec; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (ferr, fe_c) = draw_solid_chrome_toggle_row("studio_tf_err", tx, y, tw, "Error State", tfp.error, inp, mcfg, mut reg, ist.font_family)
+                    if fe_c { rt.doc.nodes[u].tf_props.error = ferr; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (fdis, fd_c) = draw_solid_chrome_toggle_row("studio_tf_dis", tx, y, tw, "Disabled", tfp.disabled, inp, mcfg, mut reg, ist.font_family)
+                    if fd_c { rt.doc.nodes[u].disabled = fdis; rt.doc.nodes[u].tf_props.disabled = fdis; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "PREVIEW STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (fhv, fh_c) = draw_solid_chrome_toggle_row("studio_tf_hov", tx, y, tw, "Hovered", tfp.hovered, inp, mcfg, mut reg, ist.font_family)
+                    if fh_c { rt.doc.nodes[u].tf_props.hovered = fhv; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (ffc, ff_c) = draw_solid_chrome_toggle_row("studio_tf_foc", tx, y, tw, "Focused Ring", tfp.focused, inp, mcfg, mut reg, ist.font_family)
+                    if ff_c { rt.doc.nodes[u].tf_props.focused = ffc; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "ACCESSIBILITY", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (frt, frt_c) = draw_solid_chrome_toggle_row("studio_tf_rtr", tx, y, tw, "Reduce Transparency", tfp.reduce_transparency, inp, mcfg, mut reg, ist.font_family)
+                    if frt_c { rt.doc.nodes[u].tf_props.reduce_transparency = frt; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (fic, fic_c) = draw_solid_chrome_toggle_row("studio_tf_ic", tx, y, tw, "Increase Contrast", tfp.increase_contrast, inp, mcfg, mut reg, ist.font_family)
+                    if fic_c { rt.doc.nodes[u].tf_props.increase_contrast = fic; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (frm, frm_c) = draw_solid_chrome_toggle_row("studio_tf_rm", tx, y, tw, "Reduce Motion", tfp.reduce_motion, inp, mcfg, mut reg, ist.font_family)
+                    if frm_c { rt.doc.nodes[u].tf_props.reduce_motion = frm; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (fbl, fbl_c) = draw_solid_chrome_slider_row(mut ist, 1070, tx, y, tw, "Backdrop Luma", tfp.backdrop_luma, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if fbl_c { rt.doc.nodes[u].tf_props.backdrop_luma = fbl; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassStepper" {
+                    let stp = nd.stepper_props.clone()
+                    vitro_spike.host.draw_text(tx, y, 0.96, "VALUE & BEHAVIOR", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (sv, sv_c) = draw_solid_chrome_slider_row(mut ist, 1220, tx, y, tw, "Value", stp.value, stp.min_val, stp.max_val, "", stp.step >= 1.0, inp, mcfg, mut reg, ist.font_family, 1)
+                    if sv_c { rt.doc.nodes[u].stepper_props.value = sv; rt.doc.nodes[u].value = sv; rt.dirty = true; consumed = true }
+                    y += 34.0
+                    let (ar, ar_c) = draw_solid_chrome_toggle_row("studio_st_ar", tx, y, tw, "Hold-to-Repeat", stp.autorepeat, inp, mcfg, mut reg, ist.font_family)
+                    if ar_c { rt.doc.nodes[u].stepper_props.autorepeat = ar; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (wr, wr_c) = draw_solid_chrome_toggle_row("studio_st_wr", tx, y, tw, "Wrap Around", stp.wraps, inp, mcfg, mut reg, ist.font_family)
+                    if wr_c { rt.doc.nodes[u].stepper_props.wraps = wr; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (sdis, sd_c) = draw_solid_chrome_toggle_row("studio_st_dis", tx, y, tw, "Disabled", stp.disabled, inp, mcfg, mut reg, ist.font_family)
+                    if sd_c { rt.doc.nodes[u].disabled = sdis; rt.doc.nodes[u].stepper_props.disabled = sdis; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "ACCESSIBILITY", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (srt, srt_c) = draw_solid_chrome_toggle_row("studio_st_rtr", tx, y, tw, "Reduce Transparency", stp.reduce_transparency, inp, mcfg, mut reg, ist.font_family)
+                    if srt_c { rt.doc.nodes[u].stepper_props.reduce_transparency = srt; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (sic, sic_c) = draw_solid_chrome_toggle_row("studio_st_ic", tx, y, tw, "Increase Contrast", stp.increase_contrast, inp, mcfg, mut reg, ist.font_family)
+                    if sic_c { rt.doc.nodes[u].stepper_props.increase_contrast = sic; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (srm, srm_c) = draw_solid_chrome_toggle_row("studio_st_rm", tx, y, tw, "Reduce Motion", stp.reduce_motion, inp, mcfg, mut reg, ist.font_family)
+                    if srm_c { rt.doc.nodes[u].stepper_props.reduce_motion = srm; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (sbl, sbl_c) = draw_solid_chrome_slider_row(mut ist, 1221, tx, y, tw, "Backdrop Luma", stp.backdrop_luma, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sbl_c { rt.doc.nodes[u].stepper_props.backdrop_luma = sbl; rt.dirty = true; consumed = true }
+                } else if nd.kind == "SearchField" {
+                    let sfp = nd.sf_props.clone()
+                    vitro_spike.host.draw_text(tx, y, 0.96, "FIELD MODES", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (sml, sml_c) = draw_solid_chrome_slider_row(mut ist, 1130, tx, y, tw, "Max Length", sfp.max_length.to_f32(), 1.0, 256.0, "ch", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sml_c { rt.doc.nodes[u].sf_props.max_length = sml.to_i32(); rt.dirty = true; consumed = true }
+                    y += 34.0
+                    let (serr, se_c) = draw_solid_chrome_toggle_row("studio_sf_err", tx, y, tw, "Error State", sfp.error, inp, mcfg, mut reg, ist.font_family)
+                    if se_c { rt.doc.nodes[u].sf_props.error = serr; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (sdis, sd_c) = draw_solid_chrome_toggle_row("studio_sf_dis", tx, y, tw, "Disabled", sfp.disabled, inp, mcfg, mut reg, ist.font_family)
+                    if sd_c { rt.doc.nodes[u].disabled = sdis; rt.doc.nodes[u].sf_props.disabled = sdis; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "PREVIEW STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (shv, shv_c) = draw_solid_chrome_toggle_row("studio_sf_hov", tx, y, tw, "Hovered", sfp.hovered, inp, mcfg, mut reg, ist.font_family)
+                    if shv_c { rt.doc.nodes[u].sf_props.hovered = shv; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (sfoc, sfoc_c) = draw_solid_chrome_toggle_row("studio_sf_foc", tx, y, tw, "Focused Ring", sfp.focused, inp, mcfg, mut reg, ist.font_family)
+                    if sfoc_c { rt.doc.nodes[u].sf_props.focused = sfoc; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (spop, spop_c) = draw_solid_chrome_toggle_row("studio_sf_open", tx, y, tw, "Popover Open", sfp.popover_open, inp, mcfg, mut reg, ist.font_family)
+                    if spop_c { rt.doc.nodes[u].sf_props.popover_open = spop; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "ACCESSIBILITY", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (srt, srt_c) = draw_solid_chrome_toggle_row("studio_sf_rtr", tx, y, tw, "Reduce Transparency", sfp.reduce_transparency, inp, mcfg, mut reg, ist.font_family)
+                    if srt_c { rt.doc.nodes[u].sf_props.reduce_transparency = srt; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (sic, sic_c) = draw_solid_chrome_toggle_row("studio_sf_ic", tx, y, tw, "Increase Contrast", sfp.increase_contrast, inp, mcfg, mut reg, ist.font_family)
+                    if sic_c { rt.doc.nodes[u].sf_props.increase_contrast = sic; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (srm, srm_c) = draw_solid_chrome_toggle_row("studio_sf_rm", tx, y, tw, "Reduce Motion", sfp.reduce_motion, inp, mcfg, mut reg, ist.font_family)
+                    if srm_c { rt.doc.nodes[u].sf_props.reduce_motion = srm; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (sbl, sbl_c) = draw_solid_chrome_slider_row(mut ist, 1131, tx, y, tw, "Backdrop Luma", sfp.backdrop_luma, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sbl_c { rt.doc.nodes[u].sf_props.backdrop_luma = sbl; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassTabBar" {
+                    let tbp = nd.tabbar_props.clone()
+                    vitro_spike.host.draw_text(tx, y, 0.96, "SELECTED TAB", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let sel_lbls: Vec<str> = []
+                    let tcnt = if tbp.tab_count < 2 { 2 } else if tbp.tab_count > 5 { 5 } else { tbp.tab_count }
+                    for ti in 0..tcnt {
+                        sel_lbls.push("${ti + 1}")
+                    }
+                    let (nsel, sel_c) = draw_solid_chrome_segmented("studio_tb_sel", tx, y, tw, 24.0, sel_lbls.view_of(), tbp.selected_index, inp, mcfg, mut reg, ist.font_family, 1)
+                    if sel_c { rt.doc.nodes[u].tabbar_props.selected_index = nsel; rt.doc.nodes[u].value = nsel.to_f32(); rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (tdis, td_c) = draw_solid_chrome_toggle_row("studio_tb_dis", tx, y, tw, "Disabled", tbp.disabled, inp, mcfg, mut reg, ist.font_family)
+                    if td_c { rt.doc.nodes[u].disabled = tdis; rt.doc.nodes[u].tabbar_props.disabled = tdis; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "PREVIEW STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (thv, th_c) = draw_solid_chrome_toggle_row("studio_tb_hov", tx, y, tw, "Hovered", tbp.hovered_idx >= 0, inp, mcfg, mut reg, ist.font_family)
+                    if th_c { rt.doc.nodes[u].tabbar_props.hovered_idx = if thv { tbp.selected_index } else { -1 }; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (tpr, tp_c) = draw_solid_chrome_toggle_row("studio_tb_prs", tx, y, tw, "Pressed (Lens)", tbp.pressed, inp, mcfg, mut reg, ist.font_family)
+                    if tp_c { rt.doc.nodes[u].tabbar_props.pressed = tpr; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (tfc, tf_c) = draw_solid_chrome_toggle_row("studio_tb_foc", tx, y, tw, "Focused Ring", tbp.focused, inp, mcfg, mut reg, ist.font_family)
+                    if tf_c { rt.doc.nodes[u].tabbar_props.focused = tfc; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "ACCESSIBILITY", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (trt, trt_c) = draw_solid_chrome_toggle_row("studio_tb_rtr", tx, y, tw, "Reduce Transparency", tbp.reduce_transparency, inp, mcfg, mut reg, ist.font_family)
+                    if trt_c { rt.doc.nodes[u].tabbar_props.reduce_transparency = trt; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (tic, tic_c) = draw_solid_chrome_toggle_row("studio_tb_ic", tx, y, tw, "Increase Contrast", tbp.increase_contrast, inp, mcfg, mut reg, ist.font_family)
+                    if tic_c { rt.doc.nodes[u].tabbar_props.increase_contrast = tic; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (trm, trm_c) = draw_solid_chrome_toggle_row("studio_tb_rm", tx, y, tw, "Reduce Motion", tbp.reduce_motion, inp, mcfg, mut reg, ist.font_family)
+                    if trm_c { rt.doc.nodes[u].tabbar_props.reduce_motion = trm; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (ttm, ttm_c) = draw_solid_chrome_toggle_row("studio_tb_tm", tx, y, tw, "Tinted Mode", tbp.tinted_mode, inp, mcfg, mut reg, ist.font_family)
+                    if ttm_c { rt.doc.nodes[u].tabbar_props.tinted_mode = ttm; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (tbl, tbl_c) = draw_solid_chrome_slider_row(mut ist, 1030, tx, y, tw, "Backdrop Luma", tbp.backdrop_luma, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if tbl_c { rt.doc.nodes[u].tabbar_props.backdrop_luma = tbl; rt.dirty = true; consumed = true }
+                } else if nd.kind == "SegmentedControl" {
+                    let sgp = nd.seg_props.clone()
+                    vitro_spike.host.draw_text(tx, y, 0.96, "SELECTED SEGMENT", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let sel_lbls: Vec<str> = []
+                    let scnt = if sgp.segment_count < 2 { 2 } else if sgp.segment_count > 5 { 5 } else { sgp.segment_count }
+                    for si in 0..scnt {
+                        sel_lbls.push("${si + 1}")
+                    }
+                    let (nsel, sel_c) = draw_solid_chrome_segmented("studio_sg_sel", tx, y, tw, 24.0, sel_lbls.view_of(), sgp.selected_index, inp, mcfg, mut reg, ist.font_family, 1)
+                    if sel_c { rt.doc.nodes[u].seg_props.selected_index = nsel; rt.doc.nodes[u].value = nsel.to_f32(); rt.dirty = true; consumed = true }
+                    y += 32.0
+                    let (sdis, sd_c) = draw_solid_chrome_toggle_row("studio_sg_dis", tx, y, tw, "Disabled", sgp.disabled, inp, mcfg, mut reg, ist.font_family)
+                    if sd_c { rt.doc.nodes[u].disabled = sdis; rt.doc.nodes[u].seg_props.disabled = sdis; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "PREVIEW STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (shv, sh_c) = draw_solid_chrome_toggle_row("studio_sg_hov", tx, y, tw, "Hovered", sgp.hovered_idx >= 0, inp, mcfg, mut reg, ist.font_family)
+                    if sh_c { rt.doc.nodes[u].seg_props.hovered_idx = if shv { sgp.selected_index } else { -1 }; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (spr, sp_c) = draw_solid_chrome_toggle_row("studio_sg_prs", tx, y, tw, "Pressed (Lens)", sgp.pressed, inp, mcfg, mut reg, ist.font_family)
+                    if sp_c { rt.doc.nodes[u].seg_props.pressed = spr; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (sfc, sf_c) = draw_solid_chrome_toggle_row("studio_sg_foc", tx, y, tw, "Focused Ring", sgp.focused, inp, mcfg, mut reg, ist.font_family)
+                    if sf_c { rt.doc.nodes[u].seg_props.focused = sfc; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "ACCESSIBILITY", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (srt, srt_c) = draw_solid_chrome_toggle_row("studio_sg_rtr", tx, y, tw, "Reduce Transparency", sgp.reduce_transparency, inp, mcfg, mut reg, ist.font_family)
+                    if srt_c { rt.doc.nodes[u].seg_props.reduce_transparency = srt; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (sic, sic_c) = draw_solid_chrome_toggle_row("studio_sg_ic", tx, y, tw, "Increase Contrast", sgp.increase_contrast, inp, mcfg, mut reg, ist.font_family)
+                    if sic_c { rt.doc.nodes[u].seg_props.increase_contrast = sic; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (srm, srm_c) = draw_solid_chrome_toggle_row("studio_sg_rm", tx, y, tw, "Reduce Motion", sgp.reduce_motion, inp, mcfg, mut reg, ist.font_family)
+                    if srm_c { rt.doc.nodes[u].seg_props.reduce_motion = srm; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (stm, stm_c) = draw_solid_chrome_toggle_row("studio_sg_tm", tx, y, tw, "Tinted Mode", sgp.tinted_mode, inp, mcfg, mut reg, ist.font_family)
+                    if stm_c { rt.doc.nodes[u].seg_props.tinted_mode = stm; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (sbl, sbl_c) = draw_solid_chrome_slider_row(mut ist, 980, tx, y, tw, "Backdrop Luma", sgp.backdrop_luma, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sbl_c { rt.doc.nodes[u].seg_props.backdrop_luma = sbl; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassSlider" {
+                    let slp = nd.slider_props.clone()
+                    vitro_spike.host.draw_text(tx, y, 0.96, "VALUE & TICKS", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (sv, sv_c) = draw_solid_chrome_slider_row(mut ist, 940, tx, y, tw, "Value", slp.value, slp.min_val, slp.max_val, slp.unit, slp.step >= 1.0, inp, mcfg, mut reg, ist.font_family, 1)
+                    if sv_c { rt.doc.nodes[u].slider_props.value = sv; rt.doc.nodes[u].value = sv; rt.dirty = true; consumed = true }
+                    y += 34.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "STEP SIZE", 0.68, 0.74, 0.84, 0.86)
+                    y += 14.0
+                    let st_idx = if slp.step <= 0.001 { 0 } else if slp.step <= 1.5 { 1 } else if slp.step <= 7.0 { 2 } else { 3 }
+                    let st_lbls: Vec<str> = ["Cont", "1", "5", "10"]
+                    let (nst, st_c) = draw_solid_chrome_segmented("studio_sl_step", tx, y, tw, 24.0, st_lbls.view_of(), st_idx, inp, mcfg, mut reg, ist.font_family, 0)
+                    if st_c {
+                        let step_v: f32 = if nst == 0 { 0.0 } else if nst == 1 { 1.0 } else if nst == 2 { 5.0 } else { 10.0 }
+                        rt.doc.nodes[u].step = step_v
+                        rt.doc.nodes[u].slider_props.step = step_v
+                        rt.dirty = true; consumed = true
+                    }
+                    y += 30.0
+                    let (tk, tk_c) = draw_solid_chrome_slider_row(mut ist, 941, tx, y, tw, "Tick Marks", slp.tick_count.to_f32(), 0.0, 13.0, "", true, inp, mcfg, mut reg, ist.font_family, 0)
+                    if tk_c { rt.doc.nodes[u].slider_props.tick_count = tk.to_i32(); rt.dirty = true; consumed = true }
+                    y += 34.0
+                    let (sbub, sb_c) = draw_solid_chrome_toggle_row("studio_sl_bub", tx, y, tw, "Show Value Bubble", slp.show_bubble, inp, mcfg, mut reg, ist.font_family)
+                    if sb_c { rt.doc.nodes[u].slider_props.show_bubble = sbub; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (sdis, sd_c) = draw_solid_chrome_toggle_row("studio_sl_dis", tx, y, tw, "Disabled", slp.disabled, inp, mcfg, mut reg, ist.font_family)
+                    if sd_c { rt.doc.nodes[u].disabled = sdis; rt.doc.nodes[u].slider_props.disabled = sdis; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (cts, cts_c) = draw_solid_chrome_toggle_row("studio_sl_cts", tx, y, tw, "Clear Text Shadow", slp.clear_text_shadow, inp, mcfg, mut reg, ist.font_family)
+                    if cts_c { rt.doc.nodes[u].slider_props.clear_text_shadow = cts; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "PREVIEW STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (shv, sh_c) = draw_solid_chrome_toggle_row("studio_sl_hov", tx, y, tw, "Hovered", slp.hovered, inp, mcfg, mut reg, ist.font_family)
+                    if sh_c { rt.doc.nodes[u].slider_props.hovered = shv; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (spr, sp_c) = draw_solid_chrome_toggle_row("studio_sl_prs", tx, y, tw, "Pressed (Lens)", slp.pressed, inp, mcfg, mut reg, ist.font_family)
+                    if sp_c { rt.doc.nodes[u].slider_props.pressed = spr; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (sfc, sf_c) = draw_solid_chrome_toggle_row("studio_sl_foc", tx, y, tw, "Focused Ring", slp.focused, inp, mcfg, mut reg, ist.font_family)
+                    if sf_c { rt.doc.nodes[u].slider_props.focused = sfc; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "ACCESSIBILITY", 0.68, 0.74, 0.84, 0.86)
+                    y += 16.0
+                    let (srt, srt_c) = draw_solid_chrome_toggle_row("studio_sl_rtr", tx, y, tw, "Reduce Transparency", slp.reduce_transparency, inp, mcfg, mut reg, ist.font_family)
+                    if srt_c { rt.doc.nodes[u].slider_props.reduce_transparency = srt; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (sic, sic_c) = draw_solid_chrome_toggle_row("studio_sl_ic", tx, y, tw, "Increase Contrast", slp.increase_contrast, inp, mcfg, mut reg, ist.font_family)
+                    if sic_c { rt.doc.nodes[u].slider_props.increase_contrast = sic; rt.dirty = true; consumed = true }
+                    y += 26.0
+                    let (srm, srm_c) = draw_solid_chrome_toggle_row("studio_sl_rm", tx, y, tw, "Reduce Motion", slp.reduce_motion, inp, mcfg, mut reg, ist.font_family)
+                    if srm_c { rt.doc.nodes[u].slider_props.reduce_motion = srm; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (sbl, sbl_c) = draw_solid_chrome_slider_row(mut ist, 942, tx, y, tw, "Backdrop Luma", slp.backdrop_luma, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if sbl_c { rt.doc.nodes[u].slider_props.backdrop_luma = sbl; rt.doc.nodes[u].slider_props.dark_ink = sbl > 0.56; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassToggle" {
+                    let tp = nd.toggle_props.clone()
+                    vitro_spike.host.draw_text(tx, y, 0.96, "INTERACTION STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (ton, ton_c) = draw_solid_chrome_toggle_row("studio_tg_val", tx, y, tw, "Value (ON/OFF)", tp.value, inp, mcfg, mut reg, ist.font_family)
+                    if ton_c { rt.doc.nodes[u].toggle_props.value = ton; rt.doc.nodes[u].value = if ton { 1.0 } else { 0.0 }; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (tdis, td_c) = draw_solid_chrome_toggle_row("studio_tg_dis", tx, y, tw, "Disabled", tp.disabled, inp, mcfg, mut reg, ist.font_family)
+                    if td_c { rt.doc.nodes[u].disabled = tdis; rt.doc.nodes[u].toggle_props.disabled = tdis; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (tpip, tpip_c) = draw_solid_chrome_toggle_row("studio_tg_pips", tx, y, tw, "On/Off Pips (| / o)", tp.show_on_off_labels, inp, mcfg, mut reg, ist.font_family)
+                    if tpip_c { rt.doc.nodes[u].toggle_props.show_on_off_labels = tpip; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "PREVIEW STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (thv, th_c) = draw_solid_chrome_toggle_row("studio_tg_hov", tx, y, tw, "Hovered", tp.hovered, inp, mcfg, mut reg, ist.font_family)
+                    if th_c { rt.doc.nodes[u].toggle_props.hovered = thv; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (tpr, tp_c) = draw_solid_chrome_toggle_row("studio_tg_prs", tx, y, tw, "Pressed (Lens)", tp.pressed, inp, mcfg, mut reg, ist.font_family)
+                    if tp_c { rt.doc.nodes[u].toggle_props.pressed = tpr; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (tfc, tf_c) = draw_solid_chrome_toggle_row("studio_tg_foc", tx, y, tw, "Focused Ring", tp.focused, inp, mcfg, mut reg, ist.font_family)
+                    if tf_c { rt.doc.nodes[u].toggle_props.focused = tfc; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "ACCESSIBILITY", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (trt, trt_c) = draw_solid_chrome_toggle_row("studio_tg_rtr", tx, y, tw, "Reduce Transparency", tp.reduce_transparency, inp, mcfg, mut reg, ist.font_family)
+                    if trt_c { rt.doc.nodes[u].toggle_props.reduce_transparency = trt; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (tic, tic_c) = draw_solid_chrome_toggle_row("studio_tg_ic", tx, y, tw, "Increase Contrast", tp.increase_contrast, inp, mcfg, mut reg, ist.font_family)
+                    if tic_c { rt.doc.nodes[u].toggle_props.increase_contrast = tic; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (trm, trm_c) = draw_solid_chrome_toggle_row("studio_tg_rm", tx, y, tw, "Reduce Motion", tp.reduce_motion, inp, mcfg, mut reg, ist.font_family)
+                    if trm_c { rt.doc.nodes[u].toggle_props.reduce_motion = trm; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    let (tbl, tbl_c) = draw_solid_chrome_slider_row(mut ist, 860, tx, y, tw, "Backdrop Luma", tp.backdrop_luma, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if tbl_c { rt.doc.nodes[u].toggle_props.backdrop_luma = tbl; rt.doc.nodes[u].toggle_props.dark_ink = tbl > 0.56; rt.dirty = true; consumed = true }
+                } else if nd.kind == "ButtonGroup" {
+                    vitro_spike.host.draw_text(tx, y + 6.0, 1.04, "Group States", 0.92, 0.96, 1.0, 0.94)
+                    y += 24.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "Per-button states live on each", 0.72, 0.80, 0.92, 0.86)
+                    y += 16.0
+                    vitro_spike.host.draw_text(tx, y, 0.94, "GlassJoinButton inside this group.", 0.72, 0.80, 0.92, 0.86)
+                } else if nd.kind == "GlassJoinButton" {
+                    let jp = nd.join_props.clone()
+                    vitro_spike.host.draw_text(tx, y, 0.96, "INTERACTION STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (jdis, jd_c) = draw_solid_chrome_toggle_row("studio_jb_dis", tx, y, tw, "Disabled", jp.disabled, inp, mcfg, mut reg, ist.font_family)
+                    if jd_c { rt.doc.nodes[u].disabled = jdis; rt.doc.nodes[u].join_props.disabled = jdis; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (jld, jl_c) = draw_solid_chrome_toggle_row("studio_jb_load", tx, y, tw, "Loading Spinner", jp.loading, inp, mcfg, mut reg, ist.font_family)
+                    if jl_c { rt.doc.nodes[u].loading = jld; rt.doc.nodes[u].join_props.loading = jld; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let sp_lbls_j: Vec<str> = ["8-Dot", "Arc Ring"]
+                    let (jsp, jsp_c) = draw_solid_chrome_segmented("studio_jb_spstyle", tx, y, tw, 24.0, sp_lbls_j.view_of(), nd.spinner_style, inp, mcfg, mut reg, ist.font_family, 0)
+                    if jsp_c { rt.doc.nodes[u].spinner_style = jsp; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "PREVIEW STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (jhv, jh_c) = draw_solid_chrome_toggle_row("studio_jb_hov", tx, y, tw, "Hovered", jp.hovered, inp, mcfg, mut reg, ist.font_family)
+                    if jh_c { rt.doc.nodes[u].join_props.hovered = jhv; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (jpr, jp_c) = draw_solid_chrome_toggle_row("studio_jb_prs", tx, y, tw, "Pressed", jp.pressed, inp, mcfg, mut reg, ist.font_family)
+                    if jp_c { rt.doc.nodes[u].join_props.pressed = jpr; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (jfc, jf_c) = draw_solid_chrome_toggle_row("studio_jb_foc", tx, y, tw, "Focused Ring", jp.focused, inp, mcfg, mut reg, ist.font_family)
+                    if jf_c { rt.doc.nodes[u].join_props.focused = jfc; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "ACCESSIBILITY", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (jrt, jrt_c) = draw_solid_chrome_toggle_row("studio_jb_rtr", tx, y, tw, "Reduce Transparency", jp.reduce_transparency, inp, mcfg, mut reg, ist.font_family)
+                    if jrt_c { rt.doc.nodes[u].join_props.reduce_transparency = jrt; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (jic, jic_c) = draw_solid_chrome_toggle_row("studio_jb_ic", tx, y, tw, "Increase Contrast", jp.increase_contrast, inp, mcfg, mut reg, ist.font_family)
+                    if jic_c { rt.doc.nodes[u].join_props.increase_contrast = jic; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (jrm, jrm_c) = draw_solid_chrome_toggle_row("studio_jb_rm", tx, y, tw, "Reduce Motion", jp.reduce_motion, inp, mcfg, mut reg, ist.font_family)
+                    if jrm_c { rt.doc.nodes[u].join_props.reduce_motion = jrm; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    let (jbl, jbl_c) = draw_solid_chrome_slider_row(mut ist, 660, tx, y, tw, "Backdrop Luma", jp.backdrop_luma, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if jbl_c { rt.doc.nodes[u].join_props.backdrop_luma = jbl; rt.dirty = true; consumed = true }
+                } else if nd.kind == "GlassButton" {
+                    vitro_spike.host.draw_text(tx, y, 0.96, "INTERACTION STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (bdis, bd_c) = draw_solid_chrome_toggle_row("studio_b_dis", tx, y, tw, "Disabled", nd.button_props.disabled, inp, mcfg, mut reg, ist.font_family)
+                    if bd_c { rt.doc.nodes[u].disabled = bdis; rt.doc.nodes[u].button_props.disabled = bdis; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (bld, bl_c2) = draw_solid_chrome_toggle_row("studio_b_load", tx, y, tw, "Loading Spinner", nd.button_props.loading, inp, mcfg, mut reg, ist.font_family)
+                    if bl_c2 { rt.doc.nodes[u].loading = bld; rt.doc.nodes[u].button_props.loading = bld; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let sp_lbls_b: Vec<str> = ["8-Dot", "Arc Ring"]
+                    let (bsp, bsp_c) = draw_solid_chrome_segmented("studio_b_spstyle", tx, y, tw, 24.0, sp_lbls_b.view_of(), nd.spinner_style, inp, mcfg, mut reg, ist.font_family, 0)
+                    if bsp_c { rt.doc.nodes[u].spinner_style = bsp; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "PREVIEW STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (bhv, bh_c) = draw_solid_chrome_toggle_row("studio_b_hov", tx, y, tw, "Hovered", nd.button_props.hovered, inp, mcfg, mut reg, ist.font_family)
+                    if bh_c { rt.doc.nodes[u].button_props.hovered = bhv; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (bpr, bp_c) = draw_solid_chrome_toggle_row("studio_b_prs", tx, y, tw, "Pressed", nd.button_props.pressed, inp, mcfg, mut reg, ist.font_family)
+                    if bp_c { rt.doc.nodes[u].button_props.pressed = bpr; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (bfc, bf_c) = draw_solid_chrome_toggle_row("studio_b_foc", tx, y, tw, "Focused Ring", nd.button_props.focused, inp, mcfg, mut reg, ist.font_family)
+                    if bf_c { rt.doc.nodes[u].button_props.focused = bfc; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "ACCESSIBILITY", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (brt, brt_c) = draw_solid_chrome_toggle_row("studio_b_rtr", tx, y, tw, "Reduce Transparency", nd.button_props.reduce_transparency, inp, mcfg, mut reg, ist.font_family)
+                    if brt_c { rt.doc.nodes[u].button_props.reduce_transparency = brt; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (bic, bic_c) = draw_solid_chrome_toggle_row("studio_b_ic", tx, y, tw, "Increase Contrast", nd.button_props.increase_contrast, inp, mcfg, mut reg, ist.font_family)
+                    if bic_c { rt.doc.nodes[u].button_props.increase_contrast = bic; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (brm, brm_c) = draw_solid_chrome_toggle_row("studio_b_rm", tx, y, tw, "Reduce Motion", nd.button_props.reduce_motion, inp, mcfg, mut reg, ist.font_family)
+                    if brm_c { rt.doc.nodes[u].button_props.reduce_motion = brm; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    let (bbl, bbl_c) = draw_solid_chrome_slider_row(mut ist, 560, tx, y, tw, "Backdrop Luma", nd.button_props.backdrop_luma, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if bbl_c { rt.doc.nodes[u].button_props.backdrop_luma = bbl; rt.dirty = true; consumed = true }
+                } else {
+                    vitro_spike.host.draw_text(tx, y, 0.96, "INTERACTION STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (ni, i_c) = draw_solid_chrome_toggle_row("studio_n_inter", tx, y, tw, "Interactive", nd.surface_props.interactive, inp, mcfg, mut reg, ist.font_family)
+                    if i_c { rt.doc.nodes[u].surface_props.interactive = ni; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (ndis, d_c) = draw_solid_chrome_toggle_row("studio_n_dis", tx, y, tw, "Disabled", nd.surface_props.disabled, inp, mcfg, mut reg, ist.font_family)
+                    if d_c { rt.doc.nodes[u].disabled = ndis; rt.doc.nodes[u].surface_props.disabled = ndis; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (nld, l_c) = draw_solid_chrome_toggle_row("studio_n_load", tx, y, tw, "Loading Spinner", nd.surface_props.loading, inp, mcfg, mut reg, ist.font_family)
+                    if l_c { rt.doc.nodes[u].loading = nld; rt.doc.nodes[u].surface_props.loading = nld; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let sp_lbls_s: Vec<str> = ["8-Dot", "Arc Ring"]
+                    let (ssp, ssp_c) = draw_solid_chrome_segmented("studio_n_spstyle", tx, y, tw, 24.0, sp_lbls_s.view_of(), nd.spinner_style, inp, mcfg, mut reg, ist.font_family, 0)
+                    if ssp_c { rt.doc.nodes[u].spinner_style = ssp; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "PREVIEW STATES", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (nhv, h_c) = draw_solid_chrome_toggle_row("studio_n_hov", tx, y, tw, "Hovered", nd.surface_props.hovered, inp, mcfg, mut reg, ist.font_family)
+                    if h_c { rt.doc.nodes[u].surface_props.hovered = nhv; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (npr, p_c) = draw_solid_chrome_toggle_row("studio_n_prs", tx, y, tw, "Pressed", nd.surface_props.pressed, inp, mcfg, mut reg, ist.font_family)
+                    if p_c { rt.doc.nodes[u].surface_props.pressed = npr; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (nfc, f_c) = draw_solid_chrome_toggle_row("studio_n_foc", tx, y, tw, "Focused Ring", nd.surface_props.focused, inp, mcfg, mut reg, ist.font_family)
+                    if f_c { rt.doc.nodes[u].surface_props.focused = nfc; rt.dirty = true; consumed = true }
+                    y += 32.0
+                    vitro_spike.host.draw_text(tx, y, 0.96, "ACCESSIBILITY", 0.68, 0.74, 0.84, 0.86)
+                    y += 18.0
+                    let (nrt, rt_c) = draw_solid_chrome_toggle_row("studio_n_rtr", tx, y, tw, "Reduce Transparency", nd.surface_props.reduce_transparency, inp, mcfg, mut reg, ist.font_family)
+                    if rt_c { rt.doc.nodes[u].surface_props.reduce_transparency = nrt; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (nic, ic_c) = draw_solid_chrome_toggle_row("studio_n_ic", tx, y, tw, "Increase Contrast", nd.surface_props.increase_contrast, inp, mcfg, mut reg, ist.font_family)
+                    if ic_c { rt.doc.nodes[u].surface_props.increase_contrast = nic; rt.dirty = true; consumed = true }
+                    y += 28.0
+                    let (nrm, rm_c) = draw_solid_chrome_toggle_row("studio_n_rm", tx, y, tw, "Reduce Motion", nd.surface_props.reduce_motion, inp, mcfg, mut reg, ist.font_family)
+                    if rm_c { rt.doc.nodes[u].surface_props.reduce_motion = nrm; rt.dirty = true; consumed = true }
+                    y += 30.0
+                    let (bl, bl_c) = draw_solid_chrome_slider_row(mut ist, 460, tx, y, tw, "Backdrop Luma", nd.surface_props.backdrop_luma, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+                    if bl_c { rt.doc.nodes[u].surface_props.backdrop_luma = bl; rt.dirty = true; consumed = true }
                 }
             } else {
-                let (ndis, dchg) = draw_solid_chrome_toggle_row("studio_p_gen_dis", tx, y, tw, "Disabled", nd.disabled, inp, mcfg, mut reg, ist.font_family)
-                if dchg {
-                    let _ = vitro_spike.sandbox.apply_sandbox_op(mut rt.doc, vitro_spike.ops.SceneOp { op: "set_prop", node_id: nd.id.clone(), prop: "disabled", num_value: if ndis { 1.0 } else { 0.0 }, str_value: "" })
-                    rt.dirty = true
-                    consumed = true
-                }
+                // ---- FX: Optical GPU Shadow & Rim note (pointer shimmer removed) ----
+                vitro_spike.host.draw_text(tx, y, 0.96, "OPTICAL SHADER FX", 0.68, 0.74, 0.84, 0.86)
+                y += 20.0
+                let fx_card = vitro_spike.solid_surface.solid_surface_new(
+                    "studio_insp_fx_card", "", "", tx, y, tw, 78.0, 12.0,
+                    vitro_spike.solid_material.SOLID_SURFACE_SECONDARY, false,
+                )
+                fx_card.font_family = ist.font_family
+                fx_card.appearance = env
+                vitro_spike.solid_surface.draw_solid_surface_with_env(fx_card, mcfg, mut reg, env)
+                vitro_spike.host.draw_text(tx + 12.0, y + 12.0, 1.02, "Pure GPU SDF Glass", 0.92, 0.96, 1.0, 0.95)
+                vitro_spike.host.draw_text(tx + 12.0, y + 32.0, 0.92, "Curved Fresnel rim, caustics &", 0.72, 0.80, 0.92, 0.88)
+                vitro_spike.host.draw_text(tx + 12.0, y + 48.0, 0.92, "soft shadow render in shader.", 0.72, 0.80, 0.92, 0.88)
+                y += 92.0
+                vitro_spike.host.draw_text(tx, y, 0.94, "Use Glass tab for Rim, Refraction,", 0.70, 0.76, 0.86, 0.82)
+                y += 16.0
+                vitro_spike.host.draw_text(tx, y, 0.94, "Bevel, Blur, Dispersion & Tint.", 0.70, 0.76, 0.86, 0.82)
             }
         }
     } else if ist.active_tab == 1 {
-        // ---- GLASS TAB: Global GlassSurfaceConfig + Font Switcher (SolidSegmented + SolidSlider) ----
-        vitro_spike.host.draw_text(tx, y, 0.96, "MATERIAL & TYPOGRAPHY", 0.68, 0.74, 0.84, 0.86)
+        // ---- MAIN GLASS TAB: True Global GlassSurfaceConfig (Explicitly Mapped!) ----
+        let _gm_unused = glass_meta
+        vitro_spike.host.draw_text(tx, y, 0.96, "MAIN GLASS MATERIAL", 0.68, 0.74, 0.84, 0.86)
         y += 16.0
-        let vlbls: Vec<str> = ["Regular", "Clear"]
-        let (nv, vchg) = draw_solid_chrome_segmented("studio_g_mat", tx, y, tw, 28.0, vlbls.view_of(), cfg.variant, inp, mcfg, mut reg, ist.font_family, 0)
-        if vchg {
-            cfg.variant = nv
-            consumed = true
-        }
+        let v1_lbls: Vec<str> = ["Regular", "Clear", "Prom"]
+        let v1_sel = if cfg.variant <= 2 { cfg.variant } else { -1 }
+        let (nv1, v1_chg) = draw_solid_chrome_segmented("studio_g_mat1", tx, y, tw, 26.0, v1_lbls.view_of(), v1_sel, inp, mcfg, mut reg, ist.font_family, 0)
+        if v1_chg { cfg.variant = nv1; consumed = true }
+        y += 30.0
+        let v2_lbls: Vec<str> = ["Chrome", "Identity"]
+        let v2_sel = if cfg.variant >= 3 { cfg.variant - 3 } else { -1 }
+        let (nv2, v2_chg) = draw_solid_chrome_segmented("studio_g_mat2", tx, y, tw, 26.0, v2_lbls.view_of(), v2_sel, inp, mcfg, mut reg, ist.font_family, 0)
+        if v2_chg { cfg.variant = nv2 + 3; consumed = true }
         y += 34.0
         let flbls: Vec<str> = ["Inter", "Noto Sans"]
-        let (nf, fchg) = draw_solid_chrome_segmented("studio_g_font", tx, y, tw, 28.0, flbls.view_of(), ist.font_family, inp, mcfg, mut reg, ist.font_family, 0)
+        let (nf, fchg) = draw_solid_chrome_segmented("studio_g_font", tx, y, tw, 26.0, flbls.view_of(), ist.font_family, inp, mcfg, mut reg, ist.font_family, 0)
         if fchg && nf != ist.font_family {
             ist.font_family = nf
             ist.font_changed = true
@@ -1309,21 +2776,38 @@ pub fn update_and_draw_studio_inspector(
             consumed = true
             toast = "Font: ${flbls[nf.to_u64()]}"
         }
-        y += 38.0
+        y += 36.0
 
-        vitro_spike.host.draw_text(tx, y, 0.96, "OPTICAL PARAMETERS", 0.68, 0.74, 0.84, 0.86)
+        vitro_spike.host.draw_text(tx, y, 0.96, "OPTICAL PARAMETERS (GLOBAL)", 0.68, 0.74, 0.84, 0.86)
         y += 16.0
-        let step_y: f32 = if ph > 620.0 { 42.0 } else { 36.0 }
-        for i in 0..glass_meta.props.len() {
-            if y + 34.0 > py + ph - 14.0 { break }
-            let prop = glass_meta.props[i]
-            let cur_v = vitro_spike.meta.get_prop_value(cfg, i)
-            let (nv2, chg2) = draw_solid_chrome_slider_row(mut ist, 10 + i.to_i64(), tx, y, tw, prop.label, cur_v, prop.min_val, prop.max_val, prop.unit, false, inp, mcfg, mut reg, ist.font_family, 0)
-            if chg2 {
-                vitro_spike.meta.set_prop_value(mut cfg, i, nv2)
-                consumed = true
-            }
-            y += step_y
+        let step_y: f32 = if ph > 660.0 { 42.0 } else { 38.0 }
+        let (g0, gc0) = draw_solid_chrome_slider_row(mut ist, 10, tx, y, tw, "Refraction", cfg.refraction_strength, 0.0, 60.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+        if gc0 { cfg.refraction_strength = g0; consumed = true }
+        y += step_y
+        let (g1, gc1) = draw_solid_chrome_slider_row(mut ist, 11, tx, y, tw, "Bevel Width", cfg.bevel_width_px, 4.0, 64.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+        if gc1 { cfg.bevel_width_px = g1; consumed = true }
+        y += step_y
+        let (g2, gc2) = draw_solid_chrome_slider_row(mut ist, 12, tx, y, tw, "Blur Mix", cfg.blur_mix, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+        if gc2 { cfg.blur_mix = g2; consumed = true }
+        y += step_y
+        let (g3, gc3) = draw_solid_chrome_slider_row(mut ist, 13, tx, y, tw, "Rim Specular", cfg.rim_intensity, 0.0, 2.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+        if gc3 { cfg.rim_intensity = g3; consumed = true }
+        y += step_y
+        let (g4, gc4) = draw_solid_chrome_slider_row(mut ist, 14, tx, y, tw, "Dispersion", cfg.dispersion, 0.0, 12.0, "px", false, inp, mcfg, mut reg, ist.font_family, 0)
+        if gc4 { cfg.dispersion = g4; consumed = true }
+        y += step_y
+        let (g5, gc5) = draw_solid_chrome_slider_row(mut ist, 15, tx, y, tw, "Tint Alpha", cfg.tint_alpha, 0.0, 0.6, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+        if gc5 { cfg.tint_alpha = g5; consumed = true }
+        y += step_y
+        let (g6, gc6) = draw_solid_chrome_slider_row(mut ist, 16, tx, y, tw, "Clarity", cfg.clarity, 0.0, 1.0, "", false, inp, mcfg, mut reg, ist.font_family, 0)
+        if gc6 { cfg.clarity = g6; consumed = true }
+        y += step_y + 4.0
+        let rst_lbls: Vec<str> = ["Reset Main Glass"]
+        let (_, rst_chg) = draw_solid_chrome_segmented("studio_g_reset", tx, y, tw, 28.0, rst_lbls.view_of(), 0, inp, mcfg, mut reg, ist.font_family, 1)
+        if rst_chg {
+            cfg = vitro_spike.meta.default_glass_config()
+            consumed = true
+            toast = "Reset Main Glass to Default"
         }
     } else if ist.active_tab == 2 {
         // ---- MOTION TAB: MotionLensConfig presets + sliders (SolidSegmented + SolidSlider) ----

@@ -1,0 +1,1054 @@
+namespace vitro_spike.solid_gauge
+
+// Component #30 (Catalog #15b Solid Twin): SolidGauge (Catalog Round 1, Stage 4)
+// Separate macOS Sequoia (macOS 15) / iOS 18 opaque SwiftUI Gauge twin:
+// - 100% opaque Sequoia / iOS 18 style across 4 semantic variants:
+//   Default (inspector surface), Elevated (floating dashboard card + shadow),
+//   Prominent (accent-tinted telemetry card + shadow), Plain (borderless flat well).
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO LENS_ROLE refraction,
+//   ZERO backdrop blur/dispersion/GlassEffectContainer liquid necking, ZERO pointer shimmer.
+// - All 5 canonical SwiftUI GaugeStyle presets:
+//   0 = LinearCapacity, 1 = AccessoryLinear (dot indicator), 2 = AccessoryLinearCapacity,
+//   3 = AccessoryCircular (270 deg open arc + solid indicator dot + flanking bounds),
+//   4 = AccessoryCircularCapacity (360 deg full ring).
+// - 3 color modes: Solid tint, 3-stop SwiftUI Gradient (low -> mid -> high), Threshold stepped (normal/warn/crit).
+// - Spring-driven value needle/fill (preset_gauge_needle), opaque hover wash, keyboard stepping (RTL-aware),
+//   full SolidAppearanceEnv accessibility, window_active desaturation, & 66-prop (10-group) EditorProps + JSON bridge.
+
+pub const SOLID_GAUGE_LINEAR_CAPACITY: i32 = 0
+pub const SOLID_GAUGE_ACCESSORY_LINEAR: i32 = 1
+pub const SOLID_GAUGE_ACCESSORY_LINEAR_CAPACITY: i32 = 2
+pub const SOLID_GAUGE_ACCESSORY_CIRCULAR: i32 = 3
+pub const SOLID_GAUGE_ACCESSORY_CIRCULAR_CAPACITY: i32 = 4
+
+pub const SOLID_GAUGE_SIZE_COMPACT: i32 = 0
+pub const SOLID_GAUGE_SIZE_REGULAR: i32 = 1
+pub const SOLID_GAUGE_SIZE_LARGE: i32 = 2
+
+pub const SOLID_GAUGE_COLOR_SOLID: i32 = 0
+pub const SOLID_GAUGE_COLOR_GRADIENT: i32 = 1
+pub const SOLID_GAUGE_COLOR_THRESHOLD: i32 = 2
+
+pub const MIN_SOLID_GAUGE_HIT_PX: f32 = 44.0
+
+pub struct SolidGaugeState {
+    pub id: str,
+    pub label: str,
+    pub unit_label: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub style: i32,
+    pub size_tier: i32,
+    pub circular_diameter_px: f32,
+    pub ring_thickness_px: f32,
+    pub corner_radius: f32,
+    pub value: f32,
+    pub min_val: f32,
+    pub max_val: f32,
+    pub warn_threshold: f32,
+    pub crit_threshold: f32,
+    pub show_current_value: bool,
+    pub show_bounds_labels: bool,
+    pub show_label: bool,
+    pub rtl: bool,
+    pub window_active: bool,
+    pub solid_variant: i32,
+    pub solid_enabled: bool,
+    pub border_width_px: f32,
+    pub border_opacity: f32,
+    pub top_highlight_alpha: f32,
+    pub color_mode: i32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub low_r: f32,
+    pub low_g: f32,
+    pub low_b: f32,
+    pub mid_r: f32,
+    pub mid_g: f32,
+    pub mid_b: f32,
+    pub high_r: f32,
+    pub high_g: f32,
+    pub high_b: f32,
+    pub font_family: i32,
+    pub interactive: bool,
+    pub disabled: bool,
+    pub hovered: bool,
+    pub focused: bool,
+    pub value_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+}
+
+fn clamp_sg_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_sg_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_sg_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn format_sg_i32(val: i32) -> str {
+    let digits: str = "0123456789"
+    if val == 0 {
+        return "0"
+    }
+    let neg = val < 0
+    let n: i32 = if neg { 0 - val } else { val }
+    let out: str = ""
+    while n > 0 {
+        let d = (n % 10).to_u64()
+        let ch = digits[d..d + 1].clone()
+        out = "${ch}${out}"
+        n = n / 10
+    }
+    if neg { "-${out}" } else { out }
+}
+
+pub fn solid_gauge_format_value(val: f32, unit: str) -> str {
+    let rounded: i32 = if val >= 0.0 {
+        (val + 0.5).to_i64().to_i32()
+    } else {
+        (val - 0.5).to_i64().to_i32()
+    }
+    let num = format_sg_i32(rounded)
+    if unit.len() > 0 {
+        "${num}${unit}"
+    } else {
+        num
+    }
+}
+
+pub fn solid_gauge_is_circular(style: i32) -> bool {
+    style == SOLID_GAUGE_ACCESSORY_CIRCULAR || style == SOLID_GAUGE_ACCESSORY_CIRCULAR_CAPACITY
+}
+
+pub fn solid_gauge_tier_diameter(size_tier: i32) -> f32 {
+    match size_tier {
+        0 => 48.0,
+        2 => 96.0,
+        _ => 68.0,
+    }
+}
+
+pub fn solid_gauge_normalized(value: f32, min_val: f32, max_val: f32) -> f32 {
+    let span = max_val - min_val
+    if span <= 0.0001 {
+        return 0.0
+    }
+    clamp_sg_f32((value - min_val) / span, 0.0, 1.0)
+}
+
+pub fn solid_gauge_sample_color(g: SolidGaugeState, frac: f32) -> (f32, f32, f32) {
+    let t = clamp_sg_f32(frac, 0.0, 1.0)
+    let (r, gr, b) = if g.color_mode == SOLID_GAUGE_COLOR_SOLID {
+        (g.tint_r, g.tint_g, g.tint_b)
+    } else if g.color_mode == SOLID_GAUGE_COLOR_THRESHOLD {
+        if t >= g.crit_threshold {
+            (g.high_r, g.high_g, g.high_b)
+        } else if t >= g.warn_threshold {
+            (g.mid_r, g.mid_g, g.mid_b)
+        } else {
+            (g.low_r, g.low_g, g.low_b)
+        }
+    } else if t <= 0.5 {
+        let u = t * 2.0
+        (
+            g.low_r + (g.mid_r - g.low_r) * u,
+            g.low_g + (g.mid_g - g.low_g) * u,
+            g.low_b + (g.mid_b - g.low_b) * u,
+        )
+    } else {
+        let u = (t - 0.5) * 2.0
+        (
+            g.mid_r + (g.high_r - g.mid_r) * u,
+            g.mid_g + (g.high_g - g.mid_g) * u,
+            g.mid_b + (g.high_b - g.mid_b) * u,
+        )
+    }
+    if !g.window_active {
+        let light = vitro_spike.solid_material.is_light_appearance(g.env)
+        let n: f32 = if light { 0.56 } else { 0.48 }
+        return (r * 0.30 + n * 0.70, gr * 0.30 + n * 0.70, b * 0.30 + n * 0.70)
+    }
+    (r, gr, b)
+}
+
+pub fn effective_solid_gauge_bounds(g: SolidGaugeState) -> (f32, f32) {
+    if solid_gauge_is_circular(g.style) {
+        let d = clamp_sg_f32(g.circular_diameter_px, 40.0, 160.0)
+        (d, d)
+    } else {
+        (max_sg_f32(g.width, 48.0), max_sg_f32(g.height, 28.0))
+    }
+}
+
+pub fn solid_gauge_hit_bounds(g: SolidGaugeState) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_solid_gauge_bounds(g)
+    let cx = g.x + ew * 0.5
+    let cy = g.y + eh * 0.5
+    let hw = max_sg_f32(ew, MIN_SOLID_GAUGE_HIT_PX) * 0.5
+    let hh = max_sg_f32(eh, MIN_SOLID_GAUGE_HIT_PX) * 0.5
+    (cx - hw, cy - hh, hw * 2.0, hh * 2.0)
+}
+
+pub fn solid_gauge_hit_test(g: SolidGaugeState, px: f32, py: f32) -> bool {
+    let (hx, hy, hw, hh) = solid_gauge_hit_bounds(g)
+    px >= hx && px <= hx + hw && py >= hy && py <= hy + hh
+}
+
+pub fn is_solid_gauge_animating(g: SolidGaugeState) -> bool {
+    if vitro_spike.spring.is_moving(g.value_spring) { return true }
+    if vitro_spike.spring.is_moving(g.hover_spring) { return true }
+    if vitro_spike.spring.is_moving(g.focus_spring) { return true }
+    false
+}
+
+pub fn solid_gauge_damage_rect(g: SolidGaugeState) -> (f32, f32, f32, f32) {
+    solid_gauge_damage_rect_with_pad(g, 12.0)
+}
+
+pub fn solid_gauge_damage_rect_with_pad(g: SolidGaugeState, damage_pad_px: f32) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_solid_gauge_bounds(g)
+    let focus_pad: f32 = if g.focus_spring.value > 0.01 { 4.0 } else { 0.0 }
+    let lift_pad: f32 = if g.hover_spring.value > 0.01 && !g.env.reduce_motion { 2.0 } else { 0.0 }
+    let pad = clamp_sg_f32(damage_pad_px, 4.0, 32.0) + focus_pad + lift_pad
+    (g.x - pad, g.y - pad, ew + pad * 2.0, eh + pad * 2.0)
+}
+
+pub fn solid_gauge_new(
+    id: str,
+    label: str,
+    unit_label: str,
+    x: f32,
+    y: f32,
+    style: i32,
+    size_tier: i32,
+    value: f32,
+    min_val: f32,
+    max_val: f32,
+) -> SolidGaugeState {
+    let eff_max = if max_val > min_val + 0.001 { max_val } else { min_val + 100.0 }
+    let clamped_v = clamp_sg_f32(value, min_val, eff_max)
+    let frac = solid_gauge_normalized(clamped_v, min_val, eff_max)
+    let d = solid_gauge_tier_diameter(size_tier)
+    SolidGaugeState {
+        id: id.clone(),
+        label: label.clone(),
+        unit_label: unit_label.clone(),
+        x: x,
+        y: y,
+        width: 220.0,
+        height: 44.0,
+        style: style,
+        size_tier: size_tier,
+        circular_diameter_px: d,
+        ring_thickness_px: 7.0,
+        corner_radius: 12.0,
+        value: clamped_v,
+        min_val: min_val,
+        max_val: eff_max,
+        warn_threshold: 0.70,
+        crit_threshold: 0.88,
+        show_current_value: true,
+        show_bounds_labels: true,
+        show_label: label.len() > 0,
+        rtl: false,
+        window_active: true,
+        solid_variant: vitro_spike.solid_material.SOLID_GAUGE_DEFAULT,
+        solid_enabled: true,
+        border_width_px: 1.0,
+        border_opacity: 0.14,
+        top_highlight_alpha: 0.08,
+        color_mode: SOLID_GAUGE_COLOR_GRADIENT,
+        use_custom_tint: false,
+        tint_r: vitro_spike.solid_material.ACCENT_DARK_R,
+        tint_g: vitro_spike.solid_material.ACCENT_DARK_G,
+        tint_b: vitro_spike.solid_material.ACCENT_DARK_B,
+        low_r: vitro_spike.solid_material.GREEN_DARK_R,
+        low_g: vitro_spike.solid_material.GREEN_DARK_G,
+        low_b: vitro_spike.solid_material.GREEN_DARK_B,
+        mid_r: vitro_spike.solid_material.AMBER_DARK_R,
+        mid_g: vitro_spike.solid_material.AMBER_DARK_G,
+        mid_b: vitro_spike.solid_material.AMBER_DARK_B,
+        high_r: vitro_spike.solid_material.DESTRUCTIVE_DARK_R,
+        high_g: vitro_spike.solid_material.DESTRUCTIVE_DARK_G,
+        high_b: vitro_spike.solid_material.DESTRUCTIVE_DARK_B,
+        font_family: 0,
+        interactive: true,
+        disabled: false,
+        hovered: false,
+        focused: false,
+        value_spring: vitro_spike.spring.preset_gauge_needle(frac),
+        hover_spring: vitro_spike.spring.preset_gauge_hover(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        env: vitro_spike.solid_material.default_solid_env(),
+    }
+}
+
+pub fn set_solid_gauge_env(mut g: SolidGaugeState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    g.env = env
+}
+
+pub fn set_solid_gauge_variant(mut g: SolidGaugeState, variant: i32) {
+    g.solid_variant = variant
+}
+
+pub fn set_solid_gauge_window_active(mut g: SolidGaugeState, active: bool) {
+    g.window_active = active
+}
+
+pub fn solid_gauge_set_value(mut g: SolidGaugeState, new_value: f32) {
+    g.value = clamp_sg_f32(new_value, g.min_val, g.max_val)
+    let frac = solid_gauge_normalized(g.value, g.min_val, g.max_val)
+    vitro_spike.spring.retarget(mut g.value_spring, frac)
+}
+
+pub fn update_solid_gauge_env(
+    mut g: SolidGaugeState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) -> bool {
+    g.env = env
+    vitro_spike.spring.retune_accessible(mut g.value_spring, 0.36, 0.18, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut g.hover_spring, 0.22, 0.15, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut g.focus_spring, 0.26, 0.0, env.reduce_motion)
+
+    let changed = false
+    let can_interact = g.interactive && !g.disabled
+    if !can_interact {
+        g.hovered = false
+        if g.disabled || !g.interactive {
+            g.focused = false
+        }
+    } else {
+        let inside = !ui_consumed && solid_gauge_hit_test(g, inp.mouse_x, inp.mouse_y)
+        g.hovered = inside
+        if inside && inp.mouse_just_pressed != 0 {
+            g.focused = true
+        }
+        if g.focused && inp.key_escape != 0 {
+            g.focused = false
+        }
+        if g.focused {
+            let step = (g.max_val - g.min_val) * 0.05
+            if inp.key_right != 0 || inp.key_up != 0 {
+                let delta = if g.rtl && inp.key_right != 0 { 0.0 - step } else { step }
+                g.value = clamp_sg_f32(g.value + delta, g.min_val, g.max_val)
+                changed = true
+            } else if inp.key_left != 0 || inp.key_down != 0 {
+                let delta = if g.rtl && inp.key_left != 0 { step } else { 0.0 - step }
+                g.value = clamp_sg_f32(g.value + delta, g.min_val, g.max_val)
+                changed = true
+            } else if inp.key_home != 0 {
+                g.value = g.min_val
+                changed = true
+            } else if inp.key_end != 0 {
+                g.value = g.max_val
+                changed = true
+            }
+        }
+    }
+
+    let target_frac = solid_gauge_normalized(g.value, g.min_val, g.max_val)
+    vitro_spike.spring.retarget(mut g.value_spring, target_frac)
+    vitro_spike.spring.retarget(mut g.hover_spring, if g.hovered && can_interact { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut g.focus_spring, if g.focused && can_interact { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut g.value_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut g.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut g.focus_spring, inp.dt_sec)
+    changed
+}
+
+pub fn update_solid_gauge(
+    mut g: SolidGaugeState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+) -> bool {
+    let env = g.env
+    update_solid_gauge_env(mut g, inp, ui_consumed, env)
+}
+
+fn sg_arc_cos_24(idx: i32) -> f32 {
+    match idx % 24 {
+        0 => 0.000,
+        1 => 0.259,
+        2 => 0.500,
+        3 => 0.707,
+        4 => 0.866,
+        5 => 0.966,
+        6 => 1.000,
+        7 => 0.966,
+        8 => 0.866,
+        9 => 0.707,
+        10 => 0.500,
+        11 => 0.259,
+        12 => 0.000,
+        13 => 0.0 - 0.259,
+        14 => 0.0 - 0.500,
+        15 => 0.0 - 0.707,
+        16 => 0.0 - 0.866,
+        17 => 0.0 - 0.966,
+        18 => 0.0 - 1.000,
+        19 => 0.0 - 0.966,
+        20 => 0.0 - 0.866,
+        21 => 0.0 - 0.707,
+        22 => 0.0 - 0.500,
+        _ => 0.0 - 0.259,
+    }
+}
+
+fn sg_arc_sin_24(idx: i32) -> f32 {
+    match idx % 24 {
+        0 => 0.0 - 1.000,
+        1 => 0.0 - 0.966,
+        2 => 0.0 - 0.866,
+        3 => 0.0 - 0.707,
+        4 => 0.0 - 0.500,
+        5 => 0.0 - 0.259,
+        6 => 0.000,
+        7 => 0.259,
+        8 => 0.500,
+        9 => 0.707,
+        10 => 0.866,
+        11 => 0.966,
+        12 => 1.000,
+        13 => 0.966,
+        14 => 0.866,
+        15 => 0.707,
+        16 => 0.500,
+        17 => 0.259,
+        18 => 0.000,
+        19 => 0.0 - 0.259,
+        20 => 0.0 - 0.500,
+        21 => 0.0 - 0.707,
+        22 => 0.0 - 0.866,
+        _ => 0.0 - 0.966,
+    }
+}
+
+fn sg_sqrt_f32(sq: f32) -> f32 {
+    if sq <= 0.0 {
+        return 0.0
+    }
+    let x = sq
+    let g: f32 = if sq > 1.0 { sq * 0.5 } else { 0.8 }
+    g = 0.5 * (g + x / g)
+    g = 0.5 * (g + x / g)
+    g = 0.5 * (g + x / g)
+    g = 0.5 * (g + x / g)
+    g
+}
+
+pub fn solid_gauge_arc_point(step_f: f32, start_idx: i32, rtl: bool) -> (f32, f32) {
+    let clamped = clamp_sg_f32(step_f, 0.0, 18.0)
+    let base_i = clamped.to_i64().to_i32()
+    let next_i = if base_i < 18 { base_i + 1 } else { 18 }
+    let t = clamped - (base_i.to_f32())
+    let idx0 = if rtl { (start_idx - base_i + 48) % 24 } else { (start_idx + base_i) % 24 }
+    let idx1 = if rtl { (start_idx - next_i + 48) % 24 } else { (start_idx + next_i) % 24 }
+    let ux = sg_arc_cos_24(idx0) + (sg_arc_cos_24(idx1) - sg_arc_cos_24(idx0)) * t
+    let uy = sg_arc_sin_24(idx0) + (sg_arc_sin_24(idx1) - sg_arc_sin_24(idx0)) * t
+    let len = sg_sqrt_f32(ux * ux + uy * uy)
+    if len <= 0.0001 {
+        (sg_arc_cos_24(idx0), sg_arc_sin_24(idx0))
+    } else {
+        (ux / len, uy / len)
+    }
+}
+
+fn draw_solid_gauge_internal(
+    g: SolidGaugeState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+    value_scale: f32,
+    label_scale: f32,
+    shadow_enabled: bool,
+    shadow_ambient_opacity: f32,
+    shadow_ambient_spread_px: f32,
+    shadow_ambient_offset_y_px: f32,
+    shadow_contact_opacity: f32,
+    shadow_contact_offset_y_px: f32,
+) needs { vitro_spike.host.VitroHost } {
+    let (ew, eh) = effective_solid_gauge_bounds(g)
+    vitro_spike.meta.register_node(mut reg, g.id, "SolidGauge", g.x, g.y, ew, eh)
+
+    let frac = clamp_sg_f32(g.value_spring.value, 0.0, 1.0)
+    let hover_v = g.hover_spring.value
+    let focus_v = g.focus_spring.value
+    let motion_mult: f32 = if env.reduce_motion { 0.0 } else { 1.0 }
+    let lift_y = (0.0 - hover_v * 0.8) * motion_mult
+    let dis_scale: f32 = if g.disabled { 0.55 } else { 1.0 }
+    let draw_y = g.y + lift_y
+
+    let tok = vitro_spike.solid_material.resolve_solid_gauge_tokens(
+        g.solid_variant,
+        g.use_custom_tint,
+        g.tint_r,
+        g.tint_g,
+        g.tint_b,
+        g.border_width_px,
+        g.border_opacity,
+        g.top_highlight_alpha,
+        g.window_active,
+        g.disabled,
+        env,
+    )
+    let is_prominent = g.solid_variant == vitro_spike.solid_material.SOLID_GAUGE_PROMINENT
+
+    if solid_gauge_is_circular(g.style) {
+        let d = ew
+        let rad = d * 0.5
+        let cx = g.x + rad
+        let cy = draw_y + rad
+
+        if g.solid_enabled {
+            if shadow_enabled && tok.has_shadow {
+                vitro_spike.solid_material.push_solid_shadow_tuned(
+                    g.x, draw_y, d, d, rad, hover_v * motion_mult, 0.0, g.disabled, env,
+                    true, shadow_ambient_opacity, shadow_ambient_spread_px, shadow_ambient_offset_y_px,
+                    shadow_contact_opacity, shadow_contact_offset_y_px,
+                )
+            }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: g.x, y: draw_y, w: d, h: d, radius: rad,
+                r: tok.shell_r, g: tok.shell_g, b: tok.shell_b, a: tok.shell_a,
+                border_px: tok.shell_border_px,
+                br: tok.shell_border_r, bg: tok.shell_border_g, bb: tok.shell_border_b, ba: tok.shell_border_a,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            if !g.disabled && hover_v > 0.01 {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: g.x, y: draw_y, w: d, h: d, radius: rad,
+                    r: tok.hover_r, g: tok.hover_g, b: tok.hover_b, a: tok.hover_a * hover_v,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+
+        vitro_spike.solid_material.push_solid_focus_ring(g.x, draw_y, d, d, rad, focus_v, is_prominent, env)
+
+        let ring_r = rad - clamp_sg_f32(g.ring_thickness_px * 0.95, 5.0, 16.0)
+        let dot_sz = clamp_sg_f32(g.ring_thickness_px * 0.85, 3.2, 11.0)
+        let is_open_arc = g.style == SOLID_GAUGE_ACCESSORY_CIRCULAR
+        let total_segs: i32 = if is_open_arc { 19 } else { 24 }
+        let start_idx: i32 = if is_open_arc { if g.rtl { 9 } else { 15 } } else { 0 }
+        let active_segs = (frac * (total_segs.to_f32()) + 0.45).to_i64().to_i32()
+
+        for i in 0..total_segs {
+            let step_i = i
+            let seg_idx = if g.rtl { (start_idx - step_i + 48) % 24 } else { (start_idx + step_i) % 24 }
+            let seg_frac = step_i.to_f32() / max_sg_f32((total_segs - 1).to_f32(), 1.0)
+            let dx = sg_arc_cos_24(seg_idx) * ring_r
+            let dy = sg_arc_sin_24(seg_idx) * ring_r
+            let filled = is_open_arc || step_i < active_segs
+            let (sr, sg, sb) = solid_gauge_sample_color(g, if is_open_arc || g.color_mode == SOLID_GAUGE_COLOR_GRADIENT { seg_frac } else { frac })
+            let cr: f32 = if filled { sr } else { tok.track_r }
+            let cg: f32 = if filled { sg } else { tok.track_g }
+            let cb: f32 = if filled { sb } else { tok.track_b }
+            let ca: f32 = (if filled { if is_open_arc && step_i >= active_segs { 0.36 } else { 1.0 } } else { 1.0 }) * dis_scale
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cx + dx - dot_sz * 0.5,
+                y: cy + dy - dot_sz * 0.5,
+                w: dot_sz,
+                h: dot_sz,
+                radius: dot_sz * 0.5,
+                r: cr, g: cg, b: cb, a: ca,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+
+        // AccessoryCircular solid white dial indicator dot with Sequoia contact shadow
+        if is_open_arc {
+            let (ux, uy) = solid_gauge_arc_point(frac * 18.0, start_idx, g.rtl)
+            let ix = cx + ux * ring_r
+            let iy = cy + uy * ring_r
+            let ind_d = dot_sz + 3.0 + hover_v * 1.2 * motion_mult
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                ix - ind_d * 0.5, iy - ind_d * 0.5, ind_d, ind_d, ind_d * 0.5,
+                hover_v * 0.4, 0.0, g.disabled, env, true, 0.10, 1.2, 1.4, 0.18, 0.6,
+            )
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: ix - ind_d * 0.5,
+                y: iy - ind_d * 0.5,
+                w: ind_d,
+                h: ind_d,
+                radius: ind_d * 0.5,
+                r: tok.dot_r, g: tok.dot_g, b: tok.dot_b, a: tok.dot_a * dis_scale,
+                border_px: tok.dot_border_px,
+                br: tok.dot_border_r, bg: tok.dot_border_g, bb: tok.dot_border_b, ba: tok.dot_border_a * dis_scale,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            if g.show_bounds_labels && d >= 56.0 {
+                let bsc = clamp_sg_f32(label_scale * (d / 76.0), 0.52, 1.05)
+                let min_txt = solid_gauge_format_value(g.min_val, "")
+                let max_txt = solid_gauge_format_value(g.max_val, "")
+                let min_w = vitro_spike.font_metrics.measure_text_width_for(g.font_family, bsc, min_txt)
+                let max_w = vitro_spike.font_metrics.measure_text_width_for(g.font_family, bsc, max_txt)
+                let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(g.font_family, bsc)
+                let by = draw_y + d - 13.0 + opt_y
+                let left_txt = if g.rtl { max_txt.clone() } else { min_txt.clone() }
+                let right_txt = if g.rtl { min_txt } else { max_txt }
+                let left_w = if g.rtl { max_w } else { min_w }
+                let right_w = if g.rtl { min_w } else { max_w }
+                let lx = cx - d * 0.24 - left_w * 0.5
+                let rx = cx + d * 0.24 - right_w * 0.5
+                vitro_spike.host.draw_text(lx, by, bsc, left_txt, tok.sec_fg_r, tok.sec_fg_g, tok.sec_fg_b, 0.84 * dis_scale)
+                vitro_spike.host.draw_text(rx, by, bsc, right_txt, tok.sec_fg_r, tok.sec_fg_g, tok.sec_fg_b, 0.84 * dis_scale)
+            }
+        }
+
+        if g.show_current_value {
+            let val_txt = solid_gauge_format_value(g.value, g.unit_label)
+            let sc = clamp_sg_f32(value_scale * (d / 68.0), 0.72, 2.2)
+            let tw = vitro_spike.font_metrics.measure_text_width_for(g.font_family, sc, val_txt)
+            let ch = vitro_spike.font_metrics.text_cap_height_for(g.font_family, sc)
+            let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(g.font_family, sc)
+            let vy = cy - ch * 0.5 + opt_y - (if is_open_arc && g.show_label { 2.0 } else { 0.0 })
+            vitro_spike.host.draw_text(cx - tw * 0.5, vy, sc, val_txt, tok.fg_r, tok.fg_g, tok.fg_b, 0.98 * dis_scale)
+        }
+        if g.show_label && g.label.len() > 0 && d >= 52.0 && !(is_open_arc && g.show_bounds_labels && d < 80.0) {
+            let lsc = clamp_sg_f32(label_scale * (d / 68.0), 0.58, 1.4)
+            let disp = vitro_spike.font_metrics.truncate_text_for(g.font_family, lsc, g.label, d * 0.68)
+            let lw = vitro_spike.font_metrics.measure_text_width_for(g.font_family, lsc, disp)
+            let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(g.font_family, lsc)
+            let ly = if is_open_arc { draw_y + d - 13.0 + opt_y } else { cy + d * 0.16 + opt_y }
+            vitro_spike.host.draw_text(cx - lw * 0.5, ly, lsc, disp, tok.sec_fg_r, tok.sec_fg_g, tok.sec_fg_b, 0.88 * dis_scale)
+        }
+        return
+    }
+
+    // Linear SolidGauge styles: LinearCapacity (0), AccessoryLinear (1), AccessoryLinearCapacity (2)
+    let cr = clamp_sg_f32(g.corner_radius, 0.0, eh * 0.5)
+
+    if g.solid_enabled {
+        if shadow_enabled && tok.has_shadow {
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                g.x, draw_y, ew, eh, cr, hover_v * motion_mult, 0.0, g.disabled, env,
+                true, shadow_ambient_opacity, shadow_ambient_spread_px, shadow_ambient_offset_y_px,
+                shadow_contact_opacity, shadow_contact_offset_y_px,
+            )
+        }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: g.x, y: draw_y, w: ew, h: eh, radius: cr,
+            r: tok.shell_r, g: tok.shell_g, b: tok.shell_b, a: tok.shell_a,
+            border_px: tok.shell_border_px,
+            br: tok.shell_border_r, bg: tok.shell_border_g, bb: tok.shell_border_b, ba: tok.shell_border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if !g.disabled && tok.shell_top_highlight_a > 0.006 && ew > 16.0 {
+            let inset = min_sg_f32(cr * 0.65, ew * 0.25)
+            let hl_w = max_sg_f32(ew - inset * 2.0, ew * 0.40)
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: g.x + (ew - hl_w) * 0.5, y: draw_y + 1.0, w: hl_w, h: 1.0, radius: 0.5,
+                r: 1.0, g: 1.0, b: 1.0, a: tok.shell_top_highlight_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        if !g.disabled && hover_v > 0.01 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: g.x, y: draw_y, w: ew, h: eh, radius: cr,
+                r: tok.hover_r, g: tok.hover_g, b: tok.hover_b, a: tok.hover_a * hover_v,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    vitro_spike.solid_material.push_solid_focus_ring(g.x, draw_y, ew, eh, cr, focus_v, is_prominent, env)
+
+    let pad_x: f32 = 12.0
+    let is_accessory_lin = g.style == SOLID_GAUGE_ACCESSORY_LINEAR || g.style == SOLID_GAUGE_ACCESSORY_LINEAR_CAPACITY
+    let bar_h = clamp_sg_f32(if g.style == SOLID_GAUGE_ACCESSORY_LINEAR_CAPACITY { g.ring_thickness_px * 0.82 } else { g.ring_thickness_px }, 4.0, 14.0)
+    let bar_r = bar_h * 0.5
+    let inner_x = g.x + pad_x
+    let inner_w = max_sg_f32(ew - pad_x * 2.0, 24.0)
+    let bounds_sc = clamp_sg_f32(label_scale * 0.84, 0.56, 1.15)
+    let min_txt = solid_gauge_format_value(g.min_val, "")
+    let max_txt = solid_gauge_format_value(g.max_val, "")
+    let min_w = vitro_spike.font_metrics.measure_text_width_for(g.font_family, bounds_sc, min_txt)
+    let max_w = vitro_spike.font_metrics.measure_text_width_for(g.font_family, bounds_sc, max_txt)
+    let lead_txt = if g.rtl { max_txt.clone() } else { min_txt.clone() }
+    let trail_txt = if g.rtl { min_txt.clone() } else { max_txt.clone() }
+    let lead_w = if g.rtl { max_w } else { min_w }
+    let trail_w = if g.rtl { min_w } else { max_w }
+
+    let flank_bounds = g.show_bounds_labels && (is_accessory_lin || eh < 52.0) && inner_w > (lead_w + trail_w + 48.0)
+    let bottom_bounds = g.show_bounds_labels && !flank_bounds && eh >= 52.0
+    let bar_x = if flank_bounds { inner_x + lead_w + 6.0 } else { inner_x }
+    let bar_w = if flank_bounds { max_sg_f32(inner_w - lead_w - trail_w - 12.0, 24.0) } else { inner_w }
+    let bar_y = if bottom_bounds { draw_y + eh - bar_h - 18.0 } else { draw_y + eh - bar_h - 10.0 }
+
+    let hdr_opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(g.font_family, label_scale)
+    if g.show_label && g.label.len() > 0 {
+        let disp = vitro_spike.font_metrics.truncate_text_for(g.font_family, label_scale, g.label, inner_w * 0.62)
+        let lw = vitro_spike.font_metrics.measure_text_width_for(g.font_family, label_scale, disp)
+        let lx = if g.rtl { inner_x + inner_w - lw } else { inner_x }
+        let ly = draw_y + 6.0 + hdr_opt_y
+        vitro_spike.host.draw_text(lx, ly, label_scale, disp, tok.fg_r, tok.fg_g, tok.fg_b, 0.96 * dis_scale)
+    }
+    if g.show_current_value {
+        let vtxt = solid_gauge_format_value(g.value, g.unit_label)
+        let vw = vitro_spike.font_metrics.measure_text_width_for(g.font_family, label_scale, vtxt)
+        let vx = if g.rtl { inner_x } else { inner_x + inner_w - vw }
+        let vy = draw_y + 6.0 + hdr_opt_y
+        vitro_spike.host.draw_text(vx, vy, label_scale, vtxt, tok.sec_fg_r, tok.sec_fg_g, tok.sec_fg_b, 0.92 * dis_scale)
+    }
+
+    // Opaque recessed track rail
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: bar_x, y: bar_y, w: bar_w, h: bar_h, radius: bar_r,
+        r: tok.track_r, g: tok.track_g, b: tok.track_b, a: tok.track_a * dis_scale,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    let (sr, sg, sb) = solid_gauge_sample_color(g, frac)
+    if g.style == SOLID_GAUGE_ACCESSORY_LINEAR {
+        let segs: i32 = 8
+        let sw = bar_w / 8.0
+        for i in 0..segs {
+            let sf = (i.to_f32() + 0.5) / 8.0
+            let (gr, gg, gb) = solid_gauge_sample_color(g, if g.rtl { 1.0 - sf } else { sf })
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: bar_x + i.to_f32() * sw,
+                y: bar_y,
+                w: sw + 0.5,
+                h: bar_h,
+                radius: if i == 0 || i == segs - 1 { bar_r } else { 0.0 },
+                r: gr, g: gg, b: gb, a: 0.92 * dis_scale,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        let pos_x = if g.rtl { bar_x + bar_w * (1.0 - frac) } else { bar_x + bar_w * frac }
+        let pos_y = bar_y + bar_h * 0.5
+        let dot_d = bar_h + 4.0 + hover_v * 1.2 * motion_mult
+        vitro_spike.solid_material.push_solid_shadow_tuned(
+            pos_x - dot_d * 0.5, pos_y - dot_d * 0.5, dot_d, dot_d, dot_d * 0.5,
+            hover_v * 0.4, 0.0, g.disabled, env, true, 0.10, 1.2, 1.4, 0.18, 0.6,
+        )
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: pos_x - dot_d * 0.5,
+            y: pos_y - dot_d * 0.5,
+            w: dot_d,
+            h: dot_d,
+            radius: dot_d * 0.5,
+            r: tok.dot_r, g: tok.dot_g, b: tok.dot_b, a: tok.dot_a * dis_scale,
+            border_px: tok.dot_border_px,
+            br: tok.dot_border_r, bg: tok.dot_border_g, bb: tok.dot_border_b, ba: tok.dot_border_a * dis_scale,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if frac > 0.002 {
+        let fw = clamp_sg_f32(bar_w * frac, bar_h, bar_w)
+        let fx = if g.rtl { bar_x + bar_w - fw } else { bar_x }
+        if g.color_mode == SOLID_GAUGE_COLOR_GRADIENT && fw > bar_h * 1.6 {
+            let segs: i32 = 8
+            let sw = fw / 8.0
+            for i in 0..segs {
+                let sf = ((i.to_f32() + 0.5) / 8.0) * frac
+                let sample_t = if g.rtl { frac - sf } else { sf }
+                let (gr, gg, gb) = solid_gauge_sample_color(g, sample_t)
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: fx + i.to_f32() * sw,
+                    y: bar_y,
+                    w: sw + 0.6,
+                    h: bar_h,
+                    radius: if i == 0 || i == segs - 1 { bar_r } else { 0.0 },
+                    r: gr, g: gg, b: gb, a: 1.0 * dis_scale,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+            if env.increase_contrast {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: fx, y: bar_y, w: fw, h: bar_h, radius: bar_r,
+                    r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                    border_px: 1.0,
+                    br: tok.shell_border_r, bg: tok.shell_border_g, bb: tok.shell_border_b,
+                    ba: 0.85 * dis_scale,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        } else {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: fx, y: bar_y, w: fw, h: bar_h, radius: bar_r,
+                r: sr, g: sg, b: sb, a: 1.0 * dis_scale,
+                border_px: if env.increase_contrast { 1.0 } else { 0.0 },
+                br: tok.shell_border_r, bg: tok.shell_border_g, bb: tok.shell_border_b,
+                ba: if env.increase_contrast { 0.85 * dis_scale } else { 0.0 },
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        // Subtle 1px Sequoia flat top highlight along capacity fill
+        if fw > 10.0 && !g.disabled && tok.shell_top_highlight_a > 0.006 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: fx + bar_r * 0.5,
+                y: bar_y + 1.0,
+                w: max_sg_f32(fw - bar_r, 2.0),
+                h: 1.0,
+                radius: 0.5,
+                r: 1.0, g: 1.0, b: 1.0, a: tok.shell_top_highlight_a * dis_scale,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    if flank_bounds {
+        let ch = vitro_spike.font_metrics.text_cap_height_for(g.font_family, bounds_sc)
+        let b_opt = vitro_spike.font_metrics.text_optical_y_offset_for(g.font_family, bounds_sc)
+        let by = bar_y + bar_h * 0.5 - ch * 0.5 + b_opt
+        vitro_spike.host.draw_text(inner_x, by, bounds_sc, lead_txt, tok.sec_fg_r, tok.sec_fg_g, tok.sec_fg_b, 0.84 * dis_scale)
+        vitro_spike.host.draw_text(inner_x + inner_w - trail_w, by, bounds_sc, trail_txt, tok.sec_fg_r, tok.sec_fg_g, tok.sec_fg_b, 0.84 * dis_scale)
+    } else if bottom_bounds {
+        let b_opt = vitro_spike.font_metrics.text_optical_y_offset_for(g.font_family, bounds_sc)
+        let by = bar_y + bar_h + 4.0 + b_opt
+        vitro_spike.host.draw_text(inner_x, by, bounds_sc, lead_txt, tok.sec_fg_r, tok.sec_fg_g, tok.sec_fg_b, 0.82 * dis_scale)
+        vitro_spike.host.draw_text(inner_x + inner_w - trail_w, by, bounds_sc, trail_txt, tok.sec_fg_r, tok.sec_fg_g, tok.sec_fg_b, 0.82 * dis_scale)
+    }
+}
+
+pub fn draw_solid_gauge_env(
+    g: SolidGaugeState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_gauge_internal(g, mut reg, env, 1.24, 0.86, true, 0.08, 2.0, 2.4, 0.12, 1.0)
+}
+
+pub fn draw_solid_gauge(
+    g: SolidGaugeState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_gauge_env(g, mut reg, g.env)
+}
+
+// --- Unity-Style Editor Property Bridge (66 props, 10 groups) ---
+
+pub fn solid_gauge_from_editor_props(id: str, ep: vitro_spike.meta.SolidGaugeEditorProps) -> SolidGaugeState {
+    let st = solid_gauge_new(id, ep.label, ep.unit_label, ep.x, ep.y, ep.style, ep.size_tier, ep.value, ep.min_val, ep.max_val)
+    solid_gauge_apply_editor_props(mut st, ep)
+    st
+}
+
+pub fn solid_gauge_to_editor_props(g: SolidGaugeState) -> vitro_spike.meta.SolidGaugeEditorProps {
+    let out = vitro_spike.meta.default_solid_gauge_editor_props()
+    out.style = g.style
+    out.size_tier = g.size_tier
+    out.width = g.width
+    out.height = g.height
+    out.circular_diameter_px = g.circular_diameter_px
+    out.ring_thickness_px = g.ring_thickness_px
+    out.corner_radius = g.corner_radius
+    out.value = g.value
+    out.min_val = g.min_val
+    out.max_val = g.max_val
+    out.warn_threshold = g.warn_threshold
+    out.crit_threshold = g.crit_threshold
+    out.show_current_value = g.show_current_value
+    out.show_bounds_labels = g.show_bounds_labels
+    out.show_label = g.show_label
+    out.rtl = g.rtl
+    out.window_active = g.window_active
+    out.solid_variant = g.solid_variant
+    out.solid_enabled = g.solid_enabled
+    out.border_width_px = g.border_width_px
+    out.border_opacity = g.border_opacity
+    out.top_highlight_alpha = g.top_highlight_alpha
+    out.color_mode = g.color_mode
+    out.use_custom_tint = g.use_custom_tint
+    out.tint_r = g.tint_r
+    out.tint_g = g.tint_g
+    out.tint_b = g.tint_b
+    out.low_r = g.low_r
+    out.low_g = g.low_g
+    out.low_b = g.low_b
+    out.mid_r = g.mid_r
+    out.mid_g = g.mid_g
+    out.mid_b = g.mid_b
+    out.high_r = g.high_r
+    out.high_g = g.high_g
+    out.high_b = g.high_b
+    out.label = g.label.clone()
+    out.unit_label = g.unit_label.clone()
+    out.font_family = g.font_family
+    out.interactive = g.interactive
+    out.disabled = g.disabled
+    out.hovered = g.hovered
+    out.focused = g.focused
+    out.backdrop_luma = g.env.backdrop_luma
+    out.reduce_transparency = g.env.reduce_transparency
+    out.increase_contrast = g.env.increase_contrast
+    out.reduce_motion = g.env.reduce_motion
+    out.x = g.x
+    out.y = g.y
+    out
+}
+
+pub fn solid_gauge_apply_editor_props(mut g: SolidGaugeState, ep: vitro_spike.meta.SolidGaugeEditorProps) {
+    g.style = ep.style
+    g.size_tier = ep.size_tier
+    g.width = clamp_sg_f32(ep.width, 48.0, 960.0)
+    g.height = clamp_sg_f32(ep.height, 28.0, 160.0)
+    g.circular_diameter_px = clamp_sg_f32(ep.circular_diameter_px, 40.0, 160.0)
+    g.ring_thickness_px = clamp_sg_f32(ep.ring_thickness_px, 3.0, 16.0)
+    g.corner_radius = clamp_sg_f32(ep.corner_radius, 0.0, 32.0)
+    g.min_val = ep.min_val
+    g.max_val = if ep.max_val > ep.min_val + 0.001 { ep.max_val } else { ep.min_val + 100.0 }
+    g.value = clamp_sg_f32(ep.value, g.min_val, g.max_val)
+    g.warn_threshold = clamp_sg_f32(ep.warn_threshold, 0.0, 1.0)
+    g.crit_threshold = clamp_sg_f32(ep.crit_threshold, g.warn_threshold, 1.0)
+    g.show_current_value = ep.show_current_value
+    g.show_bounds_labels = ep.show_bounds_labels
+    g.show_label = ep.show_label
+    g.rtl = ep.rtl
+    g.window_active = ep.window_active
+    g.solid_variant = ep.solid_variant
+    g.solid_enabled = ep.solid_enabled
+    g.border_width_px = clamp_sg_f32(ep.border_width_px, 0.0, 4.0)
+    g.border_opacity = clamp_sg_f32(ep.border_opacity, 0.0, 1.0)
+    g.top_highlight_alpha = clamp_sg_f32(ep.top_highlight_alpha, 0.0, 0.35)
+    g.color_mode = ep.color_mode
+    g.use_custom_tint = ep.use_custom_tint
+    g.tint_r = clamp_sg_f32(ep.tint_r, 0.0, 1.0)
+    g.tint_g = clamp_sg_f32(ep.tint_g, 0.0, 1.0)
+    g.tint_b = clamp_sg_f32(ep.tint_b, 0.0, 1.0)
+    g.low_r = clamp_sg_f32(ep.low_r, 0.0, 1.0)
+    g.low_g = clamp_sg_f32(ep.low_g, 0.0, 1.0)
+    g.low_b = clamp_sg_f32(ep.low_b, 0.0, 1.0)
+    g.mid_r = clamp_sg_f32(ep.mid_r, 0.0, 1.0)
+    g.mid_g = clamp_sg_f32(ep.mid_g, 0.0, 1.0)
+    g.mid_b = clamp_sg_f32(ep.mid_b, 0.0, 1.0)
+    g.high_r = clamp_sg_f32(ep.high_r, 0.0, 1.0)
+    g.high_g = clamp_sg_f32(ep.high_g, 0.0, 1.0)
+    g.high_b = clamp_sg_f32(ep.high_b, 0.0, 1.0)
+    g.label = ep.label.clone()
+    g.unit_label = ep.unit_label.clone()
+    g.font_family = ep.font_family
+    g.interactive = ep.interactive
+    g.disabled = ep.disabled
+    g.hovered = ep.hovered
+    g.focused = ep.focused
+    g.x = ep.x
+    g.y = ep.y
+    g.env = vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_sg_f32(ep.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: ep.reduce_transparency,
+        increase_contrast: ep.increase_contrast,
+        reduce_motion: ep.reduce_motion,
+    }
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut g.value_spring, ep.needle_spring_duration, ep.needle_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.hover_spring, ep.hover_spring_duration, ep.hover_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, ep.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut g.value_spring, 0.36, 0.18, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.hover_spring, 0.22, 0.15, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.focus_spring, 0.26, 0.0, ep.reduce_motion)
+    }
+    vitro_spike.spring.retarget(mut g.value_spring, solid_gauge_normalized(g.value, g.min_val, g.max_val))
+}
+
+pub fn solid_gauge_update_with_editor_props(
+    mut g: SolidGaugeState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    ep: vitro_spike.meta.SolidGaugeEditorProps,
+) -> bool {
+    let env = vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_sg_f32(ep.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: ep.reduce_transparency,
+        increase_contrast: ep.increase_contrast,
+        reduce_motion: ep.reduce_motion,
+    }
+    g.env = env
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut g.value_spring, ep.needle_spring_duration, ep.needle_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.hover_spring, ep.hover_spring_duration, ep.hover_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, env.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut g.value_spring, 0.36, 0.18, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.hover_spring, 0.22, 0.15, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.focus_spring, 0.26, 0.0, env.reduce_motion)
+    }
+    let changed = update_solid_gauge_env(mut g, inp, ui_consumed, env)
+    if g.interactive && !g.disabled {
+        if ep.hovered { g.hovered = true }
+        if ep.focused { g.focused = true }
+    }
+    changed
+}
+
+pub fn solid_gauge_draw_with_editor_props(
+    g: SolidGaugeState,
+    ep: vitro_spike.meta.SolidGaugeEditorProps,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let env = vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_sg_f32(ep.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: ep.reduce_transparency,
+        increase_contrast: ep.increase_contrast,
+        reduce_motion: ep.reduce_motion,
+    }
+    draw_solid_gauge_internal(
+        g, mut reg, env,
+        clamp_sg_f32(ep.value_scale, 0.6, 2.4),
+        clamp_sg_f32(ep.label_scale, 0.55, 1.8),
+        ep.shadow_enabled,
+        ep.shadow_ambient_opacity,
+        ep.shadow_ambient_spread_px,
+        ep.shadow_ambient_offset_y_px,
+        ep.shadow_contact_opacity,
+        ep.shadow_contact_offset_y_px,
+    )
+}
+
+pub fn solid_gauge_get_editor_prop(g: SolidGaugeState, key: str) -> f32 {
+    let ep = solid_gauge_to_editor_props(g)
+    vitro_spike.meta.get_solid_gauge_editor_prop(ep, key)
+}
+
+pub fn solid_gauge_set_editor_prop(mut g: SolidGaugeState, key: str, val: f32) -> bool {
+    let ep = solid_gauge_to_editor_props(g)
+    let ok = vitro_spike.meta.set_solid_gauge_editor_prop(mut ep, key, val)
+    if ok {
+        solid_gauge_apply_editor_props(mut g, ep)
+    }
+    ok
+}
+
+pub fn solid_gauge_get_editor_str(g: SolidGaugeState, key: str) -> str {
+    let ep = solid_gauge_to_editor_props(g)
+    vitro_spike.meta.get_solid_gauge_editor_str(ep, key)
+}
+
+pub fn solid_gauge_set_editor_str(mut g: SolidGaugeState, key: str, val: str) -> bool {
+    let ep = solid_gauge_to_editor_props(g)
+    let ok = vitro_spike.meta.set_solid_gauge_editor_str(mut ep, key, val)
+    if ok {
+        solid_gauge_apply_editor_props(mut g, ep)
+    }
+    ok
+}
+
+pub fn solid_gauge_editor_props_json(g: SolidGaugeState) -> str {
+    vitro_spike.meta.dump_solid_gauge_editor_props_json(solid_gauge_to_editor_props(g))
+}
+
+pub fn solid_gauge_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_gauge_meta_json()
+}
