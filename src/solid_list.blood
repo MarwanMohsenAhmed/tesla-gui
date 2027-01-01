@@ -1,0 +1,1606 @@
+namespace vitro_spike.solid_list
+
+// Component #18a Solid Twin: SolidList (Catalog Round 2, Stage 4 -- Separate macOS Sequoia Solid Twin)
+// Separate macOS Sequoia (macOS 15) / iOS 18 opaque list with virtualization:
+// - 100% opaque Sequoia styling across 4 semantic variants:
+//   Default (#F2F2F7/#1C1C1E grouped canvas + #FFFFFF/#2C2C2E cards + System Blue selection),
+//   Elevated (#FAFAFD/#2C2C2E floating inspector panel + elevation shadow),
+//   Prominent (accent-tinted opaque list + tinted hover washes),
+//   Plain (borderless flat docked list canvas).
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO LENS_ROLE_CAPSULE refraction,
+//   ZERO backdrop blur/dispersion/GlassEffectContainer liquid necking, ZERO pointer shimmer,
+//   ZERO Liquid Glass scroll-edge blur passes.
+// - SwiftUI ListStyle fidelity: Plain (0), Inset (1), InsetGrouped (2), Grouped (3), Sidebar (4).
+// - Virtualization: O(1) uniform fast-path + section-aware visible-window culling with configurable
+//   overscan buffer, spring-driven scroll & rubber-band overscroll snap-back, interactive opaque
+//   capsule scrollbar, and solid_list_ensure_visible() auto-scroll on keyboard navigation.
+// - Sections & Interaction: collapsible section headers with spring-animated row collapse,
+//   disclosure chevrons, None/Single/Multiple selection, macOS alternating zebra rows,
+//   trailing swipeActions destructive red reveal (#FF3B30/#FF453A), per-row & component disabled
+//   states, accessories (Disclosure, Checkmark, Count badge, Detail text), RTL mirroring,
+//   inactive window desaturation (window_active), SolidAppearanceEnv, macOS Focus Ring, and
+//   complete Unity-style SolidListEditorProps & JSON bridges (73 properties across 11 groups).
+
+pub const SOLID_LIST_STYLE_PLAIN: i32 = 0
+pub const SOLID_LIST_STYLE_INSET: i32 = 1
+pub const SOLID_LIST_STYLE_INSET_GROUPED: i32 = 2
+pub const SOLID_LIST_STYLE_GROUPED: i32 = 3
+pub const SOLID_LIST_STYLE_SIDEBAR: i32 = 4
+
+pub const SOLID_LIST_SEL_NONE: i32 = 0
+pub const SOLID_LIST_SEL_SINGLE: i32 = 1
+pub const SOLID_LIST_SEL_MULTIPLE: i32 = 2
+
+pub const SOLID_LIST_ACCESSORY_NONE: i32 = 0
+pub const SOLID_LIST_ACCESSORY_DISCLOSURE: i32 = 1
+pub const SOLID_LIST_ACCESSORY_CHECKMARK: i32 = 2
+pub const SOLID_LIST_ACCESSORY_BADGE: i32 = 3
+pub const SOLID_LIST_ACCESSORY_DETAIL: i32 = 4
+
+pub struct SolidListItem {
+    pub id: str,
+    pub title: str,
+    pub subtitle: str,
+    pub section: str,               // non-empty starts a collapsible section above this row
+    pub badge_count: i32,
+    pub accessory: i32,             // SOLID_LIST_ACCESSORY_*
+    pub detail_text: str,           // shown when accessory == SOLID_LIST_ACCESSORY_DETAIL
+    pub swipe_action_label: str,    // non-empty enables trailing swipe action (e.g. "Delete")
+    pub disabled: bool,
+    pub selected: bool,
+}
+
+@derive(Copy, Eq)
+pub struct SolidListVisibleRange {
+    pub first_index: i32,
+    pub last_index: i32,            // inclusive; -1 when empty
+    pub visible_count: i32,
+    pub content_height: f32,
+    pub max_scroll: f32,
+}
+
+pub struct SolidListState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub cfg: vitro_spike.meta.SolidListConfig,
+    pub items: Vec<SolidListItem>,
+    pub has_sections: bool,
+    pub hovered_index: i32,
+    pub pressed_index: i32,
+    pub hovered_section: i32,
+    pub pressed_section: i32,
+    pub focused: bool,
+    pub just_selected_id: str,
+    pub just_activated_id: str,
+    pub just_swiped_action_id: str,
+    pub swiped_index: i32,
+    pub font_family: i32,
+    // Virtualization & scroll state
+    pub scroll_target: f32,
+    pub scroll_spring: vitro_spike.spring.Spring1D,
+    pub scrollbar_hovered: bool,
+    pub scrollbar_dragging: bool,
+    pub scrollbar_drag_offset: f32,
+    pub last_drawn_rows: i32,
+    // SwiftUI duration/bounce springs (zero LiquidLens or GlassEffectContainer merge_spring)
+    pub selection_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub swipe_spring: vitro_spike.spring.Spring1D,
+    pub section_collapsed: Vec<bool>,
+    pub section_springs: Vec<vitro_spike.spring.Spring1D>,
+    // Sequoia solid environment & inspector-editable properties
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+    pub solid_enabled: bool,
+    pub corner_radius: f32,
+    pub section_header_height_px: f32,
+    pub horizontal_inset_px: f32,
+    pub swipe_action_width_px: f32,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub title_scale: f32,
+    pub subtitle_scale: f32,
+    pub section_scale: f32,
+    pub badge_scale: f32,
+    pub rtl: bool,
+    pub window_active: bool,
+    pub use_custom_springs: bool,
+    pub scroll_spring_duration: f32,
+    pub scroll_spring_bounce: f32,
+    pub selection_spring_duration: f32,
+    pub selection_spring_bounce: f32,
+    pub section_spring_duration: f32,
+    pub section_spring_bounce: f32,
+    pub hover_spring_duration: f32,
+    pub hover_spring_bounce: f32,
+    pub press_spring_duration: f32,
+    pub press_spring_bounce: f32,
+    pub swipe_spring_duration: f32,
+    pub swipe_spring_bounce: f32,
+    pub focus_spring_duration: f32,
+    pub focus_spring_bounce: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+}
+
+fn clamp_sl_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_sl_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_sl_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn abs_sl_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn floor_sl_i32(v: f32) -> i32 {
+    let i = v.to_i64().to_i32()
+    if i.to_f32() > v { i - 1 } else { i }
+}
+
+pub fn solid_list_item_ex(
+    id: str,
+    title: str,
+    subtitle: str,
+    section: str,
+    badge_count: i32,
+    accessory: i32,
+    detail_text: str,
+    swipe_action_label: str,
+    disabled: bool,
+    selected: bool,
+) -> SolidListItem {
+    SolidListItem {
+        id: id.clone(),
+        title: title.clone(),
+        subtitle: subtitle.clone(),
+        section: section.clone(),
+        badge_count: badge_count.clone(),
+        accessory: accessory.clone(),
+        detail_text: detail_text.clone(),
+        swipe_action_label: swipe_action_label.clone(),
+        disabled: disabled.clone(),
+        selected: selected.clone(),
+    }
+}
+
+pub fn solid_list_item(id: str, title: str, subtitle: str, section: str) -> SolidListItem {
+    solid_list_item_ex(id, title, subtitle, section, 0, SOLID_LIST_ACCESSORY_DISCLOSURE, "", "Delete", false, false)
+}
+
+pub fn default_solid_list_items() -> Vec<SolidListItem> {
+    let out: Vec<SolidListItem> = []
+    out.push(solid_list_item_ex("general", "General", "System defaults", "System", 0, SOLID_LIST_ACCESSORY_DISCLOSURE, "", "Delete", false, true))
+    out.push(solid_list_item_ex("appearance", "Appearance", "Sequoia solid palette", "", 0, SOLID_LIST_ACCESSORY_DISCLOSURE, "", "Delete", false, false))
+    out.push(solid_list_item_ex("privacy", "Privacy", "Permissions", "", 0, SOLID_LIST_ACCESSORY_DISCLOSURE, "", "Delete", false, false))
+    out.push(solid_list_item_ex("notifications", "Notifications", "Alerts & badges", "Preferences", 4, SOLID_LIST_ACCESSORY_BADGE, "", "Mute", false, false))
+    out.push(solid_list_item_ex("storage", "Storage", "Disk usage", "", 0, SOLID_LIST_ACCESSORY_DETAIL, "248 GB", "Clean", false, false))
+    out.push(solid_list_item_ex("updates", "Updates", "Software updates", "", 1, SOLID_LIST_ACCESSORY_BADGE, "", "Skip", false, false))
+    out
+}
+
+fn rebuild_sl_section_collapsed(prev: Vec<bool>, n: u64, toggle_idx: i32, set_idx: i32, set_val: bool) -> Vec<bool> {
+    let out: Vec<bool> = []
+    let i: u64 = 0
+    while i < n {
+        let cur = if i < prev.len() { prev[i] } else { false }
+        let idx_i = i.to_i32()
+        if idx_i == set_idx {
+            out.push(set_val)
+        } else if idx_i == toggle_idx {
+            out.push(!cur)
+        } else {
+            out.push(cur)
+        }
+        i = i + 1
+    }
+    out
+}
+
+fn rebuild_sl_items_selection(items: Vec<SolidListItem>, target_idx: i32, multi: bool) -> Vec<SolidListItem> {
+    let out: Vec<SolidListItem> = []
+    let i: u64 = 0
+    while i < items.len() {
+        let it = items[i]
+        let idx_i = i.to_i32()
+        let next_sel = if multi {
+            if idx_i == target_idx { !it.selected } else { it.selected }
+        } else {
+            idx_i == target_idx
+        }
+        out.push(SolidListItem {
+            id: it.id.clone(),
+            title: it.title.clone(),
+            subtitle: it.subtitle.clone(),
+            section: it.section.clone(),
+            badge_count: it.badge_count,
+            accessory: it.accessory,
+            detail_text: it.detail_text.clone(),
+            swipe_action_label: it.swipe_action_label.clone(),
+            disabled: it.disabled,
+            selected: next_sel,
+        })
+        i = i + 1
+    }
+    out
+}
+
+pub fn solid_list_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    items: Vec<SolidListItem>,
+    cfg: vitro_spike.meta.SolidListConfig,
+) -> SolidListState {
+    let has_sec = false
+    let sec_col: Vec<bool> = []
+    let sec_spr: Vec<vitro_spike.spring.Spring1D> = []
+    let i: u64 = 0
+    while i < items.len() {
+        if items[i].section.len() > 0 {
+            has_sec = true
+        }
+        sec_col.push(false)
+        sec_spr.push(vitro_spike.spring.preset_list_section(1.0))
+        i = i + 1
+    }
+    let init_sel = if items.len() == 0 {
+        -1
+    } else if cfg.selected_index < 0 {
+        -1
+    } else if cfg.selected_index >= items.len().to_i32() {
+        items.len().to_i32() - 1
+    } else {
+        cfg.selected_index
+    }
+    let c = cfg
+    c.selected_index = init_sel
+    c.row_height = clamp_sl_f32(c.row_height, 28.0, 96.0)
+    c.row_spacing = clamp_sl_f32(c.row_spacing, 0.0, 16.0)
+    c.section_spacing = clamp_sl_f32(c.section_spacing, 4.0, 36.0)
+    c.overscan_rows = if c.overscan_rows < 1 { 1 } else if c.overscan_rows > 16 { 16 } else { c.overscan_rows }
+
+    SolidListState {
+        id: id.clone(),
+        x: x.clone(),
+        y: y.clone(),
+        width: max_sl_f32(width, 140.0),
+        height: max_sl_f32(height, 100.0),
+        cfg: c,
+        items: items.clone(),
+        has_sections: has_sec,
+        hovered_index: -1,
+        pressed_index: -1,
+        hovered_section: -1,
+        pressed_section: -1,
+        focused: false,
+        just_selected_id: "",
+        just_activated_id: "",
+        just_swiped_action_id: "",
+        swiped_index: -1,
+        font_family: 0,
+        scroll_target: 0.0,
+        scroll_spring: vitro_spike.spring.preset_list_scroll(0.0),
+        scrollbar_hovered: false,
+        scrollbar_dragging: false,
+        scrollbar_drag_offset: 0.0,
+        last_drawn_rows: 0,
+        selection_spring: vitro_spike.spring.preset_list_selection(if init_sel >= 0 { init_sel.to_f32() } else { 0.0 }),
+        hover_spring: vitro_spike.spring.preset_list_hover(0.0),
+        press_spring: vitro_spike.spring.preset_list_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        swipe_spring: vitro_spike.spring.preset_list_swipe(0.0),
+        section_collapsed: move sec_col,
+        section_springs: move sec_spr,
+        env: vitro_spike.solid_material.default_solid_env(),
+        solid_enabled: true,
+        corner_radius: 14.0,
+        section_header_height_px: 26.0,
+        horizontal_inset_px: 14.0,
+        swipe_action_width_px: 80.0,
+        use_custom_tint: false,
+        custom_tint_r: 0.039,
+        custom_tint_g: 0.518,
+        custom_tint_b: 1.0,
+        title_scale: 1.04,
+        subtitle_scale: 0.88,
+        section_scale: 0.86,
+        badge_scale: 0.84,
+        rtl: false,
+        window_active: true,
+        use_custom_springs: false,
+        scroll_spring_duration: 0.34,
+        scroll_spring_bounce: 0.0,
+        selection_spring_duration: 0.24,
+        selection_spring_bounce: 0.12,
+        section_spring_duration: 0.28,
+        section_spring_bounce: 0.12,
+        hover_spring_duration: 0.18,
+        hover_spring_bounce: 0.12,
+        press_spring_duration: 0.16,
+        press_spring_bounce: 0.18,
+        swipe_spring_duration: 0.28,
+        swipe_spring_bounce: 0.16,
+        focus_spring_duration: 0.26,
+        focus_spring_bounce: 0.0,
+        shadow_enabled: true,
+        shadow_ambient_opacity: vitro_spike.solid_material.SOLID_SHADOW_AMB_OPACITY,
+        shadow_ambient_spread_px: vitro_spike.solid_material.SOLID_SHADOW_AMB_SPREAD_PX,
+        shadow_ambient_offset_y_px: vitro_spike.solid_material.SOLID_SHADOW_AMB_OFFSET_Y_PX,
+        shadow_contact_opacity: vitro_spike.solid_material.SOLID_SHADOW_CON_OPACITY,
+        shadow_contact_offset_y_px: vitro_spike.solid_material.SOLID_SHADOW_CON_OFFSET_Y_PX,
+        damage_pad_px: 12.0,
+    }
+}
+
+pub fn set_solid_list_env(mut ls: SolidListState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    ls.env = env
+}
+
+pub fn set_solid_list_variant(mut ls: SolidListState, variant: i32) {
+    ls.cfg.solid_variant = if variant < 0 { 0 } else if variant > 3 { 3 } else { variant }
+}
+
+pub fn set_solid_list_style(mut ls: SolidListState, style: i32) {
+    ls.cfg.style = if style < 0 { 0 } else if style > 4 { 4 } else { style }
+}
+
+pub fn set_solid_list_selection_mode(mut ls: SolidListState, mode: i32) {
+    ls.cfg.selection_mode = if mode < 0 { 0 } else if mode > 2 { 2 } else { mode }
+}
+
+pub fn set_solid_list_tint(mut ls: SolidListState, use_custom: bool, r: f32, g: f32, b: f32) {
+    ls.use_custom_tint = use_custom
+    ls.custom_tint_r = clamp_sl_f32(r, 0.0, 1.0)
+    ls.custom_tint_g = clamp_sl_f32(g, 0.0, 1.0)
+    ls.custom_tint_b = clamp_sl_f32(b, 0.0, 1.0)
+}
+
+pub fn set_solid_list_rtl(mut ls: SolidListState, rtl: bool) {
+    ls.rtl = rtl
+}
+
+pub fn set_solid_list_window_active(mut ls: SolidListState, active: bool) {
+    ls.window_active = active
+}
+
+pub fn set_solid_list_disabled(mut ls: SolidListState, disabled: bool) {
+    ls.cfg.disabled = disabled
+    if disabled {
+        ls.hovered_index = -1
+        ls.pressed_index = -1
+        ls.hovered_section = -1
+        ls.pressed_section = -1
+        ls.focused = false
+        ls.scrollbar_dragging = false
+        ls.swiped_index = -1
+    }
+}
+
+pub fn reposition_solid_list(mut ls: SolidListState, x: f32, y: f32, width: f32, height: f32) {
+    ls.x = x
+    ls.y = y
+    ls.width = max_sl_f32(width, 140.0)
+    ls.height = max_sl_f32(height, 100.0)
+}
+
+pub fn solid_list_section_header_height(ls: SolidListState) -> f32 {
+    clamp_sl_f32(ls.section_header_height_px, 18.0, 40.0)
+}
+
+pub fn solid_list_swipe_action_width(ls: SolidListState) -> f32 {
+    clamp_sl_f32(ls.swipe_action_width_px, 48.0, 140.0)
+}
+
+pub fn solid_list_corner_radius(ls: SolidListState) -> f32 {
+    if ls.cfg.solid_variant == vitro_spike.solid_material.SOLID_LIST_PLAIN || ls.cfg.style == SOLID_LIST_STYLE_PLAIN {
+        clamp_sl_f32(ls.corner_radius, 0.0, 10.0)
+    } else {
+        clamp_sl_f32(ls.corner_radius, 0.0, 24.0)
+    }
+}
+
+pub fn solid_list_horizontal_inset(ls: SolidListState) -> f32 {
+    if ls.cfg.style == SOLID_LIST_STYLE_PLAIN {
+        0.0
+    } else if ls.cfg.style == SOLID_LIST_STYLE_GROUPED {
+        6.0
+    } else if ls.cfg.style == SOLID_LIST_STYLE_SIDEBAR {
+        8.0
+    } else {
+        clamp_sl_f32(ls.horizontal_inset_px, 0.0, 32.0)
+    }
+}
+
+pub fn solid_list_viewport_rect(ls: SolidListState) -> (f32, f32, f32, f32) {
+    let inset_x = solid_list_horizontal_inset(ls)
+    let pad_y: f32 = if ls.cfg.style == SOLID_LIST_STYLE_PLAIN { 4.0 } else { 10.0 }
+    let sb_pad: f32 = if ls.cfg.show_scrollbar { 10.0 } else { 0.0 }
+    let vx = ls.x + inset_x + (if ls.rtl { sb_pad } else { 0.0 })
+    let vw = max_sl_f32(ls.width - inset_x * 2.0 - sb_pad, 48.0)
+    let vy = ls.y + pad_y
+    let vh = max_sl_f32(ls.height - pad_y * 2.0, 32.0)
+    (vx, vy, vw, vh)
+}
+
+pub fn solid_list_bounds(ls: SolidListState) -> (f32, f32, f32, f32) {
+    (ls.x, ls.y, ls.width, ls.height)
+}
+
+pub fn solid_list_damage_rect(ls: SolidListState) -> (f32, f32, f32, f32) {
+    let base_pad = clamp_sl_f32(ls.damage_pad_px, 4.0, 32.0)
+    let pad = if ls.focused { base_pad + 4.0 } else { base_pad }
+    (ls.x - pad, ls.y - pad, ls.width + pad * 2.0, ls.height + pad * 2.0)
+}
+
+pub fn solid_list_section_owner(ls: SolidListState, idx: u64) -> i32 {
+    if !ls.has_sections || idx >= ls.items.len() {
+        return -1
+    }
+    let owner = -1
+    let i: u64 = 0
+    while i <= idx {
+        if ls.items[i].section.len() > 0 {
+            owner = i.to_i32()
+        }
+        i = i + 1
+    }
+    owner
+}
+
+pub fn is_solid_list_section_collapsed(ls: SolidListState, owner_idx: i32) -> bool {
+    if owner_idx < 0 || owner_idx.to_u64() >= ls.section_collapsed.len() {
+        return false
+    }
+    ls.section_collapsed[owner_idx.to_u64()]
+}
+
+pub fn solid_list_section_open_factor(ls: SolidListState, owner_idx: i32) -> f32 {
+    if owner_idx < 0 {
+        return 1.0
+    }
+    let u = owner_idx.to_u64()
+    if u < ls.section_springs.len() {
+        clamp_sl_f32(ls.section_springs[u].value, 0.0, 1.0)
+    } else if is_solid_list_section_collapsed(ls, owner_idx) {
+        0.0
+    } else {
+        1.0
+    }
+}
+
+pub fn toggle_solid_list_section(mut ls: SolidListState, owner_idx: i32) {
+    if !ls.cfg.collapsible_sections || owner_idx < 0 || owner_idx.to_u64() >= ls.items.len() {
+        return
+    }
+    ls.section_collapsed = rebuild_sl_section_collapsed(ls.section_collapsed, ls.items.len(), owner_idx, -1, false)
+    let u = owner_idx.to_u64()
+    if u < ls.section_springs.len() {
+        let next_t: f32 = if ls.section_collapsed[u] { 0.0 } else { 1.0 }
+        vitro_spike.spring.retarget(mut ls.section_springs[u], next_t)
+    }
+}
+
+pub fn set_solid_list_section_collapsed(mut ls: SolidListState, owner_idx: i32, collapsed: bool) {
+    if owner_idx < 0 || owner_idx.to_u64() >= ls.items.len() {
+        return
+    }
+    ls.section_collapsed = rebuild_sl_section_collapsed(ls.section_collapsed, ls.items.len(), -1, owner_idx, collapsed)
+    let u = owner_idx.to_u64()
+    if u < ls.section_springs.len() {
+        vitro_spike.spring.retarget(mut ls.section_springs[u], if collapsed { 0.0 } else { 1.0 })
+    }
+}
+
+pub fn solid_list_row_pitch(ls: SolidListState) -> f32 {
+    ls.cfg.row_height + ls.cfg.row_spacing
+}
+
+pub fn solid_list_content_height(ls: SolidListState) -> f32 {
+    let n = ls.items.len()
+    if n == 0 {
+        return 0.0
+    }
+    let pitch = solid_list_row_pitch(ls)
+    if !ls.has_sections {
+        return max_sl_f32(n.to_f32() * pitch - ls.cfg.row_spacing, ls.cfg.row_height)
+    }
+    let sec_h = solid_list_section_header_height(ls)
+    let y: f32 = 0.0
+    let cur_owner = -1
+    let i: u64 = 0
+    while i < n {
+        if ls.items[i].section.len() > 0 {
+            if i > 0 {
+                y = y + ls.cfg.section_spacing
+            }
+            cur_owner = i.to_i32()
+            y = y + sec_h
+        }
+        let open_t = solid_list_section_open_factor(ls, cur_owner)
+        y = y + pitch * open_t
+        i = i + 1
+    }
+    y
+}
+
+pub fn solid_list_row_content_y(ls: SolidListState, idx: u64) -> f32 {
+    if idx >= ls.items.len() {
+        return 0.0
+    }
+    let pitch = solid_list_row_pitch(ls)
+    if !ls.has_sections {
+        return idx.to_f32() * pitch
+    }
+    let sec_h = solid_list_section_header_height(ls)
+    let y: f32 = 0.0
+    let cur_owner = -1
+    let i: u64 = 0
+    while i <= idx {
+        if ls.items[i].section.len() > 0 {
+            if i > 0 {
+                y = y + ls.cfg.section_spacing
+            }
+            cur_owner = i.to_i32()
+            y = y + sec_h
+        }
+        if i == idx {
+            return y
+        }
+        let open_t = solid_list_section_open_factor(ls, cur_owner)
+        y = y + pitch * open_t
+        i = i + 1
+    }
+    y
+}
+
+// O(1) uniform fast-path + section-aware visible window culling
+pub fn solid_list_visible_range(ls: SolidListState) -> SolidListVisibleRange {
+    let n = ls.items.len().to_i32()
+    if n <= 0 {
+        return SolidListVisibleRange {
+            first_index: 0,
+            last_index: -1,
+            visible_count: 0,
+            content_height: 0.0,
+            max_scroll: 0.0,
+        }
+    }
+    let (_, _, _, vh) = solid_list_viewport_rect(ls)
+    let pitch = max_sl_f32(solid_list_row_pitch(ls), 1.0)
+    let scr = ls.scroll_spring.value
+    let ov = if ls.cfg.overscan_rows < 1 { 1 } else { ls.cfg.overscan_rows }
+
+    if !ls.has_sections {
+        let content_h = max_sl_f32(n.to_f32() * pitch - ls.cfg.row_spacing, ls.cfg.row_height)
+        let max_s = max_sl_f32(content_h - vh, 0.0)
+        let raw_first = floor_sl_i32(scr / pitch) - ov
+        let raw_last = floor_sl_i32((scr + vh) / pitch) + ov
+        let first = if raw_first < 0 { 0 } else if raw_first >= n { n - 1 } else { raw_first }
+        let last = if raw_last < first { first } else if raw_last >= n { n - 1 } else { raw_last }
+        return SolidListVisibleRange {
+            first_index: first,
+            last_index: last,
+            visible_count: last - first + 1,
+            content_height: content_h,
+            max_scroll: max_s,
+        }
+    }
+
+    let sec_h = solid_list_section_header_height(ls)
+    let ov_px = ov.to_f32() * pitch
+    let win_top = scr - ov_px
+    let win_bot = scr + vh + ov_px
+    let first: i32 = -1
+    let last = -1
+    let y: f32 = 0.0
+    let cur_owner = -1
+    let i: u64 = 0
+    while i < ls.items.len() {
+        let row_top = y
+        if ls.items[i].section.len() > 0 {
+            if i > 0 {
+                y = y + ls.cfg.section_spacing
+            }
+            row_top = y
+            cur_owner = i.to_i32()
+            y = y + sec_h
+        }
+        let open_t = solid_list_section_open_factor(ls, cur_owner)
+        let row_bot = y + pitch * open_t
+        if row_bot >= win_top && row_top <= win_bot {
+            if first < 0 {
+                first = i.to_i32()
+            }
+            last = i.to_i32()
+        }
+        y = row_bot
+        i = i + 1
+    }
+    let content_h = y
+    let max_s = max_sl_f32(content_h - vh, 0.0)
+    if first < 0 {
+        first = 0
+        last = min_sl_f32((n - 1).to_f32(), 0.0).to_i32()
+    }
+    SolidListVisibleRange {
+        first_index: first,
+        last_index: last,
+        visible_count: if last >= first { last - first + 1 } else { 0 },
+        content_height: content_h,
+        max_scroll: max_s,
+    }
+}
+
+pub fn solid_list_scroll_by(mut ls: SolidListState, delta_y: f32) {
+    let vr = solid_list_visible_range(ls)
+    let raw = ls.scroll_target + delta_y
+    if raw < 0.0 {
+        ls.scroll_target = 0.0
+        ls.scroll_spring.value = max_sl_f32(ls.scroll_spring.value + delta_y * 0.35, -36.0)
+    } else if raw > vr.max_scroll {
+        ls.scroll_target = vr.max_scroll
+        ls.scroll_spring.value = min_sl_f32(ls.scroll_spring.value + delta_y * 0.35, vr.max_scroll + 36.0)
+    } else {
+        ls.scroll_target = raw
+    }
+    vitro_spike.spring.retarget(mut ls.scroll_spring, ls.scroll_target)
+}
+
+pub fn solid_list_scroll_to_index(mut ls: SolidListState, idx: i32) {
+    if idx < 0 || idx.to_u64() >= ls.items.len() {
+        return
+    }
+    let vr = solid_list_visible_range(ls)
+    let ry = solid_list_row_content_y(ls, idx.to_u64())
+    ls.scroll_target = clamp_sl_f32(ry, 0.0, vr.max_scroll)
+    vitro_spike.spring.retarget(mut ls.scroll_spring, ls.scroll_target)
+}
+
+pub fn solid_list_ensure_visible(mut ls: SolidListState, idx: i32) {
+    if idx < 0 || idx.to_u64() >= ls.items.len() {
+        return
+    }
+    let (_, _, _, vh) = solid_list_viewport_rect(ls)
+    let vr = solid_list_visible_range(ls)
+    let ry = solid_list_row_content_y(ls, idx.to_u64())
+    let rh = ls.cfg.row_height
+    if ry < ls.scroll_target {
+        ls.scroll_target = clamp_sl_f32(ry, 0.0, vr.max_scroll)
+    } else if ry + rh > ls.scroll_target + vh {
+        ls.scroll_target = clamp_sl_f32(ry + rh - vh, 0.0, vr.max_scroll)
+    }
+    vitro_spike.spring.retarget(mut ls.scroll_spring, ls.scroll_target)
+}
+
+pub fn solid_list_scrollbar_thumb_rect(ls: SolidListState) -> (f32, f32, f32, f32) {
+    let (_, vy, _, vh) = solid_list_viewport_rect(ls)
+    let vr = solid_list_visible_range(ls)
+    if vr.max_scroll <= 0.5 || vr.content_height <= 1.0 {
+        return (0.0, 0.0, 0.0, 0.0)
+    }
+    let thumb_w: f32 = if ls.scrollbar_hovered || ls.scrollbar_dragging { 7.0 } else { 5.0 }
+    let thumb_h = clamp_sl_f32(vh * (vh / vr.content_height), 26.0, vh * 0.85)
+    let frac = clamp_sl_f32(ls.scroll_spring.value / vr.max_scroll, 0.0, 1.0)
+    let thumb_y = vy + frac * (vh - thumb_h)
+    let thumb_x = if ls.rtl { ls.x + 4.0 } else { ls.x + ls.width - thumb_w - 4.0 }
+    (thumb_x, thumb_y, thumb_w, thumb_h)
+}
+
+pub fn is_solid_list_animating(ls: SolidListState) -> bool {
+    if vitro_spike.spring.is_moving(ls.scroll_spring) ||
+       vitro_spike.spring.is_moving(ls.selection_spring) ||
+       vitro_spike.spring.is_moving(ls.hover_spring) ||
+       vitro_spike.spring.is_moving(ls.press_spring) ||
+       vitro_spike.spring.is_moving(ls.focus_spring) ||
+       vitro_spike.spring.is_moving(ls.swipe_spring) {
+        return true
+    }
+    let i: u64 = 0
+    while i < ls.section_springs.len() {
+        if vitro_spike.spring.is_moving(ls.section_springs[i]) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn next_enabled_sl_row(ls: SolidListState, start: i32, dir: i32) -> i32 {
+    let n = ls.items.len().to_i32()
+    if n <= 0 {
+        return -1
+    }
+    let idx = start + dir
+    while idx >= 0 && idx < n {
+        let u = idx.to_u64()
+        let owner = solid_list_section_owner(ls, u)
+        if !ls.items[u].disabled && !is_solid_list_section_collapsed(ls, owner) {
+            return idx
+        }
+        idx = idx + dir
+    }
+    start
+}
+
+fn push_sl_rect(x: f32, y: f32, w: f32, h: f32, radius: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: x.clone(), y: y.clone(), w: w.clone(), h: h.clone(), radius: radius.clone(),
+        r: r.clone(), g: g.clone(), b: b.clone(), a: a.clone(),
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+pub fn update_solid_list(
+    mut ls: SolidListState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+) -> (bool, bool) {
+    let env_c = ls.env.clone()
+    update_solid_list_env(mut ls, inp, ui_consumed, env_c)
+}
+
+pub fn update_solid_list_env(
+    mut ls: SolidListState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) -> (bool, bool) {
+    ls.env = env
+    ls.just_selected_id = ""
+    ls.just_activated_id = ""
+    ls.just_swiped_action_id = ""
+    ls.hovered_index = -1
+    ls.pressed_index = -1
+    ls.hovered_section = -1
+    ls.pressed_section = -1
+    ls.scrollbar_hovered = false
+    let changed = false
+    let consumed = false
+
+    let n = ls.items.len()
+    if ls.section_collapsed.len() != n {
+        ls.section_collapsed = rebuild_sl_section_collapsed(ls.section_collapsed, n, -1, -1, false)
+    }
+
+    // Reduce Motion critical-damping spring retuning
+    let sc_d = if ls.use_custom_springs { ls.scroll_spring_duration } else { 0.34 }
+    let sc_b = if ls.use_custom_springs { ls.scroll_spring_bounce } else { 0.0 }
+    let sl_d = if ls.use_custom_springs { ls.selection_spring_duration } else { 0.24 }
+    let sl_b = if ls.use_custom_springs { ls.selection_spring_bounce } else { 0.12 }
+    let hv_d = if ls.use_custom_springs { ls.hover_spring_duration } else { 0.18 }
+    let hv_b = if ls.use_custom_springs { ls.hover_spring_bounce } else { 0.12 }
+    let pr_d = if ls.use_custom_springs { ls.press_spring_duration } else { 0.16 }
+    let pr_b = if ls.use_custom_springs { ls.press_spring_bounce } else { 0.18 }
+    let fc_d = if ls.use_custom_springs { ls.focus_spring_duration } else { 0.26 }
+    let fc_b = if ls.use_custom_springs { ls.focus_spring_bounce } else { 0.0 }
+    let sw_d = if ls.use_custom_springs { ls.swipe_spring_duration } else { 0.28 }
+    let sw_b = if ls.use_custom_springs { ls.swipe_spring_bounce } else { 0.16 }
+    let se_d = if ls.use_custom_springs { ls.section_spring_duration } else { 0.28 }
+    let se_b = if ls.use_custom_springs { ls.section_spring_bounce } else { 0.12 }
+
+    vitro_spike.spring.retune_accessible(mut ls.scroll_spring, sc_d, sc_b, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut ls.selection_spring, sl_d, sl_b, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut ls.hover_spring, hv_d, hv_b, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut ls.press_spring, pr_d, pr_b, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut ls.focus_spring, fc_d, fc_b, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut ls.swipe_spring, sw_d, sw_b, env.reduce_motion)
+
+    let (vx, vy, vw, vh) = solid_list_viewport_rect(ls)
+    let vr = solid_list_visible_range(ls)
+    ls.scroll_target = clamp_sl_f32(ls.scroll_target, 0.0, vr.max_scroll)
+
+    let inside = !ui_consumed && !ls.cfg.disabled &&
+        inp.mouse_x >= ls.x && inp.mouse_x <= ls.x + ls.width &&
+        inp.mouse_y >= ls.y && inp.mouse_y <= ls.y + ls.height
+
+    // 1. Interactive opaque scrollbar drag
+    if ls.cfg.show_scrollbar && vr.max_scroll > 0.5 && !ls.cfg.disabled {
+        let (sbx, sby, sbw, sbh) = solid_list_scrollbar_thumb_rect(ls)
+        let in_sb = !ui_consumed &&
+            inp.mouse_x >= sbx - 4.0 && inp.mouse_x <= sbx + sbw + 4.0 &&
+            inp.mouse_y >= vy && inp.mouse_y <= vy + vh
+        if in_sb {
+            ls.scrollbar_hovered = true
+            if inp.mouse_just_pressed != 0 {
+                ls.focused = true
+                if inp.mouse_y >= sby && inp.mouse_y <= sby + sbh {
+                    ls.scrollbar_dragging = true
+                    ls.scrollbar_drag_offset = inp.mouse_y - sby
+                } else {
+                    let frac = clamp_sl_f32((inp.mouse_y - vy - sbh * 0.5) / max_sl_f32(vh - sbh, 1.0), 0.0, 1.0)
+                    ls.scroll_target = frac * vr.max_scroll
+                    ls.scrollbar_dragging = true
+                    ls.scrollbar_drag_offset = sbh * 0.5
+                }
+                consumed = true
+            }
+        }
+        if ls.scrollbar_dragging {
+            if inp.mouse_down != 0 {
+                let frac = clamp_sl_f32((inp.mouse_y - ls.scrollbar_drag_offset - vy) / max_sl_f32(vh - sbh, 1.0), 0.0, 1.0)
+                ls.scroll_target = frac * vr.max_scroll
+                vitro_spike.spring.retarget(mut ls.scroll_spring, ls.scroll_target)
+                consumed = true
+            } else {
+                ls.scrollbar_dragging = false
+            }
+        }
+    } else {
+        ls.scrollbar_dragging = false
+    }
+
+    // 2. Mouse wheel scrolling inside viewport
+    if inside && !ls.scrollbar_dragging && false {
+        solid_list_scroll_by(mut ls, (0.0 - 0.0) * 44.0)
+        consumed = true
+    }
+
+    // 3. Click outside blurs focus & closes swipe action
+    if !inside && inp.mouse_just_pressed != 0 {
+        ls.focused = false
+        ls.swiped_index = -1
+    }
+
+    // 4. Virtualized hit-testing (only rows in [vr.first_index .. vr.last_index])
+    let in_vp = inside && !ls.scrollbar_dragging &&
+        inp.mouse_x >= vx && inp.mouse_x <= vx + vw &&
+        inp.mouse_y >= vy && inp.mouse_y <= vy + vh
+    let sec_h = solid_list_section_header_height(ls)
+    let pitch = solid_list_row_pitch(ls)
+    let row_h = ls.cfg.row_height
+    let swipe_w = solid_list_swipe_action_width(ls)
+    let scr = ls.scroll_spring.value
+
+    if in_vp && vr.visible_count > 0 {
+        let cur_y = solid_list_row_content_y(ls, vr.first_index.to_u64())
+        if ls.has_sections && ls.items[vr.first_index.to_u64()].section.len() > 0 {
+            cur_y = cur_y - sec_h
+        }
+        let i_idx = vr.first_index
+        while i_idx <= vr.last_index {
+            let u = i_idx.to_u64()
+            let it = ls.items[u].clone()
+            if ls.has_sections && it.section.len() > 0 {
+                if i_idx > vr.first_index {
+                    cur_y = cur_y + ls.cfg.section_spacing
+                }
+                let hy = vy + cur_y - scr
+                if inp.mouse_y >= hy && inp.mouse_y < hy + sec_h {
+                    ls.hovered_section = i_idx
+                    if inp.mouse_down != 0 {
+                        ls.pressed_section = i_idx
+                    }
+                    if inp.mouse_just_pressed != 0 {
+                        ls.focused = true
+                        toggle_solid_list_section(mut ls, i_idx)
+                        changed = true
+                        consumed = true
+                    }
+                }
+                cur_y = cur_y + sec_h
+            }
+
+            let owner = solid_list_section_owner(ls, u)
+            let open_t = solid_list_section_open_factor(ls, owner)
+            let ry = vy + cur_y - scr
+            let eff_h = row_h * open_t
+
+            if open_t > 0.35 && inp.mouse_y >= ry && inp.mouse_y < ry + eff_h {
+                if !it.disabled {
+                    ls.hovered_index = i_idx
+                    if inp.mouse_down != 0 {
+                        ls.pressed_index = i_idx
+                    }
+                    if inp.mouse_just_pressed != 0 {
+                        ls.focused = true
+                        consumed = true
+                        // Check if clicking revealed swipe action button
+                        let hit_swipe = ls.cfg.swipe_actions_enabled && ls.swiped_index == i_idx && it.swipe_action_label.len() > 0 && (
+                            (ls.rtl && inp.mouse_x <= vx + swipe_w) ||
+                            (!ls.rtl && inp.mouse_x >= vx + vw - swipe_w)
+                        )
+                        if hit_swipe {
+                            ls.just_swiped_action_id = it.id.clone()
+                            ls.swiped_index = -1
+                            changed = true
+                        } else {
+                            ls.swiped_index = -1
+                            if ls.cfg.selection_mode == SOLID_LIST_SEL_SINGLE {
+                                ls.cfg.selected_index = i_idx
+                                ls.items = rebuild_sl_items_selection(ls.items, i_idx, false)
+                                ls.just_selected_id = it.id.clone()
+                                ls.just_activated_id = it.id.clone()
+                                vitro_spike.spring.retarget(mut ls.selection_spring, i_idx.to_f32())
+                                changed = true
+                            } else if ls.cfg.selection_mode == SOLID_LIST_SEL_MULTIPLE {
+                                ls.cfg.selected_index = i_idx
+                                ls.items = rebuild_sl_items_selection(ls.items, i_idx, true)
+                                ls.just_selected_id = it.id.clone()
+                                ls.just_activated_id = it.id.clone()
+                                vitro_spike.spring.retarget(mut ls.selection_spring, i_idx.to_f32())
+                                changed = true
+                            } else {
+                                ls.just_activated_id = it.id.clone()
+                            }
+                        }
+                    }
+                }
+            }
+            cur_y = cur_y + pitch * open_t
+            i_idx = i_idx + 1
+        }
+    }
+
+    // 5. Keyboard navigation when focused
+    if ls.focused && !ls.cfg.disabled && ls.items.len() > 0 {
+        let cur_sel = ls.cfg.selected_index
+        if inp.key_down != 0 {
+            let nxt = next_enabled_sl_row(ls, if cur_sel < 0 { -1 } else { cur_sel }, 1)
+            if nxt >= 0 && nxt != cur_sel {
+                ls.cfg.selected_index = nxt
+                if ls.cfg.selection_mode == SOLID_LIST_SEL_SINGLE {
+                    ls.items = rebuild_sl_items_selection(ls.items, nxt, false)
+                }
+                ls.just_selected_id = ls.items[nxt.to_u64()].id.clone()
+                vitro_spike.spring.retarget(mut ls.selection_spring, nxt.to_f32())
+                solid_list_ensure_visible(mut ls, nxt)
+                changed = true
+            }
+            consumed = true
+        } else if inp.key_up != 0 {
+            let prv = next_enabled_sl_row(ls, if cur_sel < 0 { ls.items.len().to_i32() } else { cur_sel }, -1)
+            if prv >= 0 && prv != cur_sel {
+                ls.cfg.selected_index = prv
+                if ls.cfg.selection_mode == SOLID_LIST_SEL_SINGLE {
+                    ls.items = rebuild_sl_items_selection(ls.items, prv, false)
+                }
+                ls.just_selected_id = ls.items[prv.to_u64()].id.clone()
+                vitro_spike.spring.retarget(mut ls.selection_spring, prv.to_f32())
+                solid_list_ensure_visible(mut ls, prv)
+                changed = true
+            }
+            consumed = true
+        } else if inp.key_home != 0 {
+            let fst = next_enabled_sl_row(ls, -1, 1)
+            if fst >= 0 {
+                ls.cfg.selected_index = fst
+                if ls.cfg.selection_mode == SOLID_LIST_SEL_SINGLE {
+                    ls.items = rebuild_sl_items_selection(ls.items, fst, false)
+                }
+                ls.just_selected_id = ls.items[fst.to_u64()].id.clone()
+                vitro_spike.spring.retarget(mut ls.selection_spring, fst.to_f32())
+                solid_list_ensure_visible(mut ls, fst)
+                changed = true
+            }
+            consumed = true
+        } else if inp.key_end != 0 {
+            let lst = next_enabled_sl_row(ls, ls.items.len().to_i32(), -1)
+            if lst >= 0 {
+                ls.cfg.selected_index = lst
+                if ls.cfg.selection_mode == SOLID_LIST_SEL_SINGLE {
+                    ls.items = rebuild_sl_items_selection(ls.items, lst, false)
+                }
+                ls.just_selected_id = ls.items[lst.to_u64()].id.clone()
+                vitro_spike.spring.retarget(mut ls.selection_spring, lst.to_f32())
+                solid_list_ensure_visible(mut ls, lst)
+                changed = true
+            }
+            consumed = true
+        } else if (inp.key_enter != 0 || inp.key_activate != 0) && cur_sel >= 0 && cur_sel.to_u64() < ls.items.len() {
+            let u = cur_sel.to_u64()
+            if ls.cfg.selection_mode == SOLID_LIST_SEL_MULTIPLE {
+                ls.items = rebuild_sl_items_selection(ls.items, cur_sel, true)
+                ls.just_selected_id = ls.items[u].id.clone()
+            }
+            ls.just_activated_id = ls.items[u].id.clone()
+            changed = true
+            consumed = true
+        } else if inp.key_left != 0 && ls.cfg.swipe_actions_enabled && cur_sel >= 0 {
+            ls.swiped_index = if ls.rtl { -1 } else { cur_sel }
+            consumed = true
+        } else if inp.key_right != 0 && ls.cfg.swipe_actions_enabled && cur_sel >= 0 {
+            ls.swiped_index = if ls.rtl { cur_sel } else { -1 }
+            consumed = true
+        } else if inp.key_escape != 0 {
+            if ls.swiped_index >= 0 {
+                ls.swiped_index = -1
+            } else {
+                ls.focused = false
+            }
+            consumed = true
+        }
+    }
+
+    // 6. Advance springs
+    vitro_spike.spring.retarget(mut ls.scroll_spring, ls.scroll_target)
+    vitro_spike.spring.retarget(mut ls.hover_spring, if ls.hovered_index >= 0 || ls.hovered_section >= 0 { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut ls.press_spring, if ls.pressed_index >= 0 || ls.pressed_section >= 0 { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut ls.focus_spring, if ls.focused { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut ls.swipe_spring, if ls.swiped_index >= 0 { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut ls.scroll_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut ls.selection_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut ls.hover_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut ls.press_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut ls.focus_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut ls.swipe_spring, inp.dt_sec)
+
+    let si: u64 = 0
+    while si < ls.section_springs.len() {
+        vitro_spike.spring.retune_accessible(mut ls.section_springs[si], se_d, se_b, env.reduce_motion)
+        vitro_spike.spring.step(mut ls.section_springs[si], inp.dt_sec)
+        si = si + 1
+    }
+
+    (changed, consumed)
+}
+
+pub fn draw_solid_list(
+    mut ls: SolidListState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_list_env(mut ls, ls.env, mut reg)
+}
+
+pub fn draw_solid_list_env(
+    mut ls: SolidListState,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    vitro_spike.meta.register_node(mut reg, ls.id, "SolidList", ls.x, ls.y, ls.width, ls.height)
+
+    let tokens = vitro_spike.solid_material.resolve_solid_list_tokens(
+        ls.cfg.solid_variant,
+        ls.use_custom_tint,
+        ls.custom_tint_r,
+        ls.custom_tint_g,
+        ls.custom_tint_b,
+        ls.cfg.border_width_px,
+        ls.cfg.border_opacity,
+        ls.cfg.top_highlight_alpha,
+        ls.window_active,
+        ls.cfg.disabled,
+        env,
+    )
+
+    let shell_rad = solid_list_corner_radius(ls)
+    let hov_t = clamp_sl_f32(ls.hover_spring.value, 0.0, 1.0)
+    let prs_t = clamp_sl_f32(ls.press_spring.value, 0.0, 1.0)
+    let foc_t = clamp_sl_f32(ls.focus_spring.value, 0.0, 1.0)
+    let swp_t = clamp_sl_f32(ls.swipe_spring.value, 0.0, 1.0)
+    let win_alpha: f32 = if ls.cfg.disabled { 0.45 } else if ls.window_active { 1.0 } else { 0.84 }
+
+    // 1. Opaque macOS Sequoia Shell Panel (vibrancy-free, zero push_pill)
+    if ls.solid_enabled {
+        if ls.shadow_enabled && tokens.shell_has_shadow && ls.cfg.style != SOLID_LIST_STYLE_PLAIN {
+            let win_sh: f32 = if ls.window_active { 1.0 } else { 0.55 }
+            vitro_spike.solid_material.push_solid_shadow_tuned(
+                ls.x, ls.y, ls.width, ls.height, shell_rad,
+                hov_t * 0.12, prs_t * 0.08, ls.cfg.disabled, env,
+                true,
+                ls.shadow_ambient_opacity * win_sh,
+                ls.shadow_ambient_spread_px,
+                ls.shadow_ambient_offset_y_px,
+                ls.shadow_contact_opacity * win_sh,
+                ls.shadow_contact_offset_y_px,
+            )
+        }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: ls.x, y: ls.y, w: ls.width, h: ls.height, radius: shell_rad,
+            r: tokens.shell_r, g: tokens.shell_g, b: tokens.shell_b, a: tokens.shell_a,
+            border_px: tokens.shell_border_px,
+            br: tokens.shell_border_r, bg: tokens.shell_border_g, bb: tokens.shell_border_b, ba: tokens.shell_border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if tokens.shell_top_highlight_a > 0.004 && ls.width > 24.0 && !ls.cfg.disabled {
+            let hl_in = min_sl_f32(shell_rad * 0.55, ls.width * 0.20)
+            push_sl_rect(ls.x + hl_in, ls.y + 1.0, max_sl_f32(ls.width - hl_in * 2.0, 4.0), 1.0, 0.5, 1.0, 1.0, 1.0, tokens.shell_top_highlight_a)
+        }
+    }
+
+    vitro_spike.solid_material.push_solid_focus_ring_tinted(
+        ls.x, ls.y, ls.width, ls.height, shell_rad, foc_t,
+        tokens.accent_r, tokens.accent_g, tokens.accent_b, false, env,
+    )
+
+    // 2. Clipped Virtualized Rows & Collapsible Sections
+    let (vx, vy, vw, vh) = solid_list_viewport_rect(ls)
+    let vr = solid_list_visible_range(ls)
+    let sec_h = solid_list_section_header_height(ls)
+    let pitch = solid_list_row_pitch(ls)
+    let row_h = ls.cfg.row_height
+    let swipe_w = solid_list_swipe_action_width(ls)
+    let scr = ls.scroll_spring.value
+
+    let ttl_scale = clamp_sl_f32(ls.title_scale, 0.7, 1.8)
+    let sub_scale = clamp_sl_f32(ls.subtitle_scale, 0.6, 1.5)
+    let sec_scale = clamp_sl_f32(ls.section_scale, 0.6, 1.5)
+    let bdg_scale = clamp_sl_f32(ls.badge_scale, 0.6, 1.4)
+    let ttl_cap = vitro_spike.font_metrics.text_cap_height_for(ls.font_family, ttl_scale)
+    let ttl_opt = vitro_spike.font_metrics.text_optical_y_offset_for(ls.font_family, ttl_scale)
+    let sub_cap = vitro_spike.font_metrics.text_cap_height_for(ls.font_family, sub_scale)
+    let sub_opt = vitro_spike.font_metrics.text_optical_y_offset_for(ls.font_family, sub_scale)
+    let sec_cap = vitro_spike.font_metrics.text_cap_height_for(ls.font_family, sec_scale)
+    let sec_opt = vitro_spike.font_metrics.text_optical_y_offset_for(ls.font_family, sec_scale)
+    let bdg_cap = vitro_spike.font_metrics.text_cap_height_for(ls.font_family, bdg_scale)
+    let bdg_opt = vitro_spike.font_metrics.text_optical_y_offset_for(ls.font_family, bdg_scale)
+
+    let is_grouped = ls.cfg.style == SOLID_LIST_STYLE_INSET_GROUPED || ls.cfg.style == SOLID_LIST_STYLE_GROUPED
+    let row_rad: f32 = if ls.cfg.style == SOLID_LIST_STYLE_SIDEBAR { 8.0 } else if is_grouped { 10.0 } else if ls.cfg.style == SOLID_LIST_STYLE_INSET { 8.0 } else { 0.0 }
+
+    vitro_spike.host.VitroHost.set_ui_clip(vx - 2.0, vy - 2.0, vw + 4.0, vh + 4.0)
+
+    let drawn: i32 = 0
+    if vr.visible_count > 0 {
+        let cur_y = solid_list_row_content_y(ls, vr.first_index.to_u64())
+        if ls.has_sections && ls.items[vr.first_index.to_u64()].section.len() > 0 {
+            cur_y = cur_y - sec_h
+        }
+        let i_idx = vr.first_index
+        while i_idx <= vr.last_index {
+            let u = i_idx.to_u64()
+            let it = ls.items[u].clone()
+
+            // Section header
+            if ls.has_sections && it.section.len() > 0 {
+                if i_idx > vr.first_index {
+                    cur_y = cur_y + ls.cfg.section_spacing
+                }
+                let hy = vy + cur_y - scr
+                if hy + sec_h >= vy - 4.0 && hy <= vy + vh + 4.0 {
+                    if ls.hovered_section == i_idx {
+                        push_sl_rect(vx, hy + 1.0, vw, sec_h - 2.0, 6.0, tokens.hover_r, tokens.hover_g, tokens.hover_b, tokens.hover_a * hov_t)
+                    }
+                    let collapsed = is_solid_list_section_collapsed(ls, i_idx)
+                    let chev = if collapsed { if ls.rtl { "<" } else { ">" } } else { "v" }
+                    let stxt = vitro_spike.font_metrics.truncate_text_for(ls.font_family, sec_scale, it.section, max_sl_f32(vw - 36.0, 24.0))
+                    let sy = hy + (sec_h - sec_cap) * 0.5 + sec_opt
+                    if ls.rtl {
+                        let stw = vitro_spike.font_metrics.measure_text_width_for(ls.font_family, sec_scale, stxt)
+                        vitro_spike.host.draw_text(vx + vw - 10.0 - stw, sy, sec_scale, stxt, tokens.sec_r, tokens.sec_g, tokens.sec_b, 0.85 * win_alpha)
+                        if ls.cfg.collapsible_sections {
+                            vitro_spike.host.draw_text(vx + 10.0, sy, sec_scale, chev, tokens.sec_r, tokens.sec_g, tokens.sec_b, 0.72 * win_alpha)
+                        }
+                    } else {
+                        vitro_spike.host.draw_text(vx + 10.0, sy, sec_scale, stxt, tokens.sec_r, tokens.sec_g, tokens.sec_b, 0.85 * win_alpha)
+                        if ls.cfg.collapsible_sections {
+                            let cw = vitro_spike.font_metrics.measure_text_width_for(ls.font_family, sec_scale, chev)
+                            vitro_spike.host.draw_text(vx + vw - 10.0 - cw, sy, sec_scale, chev, tokens.sec_r, tokens.sec_g, tokens.sec_b, 0.72 * win_alpha)
+                        }
+                    }
+                }
+                cur_y = cur_y + sec_h
+            }
+
+            let owner = solid_list_section_owner(ls, u)
+            let open_t = solid_list_section_open_factor(ls, owner)
+            let ry = vy + cur_y - scr
+            let eff_h = row_h * open_t
+
+            if open_t > 0.08 && ry + eff_h >= vy - 4.0 && ry <= vy + vh + 4.0 {
+                drawn = drawn + 1
+                let is_sel = (ls.cfg.selection_mode == SOLID_LIST_SEL_SINGLE && ls.cfg.selected_index == i_idx) ||
+                             (ls.cfg.selection_mode == SOLID_LIST_SEL_MULTIPLE && it.selected)
+                let is_hov = ls.hovered_index == i_idx
+                let is_prs = ls.pressed_index == i_idx
+                let row_a = (if it.disabled { 0.42 } else { 1.0 }) * open_t * win_alpha
+
+                // Swipe shift
+                let sw_off: f32 = if ls.cfg.swipe_actions_enabled && ls.swiped_index == i_idx && it.swipe_action_label.len() > 0 {
+                    swipe_w * swp_t
+                } else {
+                    0.0
+                }
+                let row_x = if ls.rtl { vx + sw_off } else { vx - sw_off }
+
+                // Revealed destructive swipe action button (opaque Sequoia red)
+                if sw_off > 4.0 {
+                    let ax = if ls.rtl { vx } else { vx + vw - sw_off }
+                    push_sl_rect(ax, ry + 1.0, sw_off, max_sl_f32(eff_h - 2.0, 4.0), min_sl_f32(row_rad, 8.0), tokens.swipe_r, tokens.swipe_g, tokens.swipe_b, 1.0)
+                    let albl = vitro_spike.font_metrics.truncate_text_for(ls.font_family, sub_scale, it.swipe_action_label, max_sl_f32(sw_off - 10.0, 12.0))
+                    let alw = vitro_spike.font_metrics.measure_text_width_for(ls.font_family, sub_scale, albl)
+                    vitro_spike.host.draw_text(ax + (sw_off - alw) * 0.5, ry + (eff_h - sub_cap) * 0.5 + sub_opt, sub_scale, albl, tokens.swipe_fg_r, tokens.swipe_fg_g, tokens.swipe_fg_b, row_a)
+                }
+
+                // Opaque grouped card background or alternating zebra row
+                if is_grouped {
+                    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                        x: row_x, y: ry, w: vw, h: eff_h, radius: row_rad,
+                        r: tokens.card_r, g: tokens.card_g, b: tokens.card_b, a: tokens.card_a * open_t,
+                        border_px: tokens.card_border_px,
+                        br: tokens.card_border_r, bg: tokens.card_border_g, bb: tokens.card_border_b, ba: tokens.card_border_a * open_t,
+                        _pad0: 0.0, _pad1: 0.0,
+                    })
+                } else if ls.cfg.alternating_rows && (i_idx % 2 == 1) && !is_sel {
+                    push_sl_rect(row_x, ry, vw, eff_h, row_rad, tokens.zebra_r, tokens.zebra_g, tokens.zebra_b, tokens.zebra_a * open_t)
+                }
+
+                // Opaque selection pill (Sequoia System Blue or inactive grey)
+                if is_sel {
+                    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                        x: row_x, y: ry, w: vw, h: eff_h, radius: row_rad,
+                        r: tokens.sel_r, g: tokens.sel_g, b: tokens.sel_b, a: tokens.sel_a * open_t,
+                        border_px: tokens.sel_border_px,
+                        br: tokens.sel_border_r, bg: tokens.sel_border_g, bb: tokens.sel_border_b, ba: tokens.sel_border_a * open_t,
+                        _pad0: 0.0, _pad1: 0.0,
+                    })
+                } else if is_prs {
+                    push_sl_rect(row_x, ry, vw, eff_h, row_rad, tokens.press_r, tokens.press_g, tokens.press_b, tokens.press_a * max_sl_f32(prs_t, 0.45) * open_t)
+                } else if is_hov {
+                    push_sl_rect(row_x, ry, vw, eff_h, row_rad, tokens.hover_r, tokens.hover_g, tokens.hover_b, tokens.hover_a * max_sl_f32(hov_t, 0.45) * open_t)
+                }
+
+                // Text colors
+                let fr = if is_sel { tokens.sel_fg_r } else { tokens.fg_r }
+                let fg = if is_sel { tokens.sel_fg_g } else { tokens.fg_g }
+                let fb = if is_sel { tokens.sel_fg_b } else { tokens.fg_b }
+                let sr = if is_sel { tokens.sel_sub_r } else { tokens.sub_r }
+                let sg = if is_sel { tokens.sel_sub_g } else { tokens.sub_g }
+                let sb = if is_sel { tokens.sel_sub_b } else { tokens.sub_b }
+
+                let trail_reserve: f32 = if it.accessory == SOLID_LIST_ACCESSORY_DETAIL { 84.0 } else if it.accessory == SOLID_LIST_ACCESSORY_BADGE || it.badge_count > 0 { 52.0 } else if it.accessory != SOLID_LIST_ACCESSORY_NONE { 28.0 } else { 14.0 }
+                let text_w = max_sl_f32(vw - 28.0 - trail_reserve, 24.0)
+                let row_cy = ry + eff_h * 0.5
+
+                let t_str = vitro_spike.font_metrics.truncate_text_for(ls.font_family, ttl_scale, it.title, text_w)
+                let has_sub = it.subtitle.len() > 0 && eff_h >= 38.0
+                let ty = if has_sub { row_cy - ttl_cap * 0.82 + ttl_opt } else { row_cy - ttl_cap * 0.5 + ttl_opt }
+                let tx = if ls.rtl {
+                    let tw = vitro_spike.font_metrics.measure_text_width_for(ls.font_family, ttl_scale, t_str)
+                    row_x + vw - 14.0 - tw
+                } else {
+                    row_x + 14.0
+                }
+                vitro_spike.host.draw_text(tx, ty, ttl_scale, t_str, fr, fg, fb, row_a)
+
+                if has_sub {
+                    let s_str = vitro_spike.font_metrics.truncate_text_for(ls.font_family, sub_scale, it.subtitle, text_w)
+                    let sx = if ls.rtl {
+                        let sw = vitro_spike.font_metrics.measure_text_width_for(ls.font_family, sub_scale, s_str)
+                        row_x + vw - 14.0 - sw
+                    } else {
+                        row_x + 14.0
+                    }
+                    vitro_spike.host.draw_text(sx, row_cy + sub_cap * 0.25 + sub_opt, sub_scale, s_str, sr, sg, sb, row_a * 0.85)
+                }
+
+                // Trailing accessories
+                if it.accessory == SOLID_LIST_ACCESSORY_DISCLOSURE {
+                    let ch = if ls.rtl { "<" } else { ">" }
+                    let cw = vitro_spike.font_metrics.measure_text_width_for(ls.font_family, sub_scale, ch)
+                    let cx = if ls.rtl { row_x + 14.0 } else { row_x + vw - 14.0 - cw }
+                    vitro_spike.host.draw_text(cx, row_cy - sub_cap * 0.5 + sub_opt, sub_scale, ch, sr, sg, sb, row_a * 0.72)
+                } else if it.accessory == SOLID_LIST_ACCESSORY_CHECKMARK || (ls.cfg.selection_mode == SOLID_LIST_SEL_MULTIPLE && is_sel) {
+                    let ck = "v"
+                    let cw = vitro_spike.font_metrics.measure_text_width_for(ls.font_family, sub_scale, ck)
+                    let cx = if ls.rtl { row_x + 14.0 } else { row_x + vw - 14.0 - cw }
+                    let cr = if is_sel { tokens.sel_fg_r } else { tokens.accent_r }
+                    let cg = if is_sel { tokens.sel_fg_g } else { tokens.accent_g }
+                    let cb = if is_sel { tokens.sel_fg_b } else { tokens.accent_b }
+                    vitro_spike.host.draw_text(cx, row_cy - sub_cap * 0.5 + sub_opt, sub_scale, ck, cr, cg, cb, row_a)
+                } else if it.accessory == SOLID_LIST_ACCESSORY_BADGE || it.badge_count > 0 {
+                    let btxt = if it.badge_count > 999 { "999+" } else { "${it.badge_count}" }
+                    let btw = vitro_spike.font_metrics.measure_text_width_for(ls.font_family, bdg_scale, btxt)
+                    let bw = max_sl_f32(btw + 12.0, 22.0)
+                    let bh: f32 = 18.0
+                    let bx = if ls.rtl { row_x + 14.0 } else { row_x + vw - 14.0 - bw }
+                    let by = row_cy - bh * 0.5
+                    let br = if is_sel { tokens.badge_sel_r } else { tokens.badge_r }
+                    let bg = if is_sel { tokens.badge_sel_g } else { tokens.badge_g }
+                    let bb = if is_sel { tokens.badge_sel_b } else { tokens.badge_b }
+                    let ba = if is_sel { tokens.badge_sel_a } else { tokens.badge_a }
+                    let bfr = if is_sel { tokens.badge_sel_fg_r } else { tokens.badge_fg_r }
+                    let bfg = if is_sel { tokens.badge_sel_fg_g } else { tokens.badge_fg_g }
+                    let bfb = if is_sel { tokens.badge_sel_fg_b } else { tokens.badge_fg_b }
+                    push_sl_rect(bx, by, bw, bh, bh * 0.5, br, bg, bb, ba * open_t)
+                    vitro_spike.host.draw_text(bx + (bw - btw) * 0.5, by + (bh - bdg_cap) * 0.5 + bdg_opt, bdg_scale, btxt, bfr, bfg, bfb, row_a)
+                } else if it.accessory == SOLID_LIST_ACCESSORY_DETAIL && it.detail_text.len() > 0 {
+                    let dtxt = vitro_spike.font_metrics.truncate_text_for(ls.font_family, sub_scale, it.detail_text, 74.0)
+                    let dtw = vitro_spike.font_metrics.measure_text_width_for(ls.font_family, sub_scale, dtxt)
+                    let dx = if ls.rtl { row_x + 14.0 } else { row_x + vw - 14.0 - dtw }
+                    vitro_spike.host.draw_text(dx, row_cy - sub_cap * 0.5 + sub_opt, sub_scale, dtxt, sr, sg, sb, row_a * 0.85)
+                }
+
+                // Adaptive 1px (or 1.5px Increase Contrast) hairline separator
+                let has_next_in_sec = (i_idx + 1) < ls.items.len().to_i32() &&
+                    !(ls.has_sections && ls.items[(i_idx + 1).to_u64()].section.len() > 0)
+                if ls.cfg.show_separators && ls.cfg.style != SOLID_LIST_STYLE_SIDEBAR && has_next_in_sec && !is_sel {
+                    let sep_in = clamp_sl_f32(ls.cfg.separator_inset, 0.0, vw * 0.4)
+                    let sep_x = if ls.rtl { row_x + 8.0 } else { row_x + sep_in }
+                    let sep_w = max_sl_f32(vw - sep_in - 8.0, 8.0)
+                    push_sl_rect(sep_x, ry + eff_h - tokens.div_px, sep_w, tokens.div_px, 0.5, tokens.div_r, tokens.div_g, tokens.div_b, tokens.div_a * open_t)
+                }
+            }
+            cur_y = cur_y + pitch * open_t
+            i_idx = i_idx + 1
+        }
+    }
+    ls.last_drawn_rows = drawn
+
+    vitro_spike.host.VitroHost.clear_ui_clip()
+
+    // 3. Adaptive Opaque Capsule Scrollbar (zero glass blur edge effects)
+    if ls.cfg.show_scrollbar && vr.max_scroll > 0.5 {
+        let (sbx, sby, sbw, sbh) = solid_list_scrollbar_thumb_rect(ls)
+        if sbh > 0.0 {
+            let sb_a: f32 = if ls.scrollbar_dragging {
+                0.68
+            } else if ls.scrollbar_hovered {
+                0.50
+            } else if env.increase_contrast {
+                0.58
+            } else {
+                0.30
+            }
+            push_sl_rect(sbx, sby, sbw, sbh, sbw * 0.5, tokens.fg_r, tokens.fg_g, tokens.fg_b, sb_a * win_alpha)
+        }
+    }
+}
+
+// ============================================================================
+// Complete Unity-Style SolidListEditorProps & JSON Bridges (73 props, 11 groups)
+// ============================================================================
+
+fn join_sl_titles(items: Vec<SolidListItem>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < items.len() {
+        if i > 0 { out = "${out}|" }
+        out = "${out}${items[i].title}"
+        i = i + 1
+    }
+    out
+}
+
+fn join_sl_subtitles(items: Vec<SolidListItem>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < items.len() {
+        if i > 0 { out = "${out}|" }
+        out = "${out}${items[i].subtitle}"
+        i = i + 1
+    }
+    out
+}
+
+fn join_sl_sections(items: Vec<SolidListItem>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < items.len() {
+        if i > 0 { out = "${out}|" }
+        out = "${out}${items[i].section}"
+        i = i + 1
+    }
+    out
+}
+
+fn join_sl_badges(items: Vec<SolidListItem>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < items.len() {
+        if i > 0 { out = "${out}|" }
+        out = "${out}${items[i].badge_count}"
+        i = i + 1
+    }
+    out
+}
+
+pub fn solid_list_to_editor_props(ls: SolidListState) -> vitro_spike.meta.SolidListEditorProps {
+    vitro_spike.meta.SolidListEditorProps {
+        width: ls.width,
+        height: ls.height,
+        corner_radius: ls.corner_radius,
+        row_height: ls.cfg.row_height,
+        row_spacing: ls.cfg.row_spacing,
+        section_spacing: ls.cfg.section_spacing,
+        section_header_height_px: ls.section_header_height_px,
+        horizontal_inset_px: ls.horizontal_inset_px,
+        separator_inset: ls.cfg.separator_inset,
+        swipe_action_width_px: ls.swipe_action_width_px,
+        style: ls.cfg.style,
+        selection_mode: ls.cfg.selection_mode,
+        selected_index: ls.cfg.selected_index,
+        alternating_rows: ls.cfg.alternating_rows,
+        show_separators: ls.cfg.show_separators,
+        collapsible_sections: ls.cfg.collapsible_sections,
+        swipe_actions_enabled: ls.cfg.swipe_actions_enabled,
+        item_titles: join_sl_titles(ls.items),
+        item_subtitles: join_sl_subtitles(ls.items),
+        item_sections: join_sl_sections(ls.items),
+        item_badges: join_sl_badges(ls.items),
+        overscan_rows: ls.cfg.overscan_rows,
+        show_scrollbar: ls.cfg.show_scrollbar,
+        scroll_offset_y: ls.scroll_target,
+        solid_variant: ls.cfg.solid_variant,
+        solid_enabled: ls.solid_enabled,
+        border_width_px: ls.cfg.border_width_px,
+        border_opacity: ls.cfg.border_opacity,
+        top_highlight_alpha: ls.cfg.top_highlight_alpha,
+        use_custom_tint: ls.use_custom_tint,
+        custom_tint_r: ls.custom_tint_r,
+        custom_tint_g: ls.custom_tint_g,
+        custom_tint_b: ls.custom_tint_b,
+        font_family: ls.font_family,
+        title_scale: ls.title_scale,
+        subtitle_scale: ls.subtitle_scale,
+        section_scale: ls.section_scale,
+        badge_scale: ls.badge_scale,
+        disabled: ls.cfg.disabled,
+        window_active: ls.window_active,
+        focused: ls.focused,
+        hovered_index: ls.hovered_index,
+        pressed_index: ls.pressed_index,
+        swiped_index: ls.swiped_index,
+        use_custom_springs: ls.use_custom_springs,
+        scroll_spring_duration: ls.scroll_spring_duration,
+        scroll_spring_bounce: ls.scroll_spring_bounce,
+        selection_spring_duration: ls.selection_spring_duration,
+        selection_spring_bounce: ls.selection_spring_bounce,
+        section_spring_duration: ls.section_spring_duration,
+        section_spring_bounce: ls.section_spring_bounce,
+        hover_spring_duration: ls.hover_spring_duration,
+        hover_spring_bounce: ls.hover_spring_bounce,
+        press_spring_duration: ls.press_spring_duration,
+        press_spring_bounce: ls.press_spring_bounce,
+        swipe_spring_duration: ls.swipe_spring_duration,
+        swipe_spring_bounce: ls.swipe_spring_bounce,
+        focus_spring_duration: ls.focus_spring_duration,
+        focus_spring_bounce: ls.focus_spring_bounce,
+        shadow_enabled: ls.shadow_enabled,
+        shadow_ambient_opacity: ls.shadow_ambient_opacity,
+        shadow_ambient_spread_px: ls.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: ls.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: ls.shadow_contact_opacity,
+        shadow_contact_offset_y_px: ls.shadow_contact_offset_y_px,
+        rtl: ls.rtl,
+        backdrop_luma: ls.env.backdrop_luma,
+        reduce_transparency: ls.env.reduce_transparency,
+        increase_contrast: ls.env.increase_contrast,
+        reduce_motion: ls.env.reduce_motion,
+        x: ls.x,
+        y: ls.y,
+        damage_pad_px: ls.damage_pad_px,
+    }
+}
+
+pub fn solid_list_apply_editor_props(
+    mut ls: SolidListState,
+    p: vitro_spike.meta.SolidListEditorProps,
+) {
+    ls.x = clamp_sl_f32(p.x, -4096.0, 4096.0)
+    ls.y = clamp_sl_f32(p.y, -4096.0, 4096.0)
+    ls.width = clamp_sl_f32(p.width, 140.0, 1600.0)
+    ls.height = clamp_sl_f32(p.height, 100.0, 1600.0)
+    ls.corner_radius = clamp_sl_f32(p.corner_radius, 0.0, 24.0)
+    ls.cfg.row_height = clamp_sl_f32(p.row_height, 28.0, 96.0)
+    ls.cfg.row_spacing = clamp_sl_f32(p.row_spacing, 0.0, 16.0)
+    ls.cfg.section_spacing = clamp_sl_f32(p.section_spacing, 4.0, 36.0)
+    ls.section_header_height_px = clamp_sl_f32(p.section_header_height_px, 18.0, 40.0)
+    ls.horizontal_inset_px = clamp_sl_f32(p.horizontal_inset_px, 0.0, 32.0)
+    ls.cfg.separator_inset = clamp_sl_f32(p.separator_inset, 0.0, 72.0)
+    ls.swipe_action_width_px = clamp_sl_f32(p.swipe_action_width_px, 48.0, 140.0)
+    ls.cfg.style = if p.style < 0 { 0 } else if p.style > 4 { 4 } else { p.style }
+    ls.cfg.selection_mode = if p.selection_mode < 0 { 0 } else if p.selection_mode > 2 { 2 } else { p.selection_mode }
+    ls.cfg.selected_index = p.selected_index
+    ls.cfg.alternating_rows = p.alternating_rows
+    ls.cfg.show_separators = p.show_separators
+    ls.cfg.collapsible_sections = p.collapsible_sections
+    ls.cfg.swipe_actions_enabled = p.swipe_actions_enabled
+    ls.cfg.overscan_rows = if p.overscan_rows < 1 { 1 } else if p.overscan_rows > 16 { 16 } else { p.overscan_rows }
+    ls.cfg.show_scrollbar = p.show_scrollbar
+    ls.scroll_target = max_sl_f32(p.scroll_offset_y, 0.0)
+    vitro_spike.spring.retarget(mut ls.scroll_spring, ls.scroll_target)
+    ls.cfg.solid_variant = if p.solid_variant < 0 { 0 } else if p.solid_variant > 3 { 3 } else { p.solid_variant }
+    ls.solid_enabled = p.solid_enabled
+    ls.cfg.border_width_px = clamp_sl_f32(p.border_width_px, 0.0, 4.0)
+    ls.cfg.border_opacity = clamp_sl_f32(p.border_opacity, 0.0, 1.0)
+    ls.cfg.top_highlight_alpha = clamp_sl_f32(p.top_highlight_alpha, 0.0, 0.35)
+    ls.use_custom_tint = p.use_custom_tint
+    ls.custom_tint_r = clamp_sl_f32(p.custom_tint_r, 0.0, 1.0)
+    ls.custom_tint_g = clamp_sl_f32(p.custom_tint_g, 0.0, 1.0)
+    ls.custom_tint_b = clamp_sl_f32(p.custom_tint_b, 0.0, 1.0)
+    ls.font_family = if p.font_family < 0 { 0 } else if p.font_family > 1 { 1 } else { p.font_family }
+    ls.title_scale = clamp_sl_f32(p.title_scale, 0.7, 1.8)
+    ls.subtitle_scale = clamp_sl_f32(p.subtitle_scale, 0.6, 1.5)
+    ls.section_scale = clamp_sl_f32(p.section_scale, 0.6, 1.5)
+    ls.badge_scale = clamp_sl_f32(p.badge_scale, 0.6, 1.4)
+    ls.cfg.disabled = p.disabled
+    ls.window_active = p.window_active
+    ls.focused = p.focused
+    ls.hovered_index = p.hovered_index
+    ls.pressed_index = p.pressed_index
+    ls.swiped_index = p.swiped_index
+    ls.use_custom_springs = p.use_custom_springs
+    ls.scroll_spring_duration = clamp_sl_f32(p.scroll_spring_duration, 0.1, 0.8)
+    ls.scroll_spring_bounce = clamp_sl_f32(p.scroll_spring_bounce, -0.5, 0.6)
+    ls.selection_spring_duration = clamp_sl_f32(p.selection_spring_duration, 0.08, 0.6)
+    ls.selection_spring_bounce = clamp_sl_f32(p.selection_spring_bounce, -0.5, 0.6)
+    ls.section_spring_duration = clamp_sl_f32(p.section_spring_duration, 0.1, 0.6)
+    ls.section_spring_bounce = clamp_sl_f32(p.section_spring_bounce, -0.5, 0.6)
+    ls.hover_spring_duration = clamp_sl_f32(p.hover_spring_duration, 0.08, 0.6)
+    ls.hover_spring_bounce = clamp_sl_f32(p.hover_spring_bounce, -0.5, 0.6)
+    ls.press_spring_duration = clamp_sl_f32(p.press_spring_duration, 0.08, 0.5)
+    ls.press_spring_bounce = clamp_sl_f32(p.press_spring_bounce, -0.5, 0.6)
+    ls.swipe_spring_duration = clamp_sl_f32(p.swipe_spring_duration, 0.08, 0.6)
+    ls.swipe_spring_bounce = clamp_sl_f32(p.swipe_spring_bounce, -0.5, 0.6)
+    ls.focus_spring_duration = clamp_sl_f32(p.focus_spring_duration, 0.08, 0.5)
+    ls.focus_spring_bounce = clamp_sl_f32(p.focus_spring_bounce, -0.5, 0.4)
+    ls.shadow_enabled = p.shadow_enabled
+    ls.shadow_ambient_opacity = clamp_sl_f32(p.shadow_ambient_opacity, 0.0, 0.4)
+    ls.shadow_ambient_spread_px = clamp_sl_f32(p.shadow_ambient_spread_px, 0.0, 12.0)
+    ls.shadow_ambient_offset_y_px = clamp_sl_f32(p.shadow_ambient_offset_y_px, 0.0, 16.0)
+    ls.shadow_contact_opacity = clamp_sl_f32(p.shadow_contact_opacity, 0.0, 0.45)
+    ls.shadow_contact_offset_y_px = clamp_sl_f32(p.shadow_contact_offset_y_px, 0.0, 6.0)
+    ls.rtl = p.rtl
+    ls.env = vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_sl_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    }
+    ls.damage_pad_px = clamp_sl_f32(p.damage_pad_px, 4.0, 32.0)
+}
+
+pub fn solid_list_from_editor_props(
+    id: str,
+    p: vitro_spike.meta.SolidListEditorProps,
+) -> SolidListState {
+    let ls = solid_list_new(id, p.x, p.y, p.width, p.height, default_solid_list_items(), vitro_spike.meta.default_solid_list_config())
+    solid_list_apply_editor_props(mut ls, p)
+    ls
+}
+
+pub fn solid_list_get_editor_prop(ls: SolidListState, key: str) -> f32 {
+    vitro_spike.meta.get_solid_list_editor_prop(solid_list_to_editor_props(ls), key)
+}
+
+pub fn solid_list_set_editor_prop(mut ls: SolidListState, key: str, val: f32) -> bool {
+    let p = solid_list_to_editor_props(ls)
+    let ok = vitro_spike.meta.set_solid_list_editor_prop(mut p, key, val)
+    if ok {
+        solid_list_apply_editor_props(mut ls, p)
+    }
+    ok
+}
+
+pub fn solid_list_get_editor_str(ls: SolidListState, key: str) -> str {
+    vitro_spike.meta.get_solid_list_editor_str(solid_list_to_editor_props(ls), key)
+}
+
+pub fn solid_list_set_editor_str(mut ls: SolidListState, key: str, val: str) -> bool {
+    let p = solid_list_to_editor_props(ls)
+    let ok = vitro_spike.meta.set_solid_list_editor_str(mut p, key, val)
+    if ok {
+        solid_list_apply_editor_props(mut ls, p)
+    }
+    ok
+}
+
+pub fn solid_list_editor_props_json(ls: SolidListState) -> str {
+    vitro_spike.meta.dump_solid_list_editor_props_json(solid_list_to_editor_props(ls))
+}
+
+pub fn solid_list_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_list_meta_json()
+}

@@ -567,3 +567,938 @@ pub fn container_sync_segmented_and_tabbar(
     container_accumulate_bounds(mut c, tx, ty, tdw, tdh, vitro_spike.tabbar.is_tabbar_animating(tb))
     target_k
 }
+
+// Catalog Round 3 Stage 2: Coordinate a pair of GlassPopovers inside a GlassEffectContainer.
+// Assigns shared group_id/union_id, computes spacing-driven smooth_min_k, retunes merge_spring
+// via SwiftUI duration/bounce (respecting Reduce Motion), and accumulates tight damage bounds.
+pub fn container_sync_popover_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.popover.GlassPopoverState,
+    mut b: vitro_spike.popover.GlassPopoverState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.popover.popover_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let both_visible = (a.open || a.open_spring.value > 0.015) && (b.open || b.open_spring.value > 0.015)
+    let target_k: f32 = if both_visible && !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.popover.popover_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.popover.popover_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.popover.is_popover_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.popover.is_popover_animating(b))
+    target_k
+}
+
+// Catalog Round 3 Stage 2: Coordinate a pair of GlassSheets inside a GlassEffectContainer.
+pub fn container_sync_sheet_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.sheet.GlassSheetState,
+    mut b: vitro_spike.sheet.GlassSheetState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.sheet.sheet_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let both_visible = (a.presented || a.present_spring.value > 0.015) && (b.presented || b.present_spring.value > 0.015)
+    let target_k: f32 = if both_visible && !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.sheet.sheet_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.sheet.sheet_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.sheet.is_sheet_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.sheet.is_sheet_animating(b))
+    target_k
+}
+
+// Catalog Round 3 Stage 2: Coordinate a GlassPopover + GlassSheet pair inside a GlassEffectContainer.
+pub fn container_sync_popover_and_sheet(
+    mut c: GlassEffectContainer,
+    mut p: vitro_spike.popover.GlassPopoverState,
+    mut s: vitro_spike.sheet.GlassSheetState,
+    union_id_p: i32,
+    union_id_s: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let (px, py, pw, ph) = vitro_spike.popover.popover_rect(p)
+    let (sx, sy, sw, sh) = vitro_spike.sheet.sheet_rect(s)
+    let dist = rect_edge_distance(
+        px + pw * 0.5, py + ph * 0.5, pw * 0.5, ph * 0.5,
+        sx + sw * 0.5, sy + sh * 0.5, sw * 0.5, sh * 0.5,
+    )
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_p,
+        union_id_s,
+    )
+    let both_visible = (p.open || p.open_spring.value > 0.015) && (s.presented || s.present_spring.value > 0.015)
+    let target_k: f32 = if both_visible && !env.reduce_motion { raw_k } else { 0.0 }
+
+    p.group_id = c.cfg.group_id
+    s.group_id = c.cfg.group_id
+    p.union_id = union_id_p
+    s.union_id = union_id_s
+    p.in_group = target_k > 0.5
+    s.in_group = target_k > 0.5
+    p.smooth_min_k = target_k
+    s.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut p.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut p.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut s.merge_spring, target_k)
+
+    let (pdx, pdy, pdw, pdh) = vitro_spike.popover.popover_damage_rect(p)
+    let (sdx, sdy, sdw, sdh) = vitro_spike.sheet.sheet_damage_rect(s)
+    container_accumulate_bounds(mut c, pdx, pdy, pdw, pdh, vitro_spike.popover.is_popover_animating(p))
+    container_accumulate_bounds(mut c, sdx, sdy, sdw, sdh, vitro_spike.sheet.is_sheet_animating(s))
+    target_k
+}
+
+// Catalog Round 4 Stage 1: Coordinate a pair of GlassAlerts inside a GlassEffectContainer.
+pub fn container_sync_alert_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.alert.GlassAlertState,
+    mut b: vitro_spike.alert.GlassAlertState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.alert.alert_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let both_visible = (a.presented || a.present_spring.value > 0.015) && (b.presented || b.present_spring.value > 0.015)
+    let target_k: f32 = if both_visible && !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.alert.alert_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.alert.alert_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.alert.is_alert_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.alert.is_alert_animating(b))
+    target_k
+}
+
+// Catalog Round 4 Stage 1: Coordinate a pair of ConfirmationDialogs inside a GlassEffectContainer.
+pub fn container_sync_dialog_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.alert.ConfirmationDialogState,
+    mut b: vitro_spike.alert.ConfirmationDialogState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.alert.dialog_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let both_visible = (a.presented || a.present_spring.value > 0.015) && (b.presented || b.present_spring.value > 0.015)
+    let target_k: f32 = if both_visible && !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.alert.dialog_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.alert.dialog_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.alert.is_dialog_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.alert.is_dialog_animating(b))
+    target_k
+}
+
+// Catalog Round 4 Stage 1: Coordinate a pair of DisclosureGroups inside a GlassEffectContainer.
+pub fn container_sync_disclosure_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.disclosure.DisclosureGroupState,
+    mut b: vitro_spike.disclosure.DisclosureGroupState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.disclosure.disclosure_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let target_k: f32 = if !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.disclosure.disclosure_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.disclosure.disclosure_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.disclosure.is_disclosure_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.disclosure.is_disclosure_animating(b))
+    target_k
+}
+
+// Catalog Round 4 Stage 1: Coordinate a pair of PageControls inside a GlassEffectContainer.
+pub fn container_sync_page_control_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.disclosure.PageControlState,
+    mut b: vitro_spike.disclosure.PageControlState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.disclosure.page_control_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let both_visible = !vitro_spike.disclosure.page_control_is_hidden(a) && !vitro_spike.disclosure.page_control_is_hidden(b)
+    let target_k: f32 = if both_visible && !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.disclosure.page_control_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.disclosure.page_control_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.disclosure.is_page_control_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.disclosure.is_page_control_animating(b))
+    target_k
+}
+
+// Catalog Round 4 Stage 2: Coordinate a GlassAlert + ConfirmationDialog pair inside a GlassEffectContainer.
+pub fn container_sync_alert_and_dialog(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.alert.GlassAlertState,
+    mut d: vitro_spike.alert.ConfirmationDialogState,
+    union_id_a: i32,
+    union_id_d: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let (ax, ay, aw, ah) = vitro_spike.alert.alert_rect(a)
+    let (dx, dy, dw, dh) = vitro_spike.alert.dialog_card_rect(d)
+    let dist = rect_edge_distance(
+        ax + aw * 0.5, ay + ah * 0.5, aw * 0.5, ah * 0.5,
+        dx + dw * 0.5, dy + dh * 0.5, dw * 0.5, dh * 0.5,
+    )
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_d,
+    )
+    let both_visible = (a.presented || a.present_spring.value > 0.015) && (d.presented || d.present_spring.value > 0.015)
+    let target_k: f32 = if both_visible && !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    d.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    d.union_id = union_id_d
+    a.in_group = target_k > 0.5
+    d.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    d.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut d.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut d.merge_spring, target_k)
+
+    let (adx, ady, adw, adh) = vitro_spike.alert.alert_damage_rect(a)
+    let (ddx, ddy, ddw, ddh) = vitro_spike.alert.dialog_damage_rect(d)
+    container_accumulate_bounds(mut c, adx, ady, adw, adh, vitro_spike.alert.is_alert_animating(a))
+    container_accumulate_bounds(mut c, ddx, ddy, ddw, ddh, vitro_spike.alert.is_dialog_animating(d))
+    target_k
+}
+
+// Catalog Round 4 Stage 2: Coordinate a DisclosureGroup + PageControl pair inside a GlassEffectContainer.
+pub fn container_sync_disclosure_and_page_control(
+    mut c: GlassEffectContainer,
+    mut g: vitro_spike.disclosure.DisclosureGroupState,
+    mut p: vitro_spike.disclosure.PageControlState,
+    union_id_g: i32,
+    union_id_p: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let (gx, gy, gw, gh) = vitro_spike.disclosure.disclosure_rect(g)
+    let (px, py, pw, ph) = vitro_spike.disclosure.page_control_rect(p)
+    let dist = rect_edge_distance(
+        gx + gw * 0.5, gy + gh * 0.5, gw * 0.5, gh * 0.5,
+        px + pw * 0.5, py + ph * 0.5, pw * 0.5, ph * 0.5,
+    )
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_g,
+        union_id_p,
+    )
+    let p_vis = !vitro_spike.disclosure.page_control_is_hidden(p)
+    let target_k: f32 = if p_vis && !env.reduce_motion { raw_k } else { 0.0 }
+
+    g.group_id = c.cfg.group_id
+    p.group_id = c.cfg.group_id
+    g.union_id = union_id_g
+    p.union_id = union_id_p
+    g.in_group = target_k > 0.5
+    p.in_group = target_k > 0.5
+    g.smooth_min_k = target_k
+    p.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut g.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut p.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut g.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut p.merge_spring, target_k)
+
+    let (gdx, gdy, gdw, gdh) = vitro_spike.disclosure.disclosure_damage_rect(g)
+    let (pdx, pdy, pdw, pdh) = vitro_spike.disclosure.page_control_damage_rect(p)
+    container_accumulate_bounds(mut c, gdx, gdy, gdw, gdh, vitro_spike.disclosure.is_disclosure_animating(g))
+    container_accumulate_bounds(mut c, pdx, pdy, pdw, pdh, vitro_spike.disclosure.is_page_control_animating(p))
+    target_k
+}
+
+
+// Catalog Round 5 Stage 1 (#30a): Coordinate a pair of TitleBars inside a GlassEffectContainer.
+pub fn container_sync_title_bar_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.title_bar.TitleBarState,
+    mut b: vitro_spike.title_bar.TitleBarState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.title_bar.title_bar_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let target_k: f32 = if !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.title_bar.title_bar_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.title_bar.title_bar_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.title_bar.is_title_bar_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.title_bar.is_title_bar_animating(b))
+    target_k
+}
+
+// Catalog Round 5 Stage 1 (#30b): Coordinate a pair of MenuBars inside a GlassEffectContainer.
+pub fn container_sync_menu_bar_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.menu_bar.MenuBarState,
+    mut b: vitro_spike.menu_bar.MenuBarState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.menu_bar.menu_bar_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let target_k: f32 = if !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.menu_bar.menu_bar_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.menu_bar.menu_bar_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.menu_bar.is_menu_bar_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.menu_bar.is_menu_bar_animating(b))
+    target_k
+}
+
+// Catalog Round 5 Stage 1 (#30a + #30b): Coordinate a TitleBar + MenuBar pair inside a GlassEffectContainer.
+pub fn container_sync_title_bar_and_menu_bar(
+    mut c: GlassEffectContainer,
+    mut tb: vitro_spike.title_bar.TitleBarState,
+    mut mb: vitro_spike.menu_bar.MenuBarState,
+    union_id_tb: i32,
+    union_id_mb: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let (tx, ty, tw, th) = vitro_spike.title_bar.title_bar_bounds(tb)
+    let (mx, my, mw, mh) = vitro_spike.menu_bar.menu_bar_bounds(mb)
+    let dist = rect_edge_distance(
+        tx + tw * 0.5, ty + th * 0.5, tw * 0.5, th * 0.5,
+        mx + mw * 0.5, my + mh * 0.5, mw * 0.5, mh * 0.5,
+    )
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_tb,
+        union_id_mb,
+    )
+    let target_k: f32 = if !env.reduce_motion { raw_k } else { 0.0 }
+
+    tb.group_id = c.cfg.group_id
+    mb.group_id = c.cfg.group_id
+    tb.union_id = union_id_tb
+    mb.union_id = union_id_mb
+    tb.in_group = target_k > 0.5
+    mb.in_group = target_k > 0.5
+    tb.smooth_min_k = target_k
+    mb.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut tb.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut mb.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut tb.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut mb.merge_spring, target_k)
+
+    let (tdx, tdy, tdw, tdh) = vitro_spike.title_bar.title_bar_damage_rect(tb)
+    let (mdx, mdy, mdw, mdh) = vitro_spike.menu_bar.menu_bar_damage_rect(mb)
+    container_accumulate_bounds(mut c, tdx, tdy, tdw, tdh, vitro_spike.title_bar.is_title_bar_animating(tb))
+    container_accumulate_bounds(mut c, mdx, mdy, mdw, mdh, vitro_spike.menu_bar.is_menu_bar_animating(mb))
+    target_k
+}
+
+// Catalog Round 5 Stage 1 (#31a): Coordinate a pair of InspectorPanels inside a GlassEffectContainer.
+pub fn container_sync_inspector_panel_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.inspector_panel.InspectorPanelState,
+    mut b: vitro_spike.inspector_panel.InspectorPanelState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.inspector_panel.inspector_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let both_vis = (a.presented || a.present_spring.value > 0.015) && (b.presented || b.present_spring.value > 0.015)
+    let target_k: f32 = if both_vis && !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.inspector_panel.inspector_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.inspector_panel.inspector_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.inspector_panel.is_inspector_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.inspector_panel.is_inspector_animating(b))
+    target_k
+}
+
+// Catalog Round 5 Stage 1 (#31b): Coordinate a pair of SettingsWindows inside a GlassEffectContainer.
+pub fn container_sync_settings_window_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.settings_window.SettingsWindowState,
+    mut b: vitro_spike.settings_window.SettingsWindowState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.settings_window.settings_window_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let both_vis = (a.presented || a.present_spring.value > 0.015) && (b.presented || b.present_spring.value > 0.015)
+    let target_k: f32 = if both_vis && !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.settings_window.settings_window_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.settings_window.settings_window_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.settings_window.is_settings_window_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.settings_window.is_settings_window_animating(b))
+    target_k
+}
+
+// Catalog Round 5 Stage 1 (#31a + #31b): Coordinate an InspectorPanel + SettingsWindow pair inside a GlassEffectContainer.
+pub fn container_sync_inspector_and_settings(
+    mut c: GlassEffectContainer,
+    mut ip: vitro_spike.inspector_panel.InspectorPanelState,
+    mut sw: vitro_spike.settings_window.SettingsWindowState,
+    union_id_ip: i32,
+    union_id_sw: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let (ix, iy, iw, ih) = vitro_spike.inspector_panel.inspector_panel_rect(ip)
+    let (sx, sy, sw_w, sw_h) = vitro_spike.settings_window.settings_window_rect(sw)
+    let dist = rect_edge_distance(
+        ix + iw * 0.5, iy + ih * 0.5, iw * 0.5, ih * 0.5,
+        sx + sw_w * 0.5, sy + sw_h * 0.5, sw_w * 0.5, sw_h * 0.5,
+    )
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_ip,
+        union_id_sw,
+    )
+    let both_vis = (ip.presented || ip.present_spring.value > 0.015) && (sw.presented || sw.present_spring.value > 0.015)
+    let target_k: f32 = if both_vis && !env.reduce_motion { raw_k } else { 0.0 }
+
+    ip.group_id = c.cfg.group_id
+    sw.group_id = c.cfg.group_id
+    ip.union_id = union_id_ip
+    sw.union_id = union_id_sw
+    ip.in_group = target_k > 0.5
+    sw.in_group = target_k > 0.5
+    ip.smooth_min_k = target_k
+    sw.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut ip.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut sw.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut ip.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut sw.merge_spring, target_k)
+
+    let (idx, idy, idw, idh) = vitro_spike.inspector_panel.inspector_damage_rect(ip)
+    let (sdx, sdy, sdw, sdh) = vitro_spike.settings_window.settings_window_damage_rect(sw)
+    container_accumulate_bounds(mut c, idx, idy, idw, idh, vitro_spike.inspector_panel.is_inspector_animating(ip))
+    container_accumulate_bounds(mut c, sdx, sdy, sdw, sdh, vitro_spike.settings_window.is_settings_window_animating(sw))
+    target_k
+}
+
+
+// Catalog Round 6 Stage 1 (#23): Coordinate a pair of NavigationStacks inside a GlassEffectContainer.
+pub fn container_sync_navigation_stack_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.navigation_stack.NavigationStackState,
+    mut b: vitro_spike.navigation_stack.NavigationStackState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.navigation_stack.nav_stack_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let target_k: f32 = if !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.navigation_stack.nav_stack_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.navigation_stack.nav_stack_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.navigation_stack.is_nav_stack_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.navigation_stack.is_nav_stack_animating(b))
+    target_k
+}
+
+// Catalog Round 6 Stage 1 (#32a): Coordinate a pair of Pickers inside a GlassEffectContainer.
+pub fn container_sync_picker_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.picker.PickerState,
+    mut b: vitro_spike.picker.PickerState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.picker.picker_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let target_k: f32 = if !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.picker.picker_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.picker.picker_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.picker.is_picker_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.picker.is_picker_animating(b))
+    target_k
+}
+
+// Catalog Round 6 Stage 1 (#32b): Coordinate a pair of DatePickers inside a GlassEffectContainer.
+pub fn container_sync_date_picker_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.date_picker.DatePickerState,
+    mut b: vitro_spike.date_picker.DatePickerState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.date_picker.date_picker_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let target_k: f32 = if !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.date_picker.date_picker_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.date_picker.date_picker_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.date_picker.is_date_picker_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.date_picker.is_date_picker_animating(b))
+    target_k
+}
+
+// Catalog Round 6 Stage 1 (#32c): Coordinate a pair of ColorPickers inside a GlassEffectContainer.
+pub fn container_sync_color_picker_pair(
+    mut c: GlassEffectContainer,
+    mut a: vitro_spike.color_picker.ColorPickerState,
+    mut b: vitro_spike.color_picker.ColorPickerState,
+    union_id_a: i32,
+    union_id_b: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let dist = vitro_spike.color_picker.color_picker_edge_distance(a, b)
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_a,
+        union_id_b,
+    )
+    let target_k: f32 = if !env.reduce_motion { raw_k } else { 0.0 }
+
+    a.group_id = c.cfg.group_id
+    b.group_id = c.cfg.group_id
+    a.union_id = union_id_a
+    b.union_id = union_id_b
+    a.in_group = target_k > 0.5
+    b.in_group = target_k > 0.5
+    a.smooth_min_k = target_k
+    b.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut a.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut a.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut b.merge_spring, target_k)
+
+    let (ax, ay, aw, ah) = vitro_spike.color_picker.color_picker_damage_rect(a)
+    let (bx, by, bw, bh) = vitro_spike.color_picker.color_picker_damage_rect(b)
+    container_accumulate_bounds(mut c, ax, ay, aw, ah, vitro_spike.color_picker.is_color_picker_animating(a))
+    container_accumulate_bounds(mut c, bx, by, bw, bh, vitro_spike.color_picker.is_color_picker_animating(b))
+    target_k
+}
+
+// Catalog Round 6 Stage 1 (#32a + #32b): Coordinate a Picker + DatePicker pair inside a GlassEffectContainer.
+pub fn container_sync_picker_and_date_picker(
+    mut c: GlassEffectContainer,
+    mut pk: vitro_spike.picker.PickerState,
+    mut dp: vitro_spike.date_picker.DatePickerState,
+    union_id_pk: i32,
+    union_id_dp: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let (px, py, pw, ph) = vitro_spike.picker.picker_bounds(pk)
+    let (dx, dy, dw, dh) = vitro_spike.date_picker.date_picker_bounds(dp)
+    let dist = rect_edge_distance(
+        px + pw * 0.5, py + ph * 0.5, pw * 0.5, ph * 0.5,
+        dx + dw * 0.5, dy + dh * 0.5, dw * 0.5, dh * 0.5,
+    )
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_pk,
+        union_id_dp,
+    )
+    let target_k: f32 = if !env.reduce_motion { raw_k } else { 0.0 }
+
+    pk.group_id = c.cfg.group_id
+    dp.group_id = c.cfg.group_id
+    pk.union_id = union_id_pk
+    dp.union_id = union_id_dp
+    pk.in_group = target_k > 0.5
+    dp.in_group = target_k > 0.5
+    pk.smooth_min_k = target_k
+    dp.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut pk.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut dp.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut pk.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut dp.merge_spring, target_k)
+
+    let (pdx, pdy, pdw, pdh) = vitro_spike.picker.picker_damage_rect(pk)
+    let (ddx, ddy, ddw, ddh) = vitro_spike.date_picker.date_picker_damage_rect(dp)
+    container_accumulate_bounds(mut c, pdx, pdy, pdw, pdh, vitro_spike.picker.is_picker_animating(pk))
+    container_accumulate_bounds(mut c, ddx, ddy, ddw, ddh, vitro_spike.date_picker.is_date_picker_animating(dp))
+    target_k
+}
+
+// Catalog Round 6 Stage 1 (#32b + #32c): Coordinate a DatePicker + ColorPicker pair inside a GlassEffectContainer.
+pub fn container_sync_date_picker_and_color_picker(
+    mut c: GlassEffectContainer,
+    mut dp: vitro_spike.date_picker.DatePickerState,
+    mut cp: vitro_spike.color_picker.ColorPickerState,
+    union_id_dp: i32,
+    union_id_cp: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let (dx, dy, dw, dh) = vitro_spike.date_picker.date_picker_bounds(dp)
+    let (cx, cy, cw, ch) = vitro_spike.color_picker.color_picker_bounds(cp)
+    let dist = rect_edge_distance(
+        dx + dw * 0.5, dy + dh * 0.5, dw * 0.5, dh * 0.5,
+        cx + cw * 0.5, cy + ch * 0.5, cw * 0.5, ch * 0.5,
+    )
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_dp,
+        union_id_cp,
+    )
+    let target_k: f32 = if !env.reduce_motion { raw_k } else { 0.0 }
+
+    dp.group_id = c.cfg.group_id
+    cp.group_id = c.cfg.group_id
+    dp.union_id = union_id_dp
+    cp.union_id = union_id_cp
+    dp.in_group = target_k > 0.5
+    cp.in_group = target_k > 0.5
+    dp.smooth_min_k = target_k
+    cp.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut dp.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut cp.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut dp.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut cp.merge_spring, target_k)
+
+    let (ddx, ddy, ddw, ddh) = vitro_spike.date_picker.date_picker_damage_rect(dp)
+    let (cdx, cdy, cdw, cdh) = vitro_spike.color_picker.color_picker_damage_rect(cp)
+    container_accumulate_bounds(mut c, ddx, ddy, ddw, ddh, vitro_spike.date_picker.is_date_picker_animating(dp))
+    container_accumulate_bounds(mut c, cdx, cdy, cdw, cdh, vitro_spike.color_picker.is_color_picker_animating(cp))
+    target_k
+}
+
+// Catalog Round 6 Stage 1 (#23 + #32a): Coordinate a NavigationStack + Picker pair inside a GlassEffectContainer.
+pub fn container_sync_navigation_stack_and_picker(
+    mut c: GlassEffectContainer,
+    mut ns: vitro_spike.navigation_stack.NavigationStackState,
+    mut pk: vitro_spike.picker.PickerState,
+    union_id_ns: i32,
+    union_id_pk: i32,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) -> f32 {
+    let (nx, ny, nw, nh) = vitro_spike.navigation_stack.nav_stack_bounds(ns)
+    let (px, py, pw, ph) = vitro_spike.picker.picker_bounds(pk)
+    let dist = rect_edge_distance(
+        nx + nw * 0.5, ny + nh * 0.5, nw * 0.5, nh * 0.5,
+        px + pw * 0.5, py + ph * 0.5, pw * 0.5, ph * 0.5,
+    )
+    let raw_k = container_compute_smooth_min_k(
+        dist,
+        c.cfg.spacing_px,
+        c.cfg.max_smooth_min_k,
+        union_id_ns,
+        union_id_pk,
+    )
+    let target_k: f32 = if !env.reduce_motion { raw_k } else { 0.0 }
+
+    ns.group_id = c.cfg.group_id
+    pk.group_id = c.cfg.group_id
+    ns.union_id = union_id_ns
+    pk.union_id = union_id_pk
+    ns.in_group = target_k > 0.5
+    pk.in_group = target_k > 0.5
+    ns.smooth_min_k = target_k
+    pk.smooth_min_k = target_k
+
+    vitro_spike.spring.retune_accessible(mut ns.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut pk.merge_spring, c.cfg.morph_duration_sec, c.cfg.morph_bounce, env.reduce_motion)
+    vitro_spike.spring.retarget(mut ns.merge_spring, target_k)
+    vitro_spike.spring.retarget(mut pk.merge_spring, target_k)
+
+    let (ndx, ndy, ndw, ndh) = vitro_spike.navigation_stack.nav_stack_damage_rect(ns)
+    let (pdx, pdy, pdw, pdh) = vitro_spike.picker.picker_damage_rect(pk)
+    container_accumulate_bounds(mut c, ndx, ndy, ndw, ndh, vitro_spike.navigation_stack.is_nav_stack_animating(ns))
+    container_accumulate_bounds(mut c, pdx, pdy, pdw, pdh, vitro_spike.picker.is_picker_animating(pk))
+    target_k
+}

@@ -1,0 +1,725 @@
+namespace vitro_spike.solid_badge
+
+// Component #31 (Catalog #16a Solid Twin): SolidBadge (Catalog Round 1, Stage 4)
+// Separate macOS Sequoia (macOS 15) / iOS 18 opaque .badge(...) twin:
+// - 100% opaque Sequoia / iOS 18 style across 4 semantic variants:
+//   Default, Elevated (elevation shadow), Prominent (stronger hairline + shadow), Plain (borderless flat).
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO LENS_ROLE refraction,
+//   ZERO backdrop blur/dispersion/GlassEffectContainer liquid necking, ZERO pointer shimmer.
+// - 3 badge kinds: Count (numeric pill with 99+ cap & auto-hide at 0), Dot (status pip), Text (short tag pill).
+// - 6 SwiftUI BadgeProminence & HIG semantic roles:
+//   Standard (Apple Red), Increased (High-Attention Crimson), Decreased (Neutral Sequoia gray),
+//   Accent (System Blue), Success (System Green), Warning (System Orange).
+// - 3 HIG size tiers (Small 16px, Regular 20px, Large 24px), opaque Sequoia cutout ring for icon/avatar overlays.
+// - Overlay anchoring helper (TopTrailing/TopLeading/BottomTrailing/BottomLeading/Inline) with RTL mirroring.
+// - Bouncy spring pop on appear / count increment (preset_badge_pop), optional status pulse (suppressed under Reduce Motion).
+// - Full SolidAppearanceEnv accessibility, window_active desaturation, & 50-prop (10-group) EditorProps + JSON bridge.
+
+pub const SOLID_BADGE_COUNT: i32 = 0
+pub const SOLID_BADGE_DOT: i32 = 1
+pub const SOLID_BADGE_TEXT: i32 = 2
+
+pub const SOLID_BADGE_ROLE_STANDARD: i32 = 0
+pub const SOLID_BADGE_ROLE_INCREASED: i32 = 1
+pub const SOLID_BADGE_ROLE_DECREASED: i32 = 2
+pub const SOLID_BADGE_ROLE_ACCENT: i32 = 3
+pub const SOLID_BADGE_ROLE_SUCCESS: i32 = 4
+pub const SOLID_BADGE_ROLE_WARNING: i32 = 5
+
+pub const SOLID_BADGE_SIZE_SMALL: i32 = 0
+pub const SOLID_BADGE_SIZE_REGULAR: i32 = 1
+pub const SOLID_BADGE_SIZE_LARGE: i32 = 2
+
+pub const SOLID_ANCHOR_TOP_TRAILING: i32 = 0
+pub const SOLID_ANCHOR_TOP_LEADING: i32 = 1
+pub const SOLID_ANCHOR_BOTTOM_TRAILING: i32 = 2
+pub const SOLID_ANCHOR_BOTTOM_LEADING: i32 = 3
+pub const SOLID_ANCHOR_INLINE: i32 = 4
+
+pub const MAX_SOLID_BADGE_TEXT_WIDTH_PX: f32 = 180.0
+
+pub struct SolidBadgeState {
+    pub id: str,
+    pub text: str,
+    pub x: f32,
+    pub y: f32,
+    pub kind: i32,
+    pub role: i32,
+    pub size_tier: i32,
+    pub min_width_px: f32,
+    pub height_px: f32,
+    pub dot_diameter_px: f32,
+    pub padding_x_px: f32,
+    pub cutout_border_px: f32,
+    pub count: i32,
+    pub max_count: i32,
+    pub show_zero: bool,
+    pub anchor: i32,
+    pub offset_x_px: f32,
+    pub offset_y_px: f32,
+    pub rtl: bool,
+    pub window_active: bool,
+    pub solid_variant: i32,
+    pub solid_enabled: bool,
+    pub border_width_px: f32,
+    pub border_opacity: f32,
+    pub top_highlight_alpha: f32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub font_family: i32,
+    pub text_scale: f32,
+    pub visible: bool,
+    pub pulsing: bool,
+    pub disabled: bool,
+    pub hovered: bool,
+    pub scale_spring: vitro_spike.spring.Spring1D,
+    pub pulse_spring: vitro_spike.spring.Spring1D,
+    pub pulse_phase: f32,
+    pub env: vitro_spike.solid_material.SolidAppearanceEnv,
+}
+
+fn clamp_sb_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn max_sb_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn format_sb_i32(val: i32) -> str {
+    let digits: str = "0123456789"
+    if val <= 0 {
+        return "0"
+    }
+    let n = val
+    let out: str = ""
+    while n > 0 {
+        let d = (n % 10).to_u64()
+        let ch = digits[d..d + 1].clone()
+        out = "${ch}${out}"
+        n = n / 10
+    }
+    out
+}
+
+pub fn solid_badge_format_count(count: i32, max_count: i32) -> str {
+    let cap = if max_count < 9 { 9 } else { max_count }
+    let c = if count < 0 { 0 } else { count }
+    if c > cap {
+        let s = format_sb_i32(cap)
+        "${s}+"
+    } else {
+        format_sb_i32(c)
+    }
+}
+
+pub fn solid_badge_tier_height(size_tier: i32) -> f32 {
+    match size_tier {
+        0 => 16.0,
+        2 => 24.0,
+        _ => 20.0,
+    }
+}
+
+pub fn solid_badge_tier_dot_diameter(size_tier: i32) -> f32 {
+    match size_tier {
+        0 => 8.0,
+        2 => 12.0,
+        _ => 10.0,
+    }
+}
+
+pub fn solid_badge_tier_text_scale(size_tier: i32) -> f32 {
+    match size_tier {
+        0 => 0.78,
+        2 => 1.04,
+        _ => 0.90,
+    }
+}
+
+pub fn solid_badge_is_effectively_visible(b: SolidBadgeState) -> bool {
+    if !b.visible {
+        return false
+    }
+    if b.kind == SOLID_BADGE_COUNT && b.count <= 0 && !b.show_zero {
+        return false
+    }
+    if b.kind == SOLID_BADGE_TEXT && b.text.len() == 0 {
+        return false
+    }
+    true
+}
+
+pub fn solid_badge_display_label(b: SolidBadgeState) -> str {
+    if b.kind == SOLID_BADGE_DOT {
+        ""
+    } else if b.kind == SOLID_BADGE_COUNT {
+        solid_badge_format_count(b.count, b.max_count)
+    } else {
+        b.text.clone()
+    }
+}
+
+pub fn effective_solid_badge_bounds(b: SolidBadgeState) -> (f32, f32) {
+    if b.kind == SOLID_BADGE_DOT {
+        let d = clamp_sb_f32(b.dot_diameter_px, 6.0, 20.0)
+        return (d, d)
+    }
+    let h = clamp_sb_f32(b.height_px, 12.0, 36.0)
+    let lbl = solid_badge_display_label(b)
+    let tw = vitro_spike.font_metrics.measure_text_width_for(b.font_family, b.text_scale, lbl)
+    let pad = clamp_sb_f32(b.padding_x_px, 2.0, 16.0)
+    let min_w = max_sb_f32(b.min_width_px, h)
+    let raw_w = max_sb_f32(min_w, tw + pad * 2.0)
+    let w = if b.kind == SOLID_BADGE_TEXT && raw_w > MAX_SOLID_BADGE_TEXT_WIDTH_PX { MAX_SOLID_BADGE_TEXT_WIDTH_PX } else { raw_w }
+    (w, h)
+}
+
+pub fn solid_badge_compute_anchored_pos(
+    host_x: f32,
+    host_y: f32,
+    host_w: f32,
+    host_h: f32,
+    badge_w: f32,
+    badge_h: f32,
+    anchor: i32,
+    offset_x: f32,
+    offset_y: f32,
+    rtl: bool,
+) -> (f32, f32) {
+    let eff_anchor: i32 = if !rtl {
+        anchor
+    } else {
+        match anchor {
+            0 => SOLID_ANCHOR_TOP_LEADING,
+            1 => SOLID_ANCHOR_TOP_TRAILING,
+            2 => SOLID_ANCHOR_BOTTOM_LEADING,
+            3 => SOLID_ANCHOR_BOTTOM_TRAILING,
+            _ => SOLID_ANCHOR_INLINE,
+        }
+    }
+    let eff_ox: f32 = if rtl { 0.0 - offset_x } else { offset_x }
+    match eff_anchor {
+        0 => (host_x + host_w - badge_w * 0.68 + eff_ox, host_y - badge_h * 0.32 + offset_y),
+        1 => (host_x - badge_w * 0.32 + eff_ox, host_y - badge_h * 0.32 + offset_y),
+        2 => (host_x + host_w - badge_w * 0.68 + eff_ox, host_y + host_h - badge_h * 0.68 + offset_y),
+        3 => (host_x - badge_w * 0.32 + eff_ox, host_y + host_h - badge_h * 0.68 + offset_y),
+        _ => (host_x + eff_ox, host_y + (host_h - badge_h) * 0.5 + offset_y),
+    }
+}
+
+pub fn is_solid_badge_animating(b: SolidBadgeState) -> bool {
+    if b.pulsing && solid_badge_is_effectively_visible(b) && !b.disabled && !b.env.reduce_motion {
+        return true
+    }
+    if vitro_spike.spring.is_moving(b.scale_spring) { return true }
+    if vitro_spike.spring.is_moving(b.pulse_spring) { return true }
+    false
+}
+
+pub fn solid_badge_damage_rect(b: SolidBadgeState) -> (f32, f32, f32, f32) {
+    solid_badge_damage_rect_with_pad(b, 12.0)
+}
+
+pub fn solid_badge_damage_rect_with_pad(b: SolidBadgeState, damage_pad_px: f32) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_solid_badge_bounds(b)
+    let cutout_pad = clamp_sb_f32(b.cutout_border_px, 0.0, 4.0)
+    let pulse_pad: f32 = if b.pulsing && solid_badge_is_effectively_visible(b) && !b.disabled && !b.env.reduce_motion { 8.0 } else { 0.0 }
+    let sc = clamp_sb_f32(b.scale_spring.value, 1.0, 1.35)
+    let over_x = (ew * (sc - 1.0)) * 0.5
+    let over_y = (eh * (sc - 1.0)) * 0.5
+    let base_pad = clamp_sb_f32(damage_pad_px, 4.0, 32.0) + cutout_pad + pulse_pad
+    (b.x - base_pad - over_x, b.y - base_pad - over_y, ew + (base_pad + over_x) * 2.0, eh + (base_pad + over_y) * 2.0)
+}
+
+pub fn solid_badge_new(
+    id: str,
+    kind: i32,
+    role: i32,
+    size_tier: i32,
+    count: i32,
+    text: str,
+    x: f32,
+    y: f32,
+) -> SolidBadgeState {
+    let h = solid_badge_tier_height(size_tier)
+    let d = solid_badge_tier_dot_diameter(size_tier)
+    let ts = solid_badge_tier_text_scale(size_tier)
+    let init_vis: f32 = if kind == SOLID_BADGE_COUNT && count <= 0 { 0.0 } else { 1.0 }
+    SolidBadgeState {
+        id: id.clone(),
+        text: text.clone(),
+        x: x,
+        y: y,
+        kind: kind,
+        role: role,
+        size_tier: size_tier,
+        min_width_px: h,
+        height_px: h,
+        dot_diameter_px: d,
+        padding_x_px: 6.0,
+        cutout_border_px: 1.5,
+        count: if count < 0 { 0 } else { count },
+        max_count: 99,
+        show_zero: false,
+        anchor: SOLID_ANCHOR_TOP_TRAILING,
+        offset_x_px: 0.0,
+        offset_y_px: 0.0,
+        rtl: false,
+        window_active: true,
+        solid_variant: vitro_spike.solid_material.SOLID_BADGE_DEFAULT,
+        solid_enabled: true,
+        border_width_px: 1.0,
+        border_opacity: 0.16,
+        top_highlight_alpha: 0.10,
+        use_custom_tint: false,
+        tint_r: vitro_spike.solid_material.DESTRUCTIVE_DARK_R,
+        tint_g: vitro_spike.solid_material.DESTRUCTIVE_DARK_G,
+        tint_b: vitro_spike.solid_material.DESTRUCTIVE_DARK_B,
+        font_family: 0,
+        text_scale: ts,
+        visible: true,
+        pulsing: false,
+        disabled: false,
+        hovered: false,
+        scale_spring: vitro_spike.spring.preset_badge_pop(init_vis),
+        pulse_spring: vitro_spike.spring.preset_badge_pulse(0.0),
+        pulse_phase: 0.0,
+        env: vitro_spike.solid_material.default_solid_env(),
+    }
+}
+
+pub fn set_solid_badge_env(mut b: SolidBadgeState, env: vitro_spike.solid_material.SolidAppearanceEnv) {
+    b.env = env
+}
+
+pub fn set_solid_badge_variant(mut b: SolidBadgeState, variant: i32) {
+    b.solid_variant = variant
+}
+
+pub fn set_solid_badge_window_active(mut b: SolidBadgeState, active: bool) {
+    b.window_active = active
+}
+
+pub fn solid_badge_set_count(mut b: SolidBadgeState, new_count: i32) {
+    let clamped = if new_count < 0 { 0 } else { new_count }
+    let changed = clamped != b.count
+    b.count = clamped
+    let vis = solid_badge_is_effectively_visible(b)
+    if vis && changed && !b.env.reduce_motion {
+        vitro_spike.spring.retarget_with_velocity(mut b.scale_spring, 1.0, 5.5)
+    } else {
+        vitro_spike.spring.retarget(mut b.scale_spring, if vis { 1.0 } else { 0.0 })
+    }
+}
+
+pub fn solid_badge_set_text(mut b: SolidBadgeState, new_text: str) {
+    let changed = new_text != b.text
+    b.text = new_text.clone()
+    let vis = solid_badge_is_effectively_visible(b)
+    if vis && changed && !b.env.reduce_motion {
+        vitro_spike.spring.retarget_with_velocity(mut b.scale_spring, 1.0, 4.8)
+    } else {
+        vitro_spike.spring.retarget(mut b.scale_spring, if vis { 1.0 } else { 0.0 })
+    }
+}
+
+pub fn solid_badge_attach_to_rect(mut b: SolidBadgeState, host_x: f32, host_y: f32, host_w: f32, host_h: f32) {
+    let (bw, bh) = effective_solid_badge_bounds(b)
+    let (ax, ay) = solid_badge_compute_anchored_pos(
+        host_x, host_y, host_w, host_h, bw, bh, b.anchor, b.offset_x_px, b.offset_y_px, b.rtl,
+    )
+    b.x = ax
+    b.y = ay
+}
+
+pub fn update_solid_badge_env(
+    mut b: SolidBadgeState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) {
+    b.env = env
+    vitro_spike.spring.retune_accessible(mut b.scale_spring, 0.28, 0.32, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut b.pulse_spring, 0.32, 0.12, env.reduce_motion)
+
+    let (ew, eh) = effective_solid_badge_bounds(b)
+    if b.disabled {
+        b.hovered = false
+    } else {
+        b.hovered = !ui_consumed && inp.mouse_x >= b.x && inp.mouse_x <= b.x + ew && inp.mouse_y >= b.y && inp.mouse_y <= b.y + eh
+    }
+
+    let vis = solid_badge_is_effectively_visible(b)
+    vitro_spike.spring.retarget(mut b.scale_spring, if vis { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut b.pulse_spring, if b.pulsing && vis && !b.disabled && !env.reduce_motion { 1.0 } else { 0.0 })
+
+    vitro_spike.spring.step(mut b.scale_spring, inp.dt_sec)
+    vitro_spike.spring.step(mut b.pulse_spring, inp.dt_sec)
+
+    if b.pulsing && vis && !b.disabled && !env.reduce_motion {
+        b.pulse_phase = b.pulse_phase + inp.dt_sec * 1.4
+        if b.pulse_phase >= 1.0 {
+            b.pulse_phase = b.pulse_phase - 1.0
+        }
+    } else {
+        b.pulse_phase = 0.0
+    }
+}
+
+pub fn update_solid_badge(
+    mut b: SolidBadgeState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+) {
+    let env = b.env
+    update_solid_badge_env(mut b, inp, ui_consumed, env)
+}
+
+fn draw_solid_badge_internal(
+    b: SolidBadgeState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+    shadow_enabled: bool,
+    shadow_ambient_opacity: f32,
+    shadow_ambient_spread_px: f32,
+    shadow_ambient_offset_y_px: f32,
+    shadow_contact_opacity: f32,
+    shadow_contact_offset_y_px: f32,
+) needs { vitro_spike.host.VitroHost } {
+    let sc = clamp_sb_f32(b.scale_spring.value, 0.0, 1.35)
+    if sc <= 0.02 {
+        return
+    }
+    let (base_w, base_h) = effective_solid_badge_bounds(b)
+    vitro_spike.meta.register_node(mut reg, b.id, "SolidBadge", b.x, b.y, base_w, base_h)
+
+    let cx = b.x + base_w * 0.5
+    let cy = b.y + base_h * 0.5
+    let draw_w = base_w * sc
+    let draw_h = base_h * sc
+    let draw_x = cx - draw_w * 0.5
+    let draw_y = cy - draw_h * 0.5
+    let rad = draw_h * 0.5
+    let dis_scale: f32 = if b.disabled { 0.55 } else { 1.0 }
+    let hover_v: f32 = if b.hovered && !b.disabled { 1.0 } else { 0.0 }
+
+    let tok = vitro_spike.solid_material.resolve_solid_badge_tokens(
+        b.solid_variant,
+        b.role,
+        b.use_custom_tint,
+        b.tint_r,
+        b.tint_g,
+        b.tint_b,
+        b.border_width_px,
+        b.border_opacity,
+        b.top_highlight_alpha,
+        b.window_active,
+        b.disabled,
+        env,
+    )
+
+    // Concentric status pulse ring (suppressed under Reduce Motion or idle)
+    if b.pulse_spring.value > 0.02 && !env.reduce_motion && !b.disabled {
+        let expand = b.pulse_phase * 8.0
+        let pulse_a = (1.0 - b.pulse_phase) * 0.40 * b.pulse_spring.value
+        if pulse_a > 0.01 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: draw_x - expand,
+                y: draw_y - expand,
+                w: draw_w + expand * 2.0,
+                h: draw_h + expand * 2.0,
+                radius: rad + expand,
+                r: tok.fill_r, g: tok.fill_g, b: tok.fill_b, a: pulse_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // Opaque Sequoia cutout border ring (cleanly separates overlaid badges from avatars/icons)
+    let cutout = clamp_sb_f32(b.cutout_border_px, 0.0, 4.0)
+    if cutout > 0.1 {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: draw_x - cutout,
+            y: draw_y - cutout,
+            w: draw_w + cutout * 2.0,
+            h: draw_h + cutout * 2.0,
+            radius: rad + cutout,
+            r: tok.cutout_r, g: tok.cutout_g, b: tok.cutout_b, a: tok.cutout_a * dis_scale,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // Increased prominence crisp Sequoia outer attention ring (non-glass)
+    if b.role == SOLID_BADGE_ROLE_INCREASED && !b.disabled {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: draw_x - 2.0, y: draw_y - 2.0, w: draw_w + 4.0, h: draw_h + 4.0, radius: rad + 2.0,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.5, br: tok.fill_r, bg: tok.fill_g, bb: tok.fill_b, ba: 0.45 * dis_scale,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // Optional two-layer Sequoia elevation + contact shadow
+    if b.solid_enabled && shadow_enabled && tok.has_shadow {
+        vitro_spike.solid_material.push_solid_shadow_tuned(
+            draw_x, draw_y, draw_w, draw_h, rad, hover_v * 0.5, 0.0, b.disabled, env,
+            true, shadow_ambient_opacity, shadow_ambient_spread_px, shadow_ambient_offset_y_px,
+            shadow_contact_opacity, shadow_contact_offset_y_px,
+        )
+    }
+
+    // 100% opaque Sequoia badge pill body + hairline border
+    let eff_bpx: f32 = if b.solid_enabled { tok.border_px } else { 0.0 }
+    let eff_ba: f32 = if b.solid_enabled { tok.border_a } else { 0.0 }
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: draw_x, y: draw_y, w: draw_w, h: draw_h, radius: rad,
+        r: tok.fill_r, g: tok.fill_g, b: tok.fill_b, a: tok.fill_a * dis_scale,
+        border_px: eff_bpx,
+        br: tok.border_r, bg: tok.border_g, bb: tok.border_b, ba: eff_ba * dis_scale,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    // Subtle macOS Sequoia 1px top inner highlight (crisp flat bevel, vibrancy-free)
+    if b.solid_enabled && !b.disabled && tok.top_highlight_a > 0.006 && draw_w > 10.0 && b.kind != SOLID_BADGE_DOT {
+        let inset = clamp_sb_f32(rad * 0.65, 2.0, draw_w * 0.28)
+        let hl_w = max_sb_f32(draw_w - inset * 2.0, 2.0)
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: draw_x + (draw_w - hl_w) * 0.5,
+            y: draw_y + 1.0,
+            w: hl_w,
+            h: 1.0,
+            radius: 0.5,
+            r: 1.0, g: 1.0, b: 1.0, a: tok.top_highlight_a * dis_scale,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // Badge count or text label (Dot has no text) with WCAG luminance-safe ink
+    if b.kind != SOLID_BADGE_DOT {
+        let raw_lbl = solid_badge_display_label(b)
+        if raw_lbl.len() > 0 {
+            let eff_sc = clamp_sb_f32(b.text_scale * sc, 0.55, 1.8)
+            let pad_x = clamp_sb_f32(b.padding_x_px, 2.0, 16.0) * sc
+            let max_lbl_w = max_sb_f32(draw_w - pad_x * 1.6, 12.0)
+            let lbl = if b.kind == SOLID_BADGE_TEXT {
+                vitro_spike.font_metrics.truncate_text_for(b.font_family, eff_sc, raw_lbl, max_lbl_w)
+            } else {
+                raw_lbl
+            }
+            let tw = vitro_spike.font_metrics.measure_text_width_for(b.font_family, eff_sc, lbl)
+            let ch = vitro_spike.font_metrics.text_cap_height_for(b.font_family, eff_sc)
+            let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(b.font_family, eff_sc)
+            let tx = cx - tw * 0.5
+            let ty = cy - ch * 0.5 + opt_y
+            vitro_spike.host.draw_text(tx, ty, eff_sc, lbl, tok.fg_r, tok.fg_g, tok.fg_b, 0.98 * dis_scale)
+        }
+    }
+}
+
+pub fn draw_solid_badge_env(
+    b: SolidBadgeState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+    env: vitro_spike.solid_material.SolidAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_badge_internal(b, mut reg, env, true, 0.08, 1.8, 2.0, 0.12, 0.8)
+}
+
+pub fn draw_solid_badge(
+    b: SolidBadgeState,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_solid_badge_env(b, mut reg, b.env)
+}
+
+// --- Unity-Style Editor Property Bridge (50 props, 10 groups) ---
+
+pub fn solid_badge_from_editor_props(id: str, ep: vitro_spike.meta.SolidBadgeEditorProps) -> SolidBadgeState {
+    let st = solid_badge_new(id, ep.kind, ep.role, ep.size_tier, ep.count, ep.text, ep.x, ep.y)
+    solid_badge_apply_editor_props(mut st, ep)
+    st
+}
+
+pub fn solid_badge_to_editor_props(b: SolidBadgeState) -> vitro_spike.meta.SolidBadgeEditorProps {
+    let out = vitro_spike.meta.default_solid_badge_editor_props()
+    out.kind = b.kind
+    out.size_tier = b.size_tier
+    out.min_width_px = b.min_width_px
+    out.height_px = b.height_px
+    out.dot_diameter_px = b.dot_diameter_px
+    out.padding_x_px = b.padding_x_px
+    out.cutout_border_px = b.cutout_border_px
+    out.count = b.count
+    out.max_count = b.max_count
+    out.show_zero = b.show_zero
+    out.anchor = b.anchor
+    out.offset_x_px = b.offset_x_px
+    out.offset_y_px = b.offset_y_px
+    out.rtl = b.rtl
+    out.window_active = b.window_active
+    out.solid_variant = b.solid_variant
+    out.solid_enabled = b.solid_enabled
+    out.border_width_px = b.border_width_px
+    out.border_opacity = b.border_opacity
+    out.top_highlight_alpha = b.top_highlight_alpha
+    out.role = b.role
+    out.use_custom_tint = b.use_custom_tint
+    out.tint_r = b.tint_r
+    out.tint_g = b.tint_g
+    out.tint_b = b.tint_b
+    out.text = b.text.clone()
+    out.font_family = b.font_family
+    out.text_scale = b.text_scale
+    out.visible = b.visible
+    out.pulsing = b.pulsing
+    out.disabled = b.disabled
+    out.hovered = b.hovered
+    out.backdrop_luma = b.env.backdrop_luma
+    out.reduce_transparency = b.env.reduce_transparency
+    out.increase_contrast = b.env.increase_contrast
+    out.reduce_motion = b.env.reduce_motion
+    out.x = b.x
+    out.y = b.y
+    out
+}
+
+pub fn solid_badge_apply_editor_props(mut b: SolidBadgeState, ep: vitro_spike.meta.SolidBadgeEditorProps) {
+    b.kind = ep.kind
+    b.size_tier = ep.size_tier
+    b.min_width_px = clamp_sb_f32(ep.min_width_px, 12.0, 64.0)
+    b.height_px = clamp_sb_f32(ep.height_px, 12.0, 36.0)
+    b.dot_diameter_px = clamp_sb_f32(ep.dot_diameter_px, 6.0, 20.0)
+    b.padding_x_px = clamp_sb_f32(ep.padding_x_px, 2.0, 16.0)
+    b.cutout_border_px = clamp_sb_f32(ep.cutout_border_px, 0.0, 4.0)
+    b.count = if ep.count < 0 { 0 } else { ep.count }
+    b.max_count = if ep.max_count < 9 { 9 } else { ep.max_count }
+    b.show_zero = ep.show_zero
+    b.anchor = ep.anchor
+    b.offset_x_px = clamp_sb_f32(ep.offset_x_px, -32.0, 32.0)
+    b.offset_y_px = clamp_sb_f32(ep.offset_y_px, -32.0, 32.0)
+    b.rtl = ep.rtl
+    b.window_active = ep.window_active
+    b.solid_variant = ep.solid_variant
+    b.solid_enabled = ep.solid_enabled
+    b.border_width_px = clamp_sb_f32(ep.border_width_px, 0.0, 4.0)
+    b.border_opacity = clamp_sb_f32(ep.border_opacity, 0.0, 1.0)
+    b.top_highlight_alpha = clamp_sb_f32(ep.top_highlight_alpha, 0.0, 0.35)
+    b.role = ep.role
+    b.use_custom_tint = ep.use_custom_tint
+    b.tint_r = clamp_sb_f32(ep.tint_r, 0.0, 1.0)
+    b.tint_g = clamp_sb_f32(ep.tint_g, 0.0, 1.0)
+    b.tint_b = clamp_sb_f32(ep.tint_b, 0.0, 1.0)
+    b.text = ep.text.clone()
+    b.font_family = ep.font_family
+    b.text_scale = clamp_sb_f32(ep.text_scale, 0.55, 1.8)
+    b.visible = ep.visible
+    b.pulsing = ep.pulsing
+    b.disabled = ep.disabled
+    b.hovered = ep.hovered
+    b.x = ep.x
+    b.y = ep.y
+    b.env = vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_sb_f32(ep.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: ep.reduce_transparency,
+        increase_contrast: ep.increase_contrast,
+        reduce_motion: ep.reduce_motion,
+    }
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut b.scale_spring, ep.pop_spring_duration, ep.pop_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut b.pulse_spring, ep.pulse_spring_duration, ep.pulse_spring_bounce, ep.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut b.scale_spring, 0.28, 0.32, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut b.pulse_spring, 0.32, 0.12, ep.reduce_motion)
+    }
+    let vis = solid_badge_is_effectively_visible(b)
+    vitro_spike.spring.retarget(mut b.scale_spring, if vis { 1.0 } else { 0.0 })
+}
+
+pub fn solid_badge_update_with_editor_props(
+    mut b: SolidBadgeState,
+    inp: vitro_spike.host.VitroInput,
+    ui_consumed: bool,
+    ep: vitro_spike.meta.SolidBadgeEditorProps,
+) {
+    let env = vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_sb_f32(ep.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: ep.reduce_transparency,
+        increase_contrast: ep.increase_contrast,
+        reduce_motion: ep.reduce_motion,
+    }
+    b.env = env
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut b.scale_spring, ep.pop_spring_duration, ep.pop_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut b.pulse_spring, ep.pulse_spring_duration, ep.pulse_spring_bounce, env.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut b.scale_spring, 0.28, 0.32, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut b.pulse_spring, 0.32, 0.12, env.reduce_motion)
+    }
+    update_solid_badge_env(mut b, inp, ui_consumed, env)
+    if !b.disabled && ep.hovered {
+        b.hovered = true
+    }
+}
+
+pub fn solid_badge_draw_with_editor_props(
+    b: SolidBadgeState,
+    ep: vitro_spike.meta.SolidBadgeEditorProps,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let env = vitro_spike.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_sb_f32(ep.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: ep.reduce_transparency,
+        increase_contrast: ep.increase_contrast,
+        reduce_motion: ep.reduce_motion,
+    }
+    draw_solid_badge_internal(
+        b, mut reg, env,
+        ep.shadow_enabled,
+        ep.shadow_ambient_opacity,
+        ep.shadow_ambient_spread_px,
+        ep.shadow_ambient_offset_y_px,
+        ep.shadow_contact_opacity,
+        ep.shadow_contact_offset_y_px,
+    )
+}
+
+pub fn solid_badge_get_editor_prop(b: SolidBadgeState, key: str) -> f32 {
+    let ep = solid_badge_to_editor_props(b)
+    vitro_spike.meta.get_solid_badge_editor_prop(ep, key)
+}
+
+pub fn solid_badge_set_editor_prop(mut b: SolidBadgeState, key: str, val: f32) -> bool {
+    let ep = solid_badge_to_editor_props(b)
+    let ok = vitro_spike.meta.set_solid_badge_editor_prop(mut ep, key, val)
+    if ok {
+        solid_badge_apply_editor_props(mut b, ep)
+    }
+    ok
+}
+
+pub fn solid_badge_get_editor_str(b: SolidBadgeState, key: str) -> str {
+    let ep = solid_badge_to_editor_props(b)
+    vitro_spike.meta.get_solid_badge_editor_str(ep, key)
+}
+
+pub fn solid_badge_set_editor_str(mut b: SolidBadgeState, key: str, val: str) -> bool {
+    let ep = solid_badge_to_editor_props(b)
+    let ok = vitro_spike.meta.set_solid_badge_editor_str(mut ep, key, val)
+    if ok {
+        solid_badge_apply_editor_props(mut b, ep)
+    }
+    ok
+}
+
+pub fn solid_badge_editor_props_json(b: SolidBadgeState) -> str {
+    vitro_spike.meta.dump_solid_badge_editor_props_json(solid_badge_to_editor_props(b))
+}
+
+pub fn solid_badge_dump_meta_json() -> str {
+    vitro_spike.meta.dump_solid_badge_meta_json()
+}
