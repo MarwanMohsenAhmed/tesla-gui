@@ -1,7 +1,6 @@
 namespace vitro_studio.meta_tests
 
-// Focused Core + Active Components (#1-#8: GlassSurface .. TextField, SearchField) Test Suite
-// Full staged-component test suite is preserved in components_staging/meta_tests_full_backup.blood.
+// Vitro Studio Core, Material Twin & Phase 7 Generic Inspector Test Suite
 
 test "main_vs_custom_glass_inheritance" {
     let main_cfg = vitro_basic_glass.material.default_glass_config()
@@ -128,12 +127,12 @@ test "sandbox_textfield_spawn_dup_delete" {
 
 test "sandbox_searchfield_spawn_dup_delete" {
     let doc = vitro_studio.sandbox.sandbox_default_doc(1440.0, 900.0)
-    assert doc.schema_version == 10
+    assert doc.schema_version == 11
     let kinds = vitro_studio.sandbox.all_component_kinds()
     assert kinds.len() == 19
-    assert kinds[8] == "SearchField"
-    assert kinds[9] == "GlassStepper"
-    assert vitro_studio.sandbox.palette_group_label(0) == "ACTIVE COMPONENTS (10)"
+    assert kinds[9] == "SearchField"
+    assert kinds[6] == "GlassStepper"
+    assert vitro_studio.sandbox.palette_group_label(vitro_studio.sandbox.PALETTE_GROUP_GLASS) == "LIQUID GLASS (10)"
 
     let nid = vitro_studio.sandbox.add_node(mut doc, "SearchField", 460.0, 680.0)
     assert nid == "search_10"
@@ -175,7 +174,7 @@ test "join_button_group_isolation_and_auto_summon" {
     assert j3 == "jbtn_10"
     let idx = vitro_studio.sandbox.find_node_index(doc, j3)
     assert idx >= 0
-    doc.nodes[idx.to_u64()].join_props.group_id = 2
+    vitro_studio.sandbox.set_join_group_id(mut doc.nodes[idx.to_u64()], 2)
     vitro_studio.sandbox.ensure_button_groups(mut doc)
 
     // ButtonGroup (2) auto-summoned, completely isolated GPU ID from ButtonGroup (1)!
@@ -846,8 +845,8 @@ test "phase6_vitro_ui_hot_swap_preserves_core_state_all_9_twins" {
 test "phase6_studio_palette_solid_variants_spawn_dup_delete" {
     let kinds = vitro_studio.sandbox.all_component_kinds()
     assert kinds.len() == 19
-    assert vitro_studio.sandbox.palette_group_label(3) == "SOLID CORE (9)"
-    let solid_idxs = vitro_studio.sandbox.component_kind_indices_in_group(3)
+    assert vitro_studio.sandbox.palette_group_label(vitro_studio.sandbox.PALETTE_GROUP_SOLID) == "SOLID SEQUOIA (9)"
+    let solid_idxs = vitro_studio.sandbox.component_kind_indices_in_group(vitro_studio.sandbox.PALETTE_GROUP_SOLID)
     assert solid_idxs.len() == 9
 
     let doc = vitro_studio.sandbox.sandbox_default_doc(1440.0, 900.0)
@@ -860,4 +859,112 @@ test "phase6_studio_palette_solid_variants_spawn_dup_delete" {
     assert doc.nodes.len() == base_len + 2
     assert vitro_studio.sandbox.delete_node(mut doc, dup)
     assert doc.nodes.len() == base_len + 1
+}
+
+// ============================================================================
+// Phase 7: Generic ComponentMeta Inspector, props_json SandboxNode & Palette
+// ============================================================================
+
+test "phase7_sandbox_node_props_json_round_trip" {
+    let gbtn = vitro_studio.sandbox.make_node_of_kind("gbtn_p7", "GlassButton", 120.0, 140.0)
+    assert gbtn.props_json.len() > 2
+    assert vitro_studio.sandbox.set_node_prop(mut gbtn, "corner_radius", 22.0)
+    assert vitro_studio.sandbox.get_node_prop(gbtn, "corner_radius") == 22.0
+    assert vitro_studio.sandbox.set_node_str(mut gbtn, "label", "Deploy")
+    assert vitro_studio.sandbox.get_node_str(gbtn, "label") == "Deploy"
+
+    let sbtn = vitro_studio.sandbox.make_node_of_kind("sbtn_p7", "SolidButton", 240.0, 140.0)
+    assert sbtn.props_json.len() > 2
+    assert vitro_studio.sandbox.set_node_prop(mut sbtn, "disabled", 1.0)
+    assert vitro_studio.sandbox.get_node_prop(sbtn, "disabled") == 1.0
+    assert vitro_studio.sandbox.set_node_str(mut sbtn, "label", "Confirm")
+    assert vitro_studio.sandbox.get_node_str(sbtn, "label") == "Confirm"
+
+    let doc = vitro_studio.sandbox.sandbox_default_doc(1440.0, 900.0)
+    assert doc.schema_version == 11
+    let encoded = std.json.encode(doc)
+    let decoded = std.json.decode<vitro_studio.sandbox.SandboxDocument>(encoded) catch { _ => vitro_studio.sandbox.sandbox_default_doc(800.0, 600.0) }
+    assert decoded.schema_version == 11
+    assert decoded.nodes.len() == doc.nodes.len()
+    assert decoded.nodes[0].props_json.len() > 2
+}
+
+test "phase7_generic_inspector_meta_dispatch_and_component_11" {
+    // Every palette component kind + ButtonGroup resolves to a populated ComponentMeta
+    let kinds = vitro_studio.sandbox.all_component_kinds()
+    assert kinds.len() == 19
+    for i in 0..kinds.len() {
+        let m = vitro_studio.sandbox.meta_for_kind(kinds[i])
+        assert m.props.len() > 0
+        assert vitro_studio.inspector.inspector_group_count(m) >= 1
+    }
+    let bg_meta = vitro_studio.sandbox.meta_for_kind("ButtonGroup")
+    assert bg_meta.props.len() > 0
+    assert vitro_studio.inspector.inspector_group_count(bg_meta) >= 1
+
+    // Synthetic Component #11: proves inspector.blood handles a brand-new component
+    // purely from ComponentMeta with zero per-component inspector edits.
+    let g11: Vec<vitro_basic.meta_core.PropGroupMeta> = [
+        vitro_basic.meta_core.group_meta("Dial", 0, true),
+        vitro_basic.meta_core.group_meta("Style", 1, false),
+    ]
+    let p11: Vec<vitro_basic.meta_core.PropMeta> = [
+        vitro_basic.meta_core.make_prop("angle", "Angle", vitro_basic.meta_core.PROP_FLOAT, "Dial", 0, 0, 0.0, 360.0, 45.0, 1.0, "deg", "", "", "Dial angle", false),
+        vitro_basic.meta_core.make_prop("snap", "Snap Ticks", vitro_basic.meta_core.PROP_BOOL, "Dial", 0, 1, 0.0, 1.0, 1.0, 1.0, "", "", "", "Snap to ticks", false),
+        vitro_basic.meta_core.make_prop("mode", "Mode", vitro_basic.meta_core.PROP_ENUM, "Style", 1, 0, 0.0, 2.0, 0.0, 1.0, "", "", "Linear|Log|Detent", "Curve mode", false),
+        vitro_basic.meta_core.make_prop("palette", "Palette", vitro_basic.meta_core.PROP_ENUM, "Style", 1, 1, 0.0, 4.0, 0.0, 1.0, "", "", "A|B|C|D|E", "5-option cycle", false),
+        vitro_basic.meta_core.make_prop("caption", "Caption", vitro_basic.meta_core.PROP_STRING, "Style", 1, 2, 0.0, 0.0, 0.0, 0.0, "", "Gain", "", "Caption text", false),
+    ]
+    let meta11 = vitro_basic.meta_core.ComponentMeta {
+        id: "future_dial",
+        display_name: "FutureDial",
+        tier: "control",
+        glass_role: "interactive",
+        slot_rule: "self_contained",
+        groups: move g11,
+        props: move p11,
+    }
+    assert vitro_studio.inspector.inspector_group_count(meta11) == 2
+    assert vitro_studio.inspector.inspector_group_name(meta11, 0) == "Dial"
+    assert vitro_studio.inspector.inspector_group_name(meta11, 1) == "Style"
+    assert vitro_studio.inspector.collect_group_prop_indices(meta11, "Dial").len() == 2
+    assert vitro_studio.inspector.collect_group_prop_indices(meta11, "Style").len() == 3
+    assert vitro_studio.inspector.inspector_control_kind_for_prop(meta11.props[0]) == "slider_float"
+    assert vitro_studio.inspector.inspector_control_kind_for_prop(meta11.props[1]) == "toggle"
+    assert vitro_studio.inspector.inspector_control_kind_for_prop(meta11.props[2]) == "segmented"
+    assert vitro_studio.inspector.inspector_control_kind_for_prop(meta11.props[3]) == "cycle"
+    assert vitro_studio.inspector.inspector_control_kind_for_prop(meta11.props[4]) == "string_badge"
+    assert vitro_studio.inspector.split_enum_options("Linear|Log|Detent").len() == 3
+}
+
+test "phase7_organized_glass_solid_palette_zero_empty_groups" {
+    assert vitro_studio.sandbox.palette_group_count() == 3
+    let g_idx = vitro_studio.sandbox.component_kind_indices_in_group(vitro_studio.sandbox.PALETTE_GROUP_GLASS)
+    let s_idx = vitro_studio.sandbox.component_kind_indices_in_group(vitro_studio.sandbox.PALETTE_GROUP_SOLID)
+    let a_idx = vitro_studio.sandbox.component_kind_indices_in_group(vitro_studio.sandbox.PALETTE_GROUP_ALL)
+    assert g_idx.len() == 10
+    assert s_idx.len() == 9
+    assert a_idx.len() == 19
+    assert vitro_studio.sandbox.palette_group_label(vitro_studio.sandbox.PALETTE_GROUP_ALL) == "ALL COMPONENTS (19)"
+    assert vitro_studio.sandbox.kind_family_section("GlassButton") == "GLASS · CONTROLS"
+    assert vitro_studio.sandbox.kind_family_section("GlassTabBar") == "GLASS · NAVIGATION"
+    assert vitro_studio.sandbox.kind_family_section("TextField") == "GLASS · FORMS"
+    assert vitro_studio.sandbox.kind_family_section("SolidButton") == "SOLID · CONTROLS"
+    assert vitro_studio.sandbox.kind_family_section("SolidTabBar") == "SOLID · NAVIGATION"
+    assert vitro_studio.sandbox.kind_family_section("SolidSearchField") == "SOLID · FORMS"
+}
+
+test "phase7_h_hotkey_preserved" {
+    let inp_up = vitro_host.host.empty_input()
+    inp_up.char_count = 1
+    inp_up.char_0 = 72
+    assert vitro_studio.main.should_toggle_chrome_hotkey(inp_up, false)
+    assert !vitro_studio.main.should_toggle_chrome_hotkey(inp_up, true)
+
+    let inp_lo = vitro_host.host.empty_input()
+    inp_lo.char_count = 1
+    inp_lo.char_0 = 104
+    assert vitro_studio.main.should_toggle_chrome_hotkey(inp_lo, false)
+    inp_lo.key_ctrl = 1
+    assert !vitro_studio.main.should_toggle_chrome_hotkey(inp_lo, false)
 }

@@ -1,13 +1,9 @@
 namespace vitro_studio.main
 
-// Tesla / Vitro v0.9.1: Stateful Interactive Sandbox + Brief 18 Review Fixes
+// Tesla / Vitro Studio: Generic ComponentMeta Inspector + Solid Chrome
 // + Damage-Region Scissor-Clipped Redraw & GPU Budget Optimization
 
-fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
-    vitro_basic.math.clamp_f32(v, lo, hi)
-}
-
-// Owner Correction #2: Hotkey ('H' / 'h', when not typing and Ctrl is not held)
+// Hotkey ('H' / 'h', when not typing and Ctrl is not held)
 // toggles Studio chrome rendering off/on for isolated component performance measurement.
 pub fn should_toggle_chrome_hotkey(inp: vitro_host.host.VitroInput, typing_active: bool) -> bool {
     if typing_active || inp.key_ctrl != 0 {
@@ -37,9 +33,6 @@ fn compute_percentiles(samples: [f32]) -> (f32, f32) {
     (p50, p95)
 }
 
-// Legacy demo layout builders moved to components_staging/main_full_backup.blood
-// while testing components one by one (starting with Component #1: GlassSurface).
-
 // ============================================================================
 // Tesla Studio Frame Runner (shared by Interactive & Headless Verification)
 // ============================================================================
@@ -62,7 +55,6 @@ fn render_studio_frame(
     mut cfg: vitro_basic_glass.material.GlassSurfaceConfig,
     mut mcfg: vitro_basic.meta_core.MotionLensConfig,
     mut reg: vitro_basic.registry.SceneRegistry,
-    glass_meta: vitro_basic.meta_core.ComponentMeta,
     motion_meta: vitro_basic.meta_core.ComponentMeta,
     inp: vitro_host.host.VitroInput,
     fps: f32,
@@ -89,13 +81,13 @@ fn render_studio_frame(
     let out_msg: str = ""
 
     if !hide_chrome {
-        // 1. Top Solid Toolbar Chrome (TEMP placeholder — Owner Correction #1)
-        let (c_tb, m_tb) = vitro_studio.inspector.update_and_draw_studio_toolbar(mut ist, mut rt, cfg, mcfg, mut reg, inp)
+        // 1. Top Solid Toolbar Chrome
+        let (c_tb, m_tb) = vitro_studio.inspector.update_and_draw_studio_toolbar(mut ist, mut rt, mcfg, mut reg, inp)
         consumed = c_tb
         out_msg = m_tb
 
-        // 2. Left SolidSidebar (TEMP placeholder — Owner Correction #1)
-        let (c_sb, m_sb) = vitro_studio.inspector.update_and_draw_studio_sidebar(mut ist, mut rt, cfg, mcfg, mut reg, inp)
+        // 2. Left SolidSidebar (Organized Glass + Solid Palette & Scene Layers)
+        let (c_sb, m_sb) = vitro_studio.inspector.update_and_draw_studio_sidebar(mut ist, mut rt, mcfg, mut reg, inp)
         if c_sb { consumed = true }
         if m_sb.len() > 0 { out_msg = m_sb }
     }
@@ -152,8 +144,8 @@ fn render_studio_frame(
     }
 
     if !hide_chrome {
-        // 3. Right SolidInspectorPanel (TEMP placeholder — Owner Correction #1)
-        let (c_in, m_in) = vitro_studio.inspector.update_and_draw_studio_inspector(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp)
+        // 3. Right SolidInspectorPanel (Generic ComponentMeta Inspector)
+        let (c_in, m_in) = vitro_studio.inspector.update_and_draw_studio_inspector(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, inp)
         if c_in { consumed = true }
         if m_in.len() > 0 { out_msg = m_in }
     }
@@ -187,11 +179,11 @@ fn render_studio_frame(
     if m_cv.len() > 0 { out_msg = m_cv }
 
     if !hide_chrome {
-        // 5. Bottom Solid Status Bar (TEMP placeholder — Owner Correction #1)
+        // 5. Bottom Solid Status Bar
         vitro_studio.inspector.draw_studio_status_bar(
             win_w, win_h, fps, p50_ms, p95_ms, render_mode, backend_id,
             rt.doc.nodes.len(), rt.doc.selected_id.clone(), rt.preview_mode,
-            toast_msg, toast_err, cfg, mcfg, ist.font_family,
+            toast_msg, toast_err, mcfg, ist.font_family,
         )
     }
 
@@ -212,7 +204,6 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
 
     let cfg = vitro_basic_glass.material.default_glass_config()
     let mcfg = vitro_basic.meta_core.preset_motion_balanced()
-    let glass_meta = vitro_basic_glass.surface_meta.glass_surface_meta()
     let motion_meta = vitro_basic.meta_core.motion_lens_meta()
     let reg = vitro_basic.registry.registry_new()
     let ist = vitro_studio.inspector.inspector_new()
@@ -227,7 +218,6 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     inp.window_height = h
     let stats = vitro_host.host.empty_stats()
 
-    // Activate discovered photo wallpaper if present in assets/wallpapers or wallpaper-cache
     if wp.entries.len() > 0 {
         let _ = vitro_host.wallpaper.activate_wallpaper_index(mut wp, 0, true)
         ist.wallpaper_id = 4
@@ -236,13 +226,12 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
         ist.wallpaper_id = 0
         vitro_host.host.VitroHost.set_wallpaper(0)
     }
-    ist.active_tab = 3 // Show Wall tab (Randomizer, Category Filter, Auto-Rotate, Cache)
+    ist.active_tab = 0
 
     // 1. Initial Full Frame (Design Mode)
-    ist.active_tab = 0
     inp.dt_sec = 0.01667
     let init_note = wp.status_note.clone()
-    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 1, 2, init_note, false, false)
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, inp, 60.0, 16.0, 18.0, 1, 2, init_note, false, false)
     vitro_host.host.VitroHost.render_frame(1, mut stats)
 
     // 2. Benchmark A: Full-frame cached static wallpaper composite (scene_dirty=0)
@@ -255,7 +244,7 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let full_samples: Vec<f32> = []
     let n_frames = if bench_frames > 1 { bench_frames } else { 2 }
     for _i in 0..n_frames {
-        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Static Wallpaper", false, false)
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Static Wallpaper", false, false)
         vitro_host.host.VitroHost.render_frame(0, mut stats)
         full_samples.push(stats.cpu_ms)
     }
@@ -269,7 +258,6 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let orig_bw: f32 = if btn_idx >= 0 { rt.doc.nodes[btn_idx.to_u64()].w } else { 132.0 }
     let orig_bh: f32 = if btn_idx >= 0 { rt.doc.nodes[btn_idx.to_u64()].h } else { 38.0 }
 
-    // Press mouse on btn_1 center to start real interactive drag
     let drag_inp = vitro_host.host.empty_input()
     drag_inp.window_width = w
     drag_inp.window_height = h
@@ -278,7 +266,7 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     drag_inp.mouse_y = orig_by + orig_bh * 0.5
     drag_inp.mouse_down = 1
     drag_inp.mouse_just_pressed = 1
-    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, drag_inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Dragging btn_1", false, false)
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, drag_inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Dragging btn_1", false, false)
     vitro_host.host.VitroHost.render_frame(0, mut stats)
 
     drag_inp.mouse_just_pressed = 0
@@ -286,7 +274,7 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
         let dx = ((i % 8) - 4).to_f32() * 6.0
         drag_inp.mouse_x = orig_bx + orig_bw * 0.5 + dx
         drag_inp.mouse_y = orig_by + orig_bh * 0.5
-        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, drag_inp, 60.0, 16.0, 18.0, 2, stats.backend_id, "Dragging btn_1", false, false)
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, drag_inp, 60.0, 16.0, 18.0, 2, stats.backend_id, "Dragging btn_1", false, false)
         vitro_host.host.VitroHost.render_frame(0, mut stats)
         if stats.scene_rebuilt == 2 { partial_hits += 1 }
         dmg_samples.push(stats.cpu_ms)
@@ -298,10 +286,9 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let p_glyph_dmg: f32 = 0.0
     vitro_host.host.VitroHost.profile_damage_passes(orig_bx - 24.0, orig_by - 28.0, 196.0, 104.0, mut p_blit_dmg, mut p_glass_dmg, mut p_ui_dmg, mut p_glyph_dmg)
 
-    // Release mouse and restore btn_1
     drag_inp.mouse_down = 0
     drag_inp.mouse_just_released = 1
-    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, drag_inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Dropped btn_1", false, false)
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, drag_inp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Dropped btn_1", false, false)
     vitro_host.host.VitroHost.render_frame(0, mut stats)
     let _ = vitro_studio.sandbox.apply_sandbox_op(mut rt.doc, vitro_basic.ops_core.SceneOp {
         op: "set_prop", node_id: "btn_1", prop: "x", num_value: orig_bx, str_value: "",
@@ -309,7 +296,6 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
 
     // 4. End-to-End Design Shot 1: Snap Guide + Working Corner Resize Handle + Spawned Node
     let init_count = rt.doc.nodes.len()
-    // Real VitroInput mouse click on Palette item #0 (GlassButton) in Left Sidebar -> executes same frame!
     let pinp = vitro_host.host.empty_input()
     pinp.window_width = w
     pinp.window_height = h
@@ -318,13 +304,12 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     pinp.mouse_y = 160.0
     pinp.mouse_down = 1
     pinp.mouse_just_pressed = 1
-    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, pinp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Spawned via Palette", false, false)
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, pinp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Spawned via Palette", false, false)
     if rt.doc.nodes.len() != init_count + 1 {
         std.sys.Stdio.eprintln("[vitro] E2E fail: Palette spawn did not add node on same frame")
         vitro_host.host.VitroHost.shutdown()
         return 7
     }
-    // Select surface_1 and drag its SE corner handle to resize + snap btn_1
     rt.doc.selected_id = "surface_1"
     let s1_idx = vitro_studio.sandbox.find_node_index(rt.doc, "surface_1")
     if s1_idx >= 0 {
@@ -337,15 +322,14 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
         rinp.mouse_y = s1.y + s1.h + 4.0
         rinp.mouse_down = 1
         rinp.mouse_just_pressed = 1
-        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, rinp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Resize SE Handle", false, false)
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, rinp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Resize SE Handle", false, false)
         rinp.mouse_just_pressed = 0
         rinp.mouse_x = s1.x + s1.w + 44.0
         rinp.mouse_y = s1.y + s1.h + 24.0
-        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, rinp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Resized surface_1 + Snap", false, false)
-        // Also turn on a snap guide indicator for visual proof
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, rinp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Resized surface_1 + Snap", false, false)
         rt.snap_x_active = true
         rt.snap_x_pos = s1.x
-        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, rinp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Design: Snap + Resize", false, false)
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, rinp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Design: Snap + Resize", false, false)
         vitro_host.host.VitroHost.render_frame(1, mut stats)
         let shot1 = "${out_dir}/shot_v091_design_snap_resize.png"
         let (ok1, msg1) = save_and_verify_png(shot1)
@@ -353,10 +337,10 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
         if !ok1 { vitro_host.host.VitroHost.shutdown(); return 2 }
         rinp.mouse_down = 0
         rinp.mouse_just_released = 1
-        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, rinp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Done Resize", false, false)
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, rinp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Done Resize", false, false)
     }
 
-    // 5. Benchmark C (Fix #8): Active LiquidLens 2-pass benchmark in Preview Mode (15 frames)
+    // 5. Benchmark C: Active LiquidLens 2-pass benchmark in Preview Mode (15 frames)
     rt.preview_mode = true
     let lens_samples: Vec<f32> = []
     let sl_idx = vitro_studio.sandbox.find_node_index(rt.doc, "slider_1")
@@ -372,7 +356,7 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     linp.mouse_y = sl_y + sl_h * 0.5
     linp.mouse_down = 1
     linp.mouse_just_pressed = 1
-    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, linp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Preview: Active LiquidLens", false, false)
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, linp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Preview: Active LiquidLens", false, false)
     vitro_host.host.VitroHost.render_frame(0, mut stats)
 
     linp.mouse_just_pressed = 0
@@ -381,12 +365,11 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
         let frac = 0.35 + (li.to_f32() / 15.0) * 0.50
         linp.mouse_x = sl_x + sl_w * frac
         linp.mouse_y = sl_y + sl_h * 0.5
-        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, linp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Preview: Active LiquidLens", false, false)
+        let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, linp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Preview: Active LiquidLens", false, false)
         vitro_host.host.VitroHost.render_frame(0, mut stats)
         lens_samples.push(stats.cpu_ms)
     }
 
-    // Open menu_1 as well while keeping active LiquidLens preview shot
     let shot2 = "${out_dir}/shot_v091_preview_interactive.png"
     let (ok2, msg2) = save_and_verify_png(shot2)
     std.sys.Stdio.eprintln("[vitro] Shot 2 (Preview interactive + LiquidLens): ${msg2}")
@@ -394,7 +377,7 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
 
     linp.mouse_down = 0
     linp.mouse_just_released = 1
-    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, linp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Preview Ready", false, false)
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, linp, 60.0, 16.0, 18.0, 0, stats.backend_id, "Preview Ready", false, false)
 
     // 6. Benchmark D: Smooth Crossfade between wallpapers (if >= 2 discovered)
     let xfade_samples: Vec<f32> = []
@@ -404,13 +387,13 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
             let t = fi.to_f32() / 12.0
             wp.crossfade_t = t
             vitro_host.host.set_wallpaper_fade(t)
-            let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Crossfading...", false, false)
+            let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, inp, 60.0, 16.0, 18.0, 1, stats.backend_id, "Crossfading...", false, false)
             vitro_host.host.VitroHost.render_frame(0, mut stats)
             xfade_samples.push(stats.cpu_ms)
         }
     }
 
-    // 7. Save Shot 3: Light Backdrop Adaptive Ink Contrast Proof (Fix #3)
+    // 7. Save Shot 3: Light Backdrop Adaptive Ink Contrast Proof
     ist.sidebar_tab = 0
     ist.active_tab = 1
     ist.wallpaper_id = 2
@@ -424,7 +407,7 @@ fn run_headless_verification(out_dir: str, layout_out: str, bench_frames: i64) -
     let full_fps: f32 = if full_p50 > 0.01 { 1000.0 / full_p50 } else { 60.0 }
     let lens_fps: f32 = if lens_p50 > 0.01 { 1000.0 / lens_p50 } else { 60.0 }
 
-    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta, inp, dmg_fps, dmg_p50, dmg_p95, 1, stats.backend_id, "Light Backdrop: Adaptive Ink", false, false)
+    let _ = render_studio_frame(mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta, inp, dmg_fps, dmg_p50, dmg_p95, 1, stats.backend_id, "Light Backdrop: Adaptive Ink", false, false)
     vitro_host.host.VitroHost.render_frame(1, mut stats)
     let shot3 = "${out_dir}/shot_v091_light_adaptive_ink.png"
     let (ok3, msg3) = save_and_verify_png(shot3)
@@ -488,7 +471,6 @@ fn run_interactive_window(initial_hide_chrome: bool) -> u8 needs { vitro_host.ho
 
     let cfg = vitro_basic_glass.material.default_glass_config()
     let mcfg = vitro_basic.meta_core.preset_motion_balanced()
-    let glass_meta = vitro_basic_glass.surface_meta.glass_surface_meta()
     let motion_meta = vitro_basic.meta_core.motion_lens_meta()
     let reg = vitro_basic.registry.registry_new()
     let ist = vitro_studio.inspector.inspector_new()
@@ -545,7 +527,7 @@ fn run_interactive_window(initial_hide_chrome: bool) -> u8 needs { vitro_host.ho
         // Keep status bar render_mode stable (0) so idle skip / damage scissor transitions
         // never mutate frame hash and restart rendering.
         let (_, msg) = render_studio_frame(
-            mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta,
+            mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, motion_meta,
             inp, hud_fps, hud_p50, hud_p95, 0, last_backend,
             toast_msg.clone(), toast_err, hide_studio_chrome,
         )
