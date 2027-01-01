@@ -270,6 +270,7 @@ typedef struct VitroState {
     int32_t force_redraw;
     int32_t last_frame_skipped;
     int32_t comp_cache_valid;
+    int32_t blur_dirty;
     int32_t prev_any_lens_active;
     int32_t wallpaper_id;
     uint32_t tile_count;
@@ -693,6 +694,7 @@ static void release_render_targets(void) {
     if (G.blit_bg) { wgpuBindGroupRelease(G.blit_bg); G.blit_bg = NULL; }
     if (G.offscreen_blit_bg) { wgpuBindGroupRelease(G.offscreen_blit_bg); G.offscreen_blit_bg = NULL; }
     G.comp_cache_valid = 0;
+    G.blur_dirty = 1;
     if (G.ui_snap_blit_bg) { wgpuBindGroupRelease(G.ui_snap_blit_bg); G.ui_snap_blit_bg = NULL; }
     if (G.glass_bg) { wgpuBindGroupRelease(G.glass_bg); G.glass_bg = NULL; }
     if (G.lens_bg) { wgpuBindGroupRelease(G.lens_bg); G.lens_bg = NULL; }
@@ -1205,17 +1207,18 @@ void vitro_host_poll_input(VitroInput* out_input) {
     if (dt > 0.05) dt = 0.05;
     G.pending_input.dt_sec = (float)dt;
 
-    if (G.pending_input.mouse_just_pressed || G.pending_input.mouse_just_released ||
-        G.pending_input.char_count > 0 || G.pending_input.key_delete ||
-        G.pending_input.key_duplicate || G.pending_input.key_tab ||
-        G.pending_input.key_escape || G.pending_input.key_enter ||
-        G.pending_input.key_backspace || G.pending_input.key_left ||
-        G.pending_input.key_right || G.pending_input.key_up ||
-        G.pending_input.key_down || G.pending_input.key_activate ||
-        G.pending_input.key_save || G.pending_input.key_undo ||
-        G.pending_input.key_redo || G.pending_input.key_copy ||
-        G.pending_input.key_paste || G.pending_input.key_cut ||
-        G.pending_input.key_select_all) {
+    if (G.glass_cpu.pill_count > 0 &&
+        (G.pending_input.mouse_just_pressed || G.pending_input.mouse_just_released ||
+         G.pending_input.char_count > 0 || G.pending_input.key_delete ||
+         G.pending_input.key_duplicate || G.pending_input.key_tab ||
+         G.pending_input.key_escape || G.pending_input.key_enter ||
+         G.pending_input.key_backspace || G.pending_input.key_left ||
+         G.pending_input.key_right || G.pending_input.key_up ||
+         G.pending_input.key_down || G.pending_input.key_activate ||
+         G.pending_input.key_save || G.pending_input.key_undo ||
+         G.pending_input.key_redo || G.pending_input.key_copy ||
+         G.pending_input.key_paste || G.pending_input.key_cut ||
+         G.pending_input.key_select_all)) {
         G.settled_presents = 0;
     }
     if (G.pending_input.resized) {
@@ -1492,13 +1495,17 @@ static void build_group_clusters_for(GlassUniformsGPU* g) {
 }
 
 static void upload_batches(GlassUniformsGPU* g, UiStorageGPU* u) {
-    build_group_clusters_for(g);
     u->res_x = (float)G.width;
     u->res_y = (float)G.height;
 
-    size_t glass_sz = offsetof(GlassUniformsGPU, pills) + (size_t)g->pill_count * sizeof(VitroGlassPill);
-    if (glass_sz < offsetof(GlassUniformsGPU, pills)) glass_sz = offsetof(GlassUniformsGPU, pills);
-    wgpuQueueWriteBuffer(G.queue, G.glass_ubo, 0, g, glass_sz);
+    if (g->pill_count > 0) {
+        build_group_clusters_for(g);
+        size_t glass_sz = offsetof(GlassUniformsGPU, pills) + (size_t)g->pill_count * sizeof(VitroGlassPill);
+        if (glass_sz < offsetof(GlassUniformsGPU, pills)) glass_sz = offsetof(GlassUniformsGPU, pills);
+        wgpuQueueWriteBuffer(G.queue, G.glass_ubo, 0, g, glass_sz);
+    } else {
+        g->group_cluster_count = 0;
+    }
 
     size_t hdr_and_rects = offsetof(UiStorageGPU, rects) + (size_t)u->rect_count * sizeof(VitroUiRect);
     wgpuQueueWriteBuffer(G.queue, G.ui_sbo, 0, u, hdr_and_rects);
@@ -1884,6 +1891,70 @@ static void ensure_ui_snap_target(void) {
     if (!G.lens_bg) { release_ui_snap_target(); return; }
 }
 
+#ifdef _WIN32
+static int point_in_any_ui_bounds(float px, float py, float margin) {
+    for (uint32_t i = 0; i < G.ui_cpu.rect_count; i++) {
+        const VitroUiRect* r = &G.ui_cpu.rects[i];
+        if (px >= r->x - margin && px <= r->x + r->w + margin &&
+            py >= r->y - margin && py <= r->y + r->h + margin) {
+            return 1;
+        }
+    }
+    for (uint32_t i = 0; i < G.ui_cpu.glyph_count; i++) {
+        const UiGlyphGPU* gl = &G.ui_cpu.glyphs[i];
+        if (px >= gl->x - margin && px <= gl->x + gl->w + margin &&
+            py >= gl->y - margin && py <= gl->y + gl->h + margin) {
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
+
+/* Rank 1 fast path: when pill_count == 0, render cached static wallpaper + UI rects + UI glyphs
+ * directly to swap_view in a single render pass (LoadOp_Clear), eliminating offscreen_tex,
+ * CopyTextureToTexture, LoadOp_Load, and the redundant full-screen offscreen->swapchain blit. */
+static void run_solid_direct_pass(
+    WGPUCommandEncoder enc,
+    WGPUTextureView swap_view,
+    const UiStorageGPU* u
+) {
+    WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    ca.view = swap_view;
+    ca.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+    ca.loadOp = WGPULoadOp_Clear;
+    ca.storeOp = WGPUStoreOp_Store;
+    ca.clearValue = (WGPUColor){0.05, 0.05, 0.08, 1.0};
+    WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    rpd.colorAttachmentCount = 1;
+    rpd.colorAttachments = &ca;
+    WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
+
+    /* 1. Draw cached static wallpaper directly into swapchain in the same pass */
+    if (G.blit_pipe && G.blit_bg) {
+        wgpuRenderPassEncoderSetPipeline(rp, G.blit_pipe);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, G.blit_bg, 0, NULL);
+        wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+    }
+
+    /* 2. Instanced UI rects directly on swapchain */
+    if (u->rect_count > 0) {
+        wgpuRenderPassEncoderSetPipeline(rp, G.ui_rect_pipe);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, G.ui_bg, 0, NULL);
+        wgpuRenderPassEncoderDraw(rp, 6, u->rect_count, 0, 0);
+    }
+
+    /* 3. Instanced UI glyphs directly on swapchain */
+    if (u->glyph_count > 0) {
+        wgpuRenderPassEncoderSetPipeline(rp, G.ui_glyph_pipe);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, G.ui_bg, 0, NULL);
+        wgpuRenderPassEncoderDraw(rp, 6, u->glyph_count, 0, 0);
+    }
+
+    wgpuRenderPassEncoderEnd(rp);
+    wgpuRenderPassEncoderRelease(rp);
+}
+
 static void run_composite_pass_ex(
     WGPUCommandEncoder enc,
     WGPUTextureView target,
@@ -2078,11 +2149,41 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
         G.wp_scene_dirty = 0;
     }
 
+    const int is_solid_frame = (G.glass_cpu.pill_count == 0);
+    const uint32_t settled_target = is_solid_frame ? 1u : 3u;
+
     uint64_t fhash = compute_frame_damage_hash();
     if (!G.headless && !scene_dirty && !G.force_redraw &&
-        fhash == G.last_frame_hash && G.settled_presents >= 3) {
+        fhash == G.last_frame_hash && G.settled_presents >= settled_target) {
 #ifdef _WIN32
-        MsgWaitForMultipleObjects(0, NULL, FALSE, 50, QS_ALLINPUT);
+        if (is_solid_frame) {
+            /* Rank 2: true event-driven sleep (INFINITE) with background WM_MOUSEMOVE filtering
+             * outside all submitted UI bounds when idle in Solid mode. */
+            for (;;) {
+                MsgWaitForMultipleObjectsEx(0, NULL, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                MSG msg;
+                if (!PeekMessageA(&msg, NULL, 0, 0, PM_NOREMOVE)) {
+                    break;
+                }
+                if (msg.message == WM_MOUSEMOVE &&
+                    msg.hwnd == G.hwnd &&
+                    !G.pending_input.mouse_down &&
+                    G.ui_cpu.rect_count > 0) {
+                    float nx = (float)GET_X_LPARAM(msg.lParam);
+                    float ny = (float)GET_Y_LPARAM(msg.lParam);
+                    if (!point_in_any_ui_bounds(G.pending_input.mouse_x, G.pending_input.mouse_y, 8.0f) &&
+                        !point_in_any_ui_bounds(nx, ny, 8.0f)) {
+                        PeekMessageA(&msg, NULL, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE);
+                        G.pending_input.mouse_x = nx;
+                        G.pending_input.mouse_y = ny;
+                        continue;
+                    }
+                }
+                break;
+            }
+        } else {
+            MsgWaitForMultipleObjects(0, NULL, FALSE, 50, QS_ALLINPUT);
+        }
 #endif
         G.last_frame_skipped = 1;
         if (out_stats) {
@@ -2092,56 +2193,6 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
             out_stats->backend_id = G.backend_id;
         }
         return;
-    }
-
-    int any_lens_active = 0;
-    for (uint32_t i = 0; i < G.glass_cpu.pill_count; i++) {
-        if (G.glass_cpu.pills[i].group_id == 2 && G.glass_cpu.pills[i].press_amount > 0.01f) {
-            any_lens_active = 1;
-            break;
-        }
-    }
-
-    int skip_composite = 0;
-    int use_partial = 0;
-    DamageRect dmg_rects[2] = { {0}, {0} };
-    int dmg_count = 0;
-    if (G.comp_cache_valid && !scene_dirty && !G.force_redraw) {
-        int dmg = compute_damage_rects(dmg_rects, &dmg_count);
-        if (dmg == 1 && dmg_count > 0) {
-            use_partial = 1;
-        } else if (dmg == -1 && !G.headless) {
-            skip_composite = 1;
-        }
-    } else {
-        uint32_t tx_cnt = 0, ty_cnt = 0;
-        build_current_tile_hashes(&tx_cnt, &ty_cnt);
-    }
-
-    if (fhash != G.last_frame_hash || scene_dirty || G.force_redraw) {
-        G.last_frame_hash = fhash;
-        G.settled_presents = 0;
-        G.force_redraw = 0;
-    }
-
-    if (use_partial) {
-        float batch_rects[2][4];
-        for (int k = 0; k < dmg_count; k++) {
-            uint32_t sx = dmg_rects[k].x, sy = dmg_rects[k].y;
-            uint32_t sw = dmg_rects[k].w, sh = dmg_rects[k].h;
-            if (any_lens_active) {
-                compute_lens_snap_rect(&G.glass_cpu, dmg_rects[k].x, dmg_rects[k].y, dmg_rects[k].w, dmg_rects[k].h,
-                                       &sx, &sy, &sw, &sh);
-            }
-            batch_rects[k][0] = (float)sx;
-            batch_rects[k][1] = (float)sy;
-            batch_rects[k][2] = (float)(sx + sw);
-            batch_rects[k][3] = (float)(sy + sh);
-        }
-        build_dirty_batches_multi(batch_rects, dmg_count);
-        upload_batches(&G.dirty_glass_cpu, &G.dirty_ui_cpu);
-    } else if (!skip_composite) {
-        upload_batches(&G.glass_cpu, &G.ui_cpu);
     }
 
     WGPUTextureView swap_view = NULL;
@@ -2167,32 +2218,105 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
     }
 #endif
 
+    const int use_solid_direct = (!G.headless && is_solid_frame && acquired_surface && swap_view != NULL);
+
+    int any_lens_active = 0;
+    int skip_composite = 0;
+    int use_partial = 0;
+    DamageRect dmg_rects[2] = { {0}, {0} };
+    int dmg_count = 0;
+
+    if (!use_solid_direct) {
+        for (uint32_t i = 0; i < G.glass_cpu.pill_count; i++) {
+            if (G.glass_cpu.pills[i].group_id == 2 && G.glass_cpu.pills[i].press_amount > 0.01f) {
+                any_lens_active = 1;
+                break;
+            }
+        }
+
+        if (G.comp_cache_valid && !scene_dirty && !G.force_redraw) {
+            int dmg = compute_damage_rects(dmg_rects, &dmg_count);
+            if (dmg == 1 && dmg_count > 0) {
+                use_partial = 1;
+            } else if (dmg == -1 && !G.headless) {
+                skip_composite = 1;
+            }
+        } else {
+            uint32_t tx_cnt = 0, ty_cnt = 0;
+            build_current_tile_hashes(&tx_cnt, &ty_cnt);
+        }
+    }
+
+    if (fhash != G.last_frame_hash || scene_dirty || G.force_redraw) {
+        G.last_frame_hash = fhash;
+        G.settled_presents = 0;
+        G.force_redraw = 0;
+    }
+
+    if (use_solid_direct) {
+        upload_batches(&G.glass_cpu, &G.ui_cpu);
+    } else if (use_partial) {
+        float batch_rects[2][4];
+        for (int k = 0; k < dmg_count; k++) {
+            uint32_t sx = dmg_rects[k].x, sy = dmg_rects[k].y;
+            uint32_t sw = dmg_rects[k].w, sh = dmg_rects[k].h;
+            if (any_lens_active) {
+                compute_lens_snap_rect(&G.glass_cpu, dmg_rects[k].x, dmg_rects[k].y, dmg_rects[k].w, dmg_rects[k].h,
+                                       &sx, &sy, &sw, &sh);
+            }
+            batch_rects[k][0] = (float)sx;
+            batch_rects[k][1] = (float)sy;
+            batch_rects[k][2] = (float)(sx + sw);
+            batch_rects[k][3] = (float)(sy + sh);
+        }
+        build_dirty_batches_multi(batch_rects, dmg_count);
+        upload_batches(&G.dirty_glass_cpu, &G.dirty_ui_cpu);
+    } else if (!skip_composite) {
+        upload_batches(&G.glass_cpu, &G.ui_cpu);
+    }
+
     WGPUCommandEncoderDescriptor ced = WGPU_COMMAND_ENCODER_DESCRIPTOR_INIT;
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(G.device, &ced);
 
     if (scene_dirty) {
-        run_fs_pass(enc, G.scene_view, G.scene_pipe,  G.scene_bg, WGPULoadOp_Clear);
-        run_fs_pass(enc, G.half_view,  G.kawase_pipe, G.down1_bg, WGPULoadOp_Clear);
-        run_fs_pass(enc, G.qtr_view,   G.kawase_pipe, G.down2_bg, WGPULoadOp_Clear);
-        run_fs_pass(enc, G.half_view,  G.kawase_pipe, G.up1_bg,   WGPULoadOp_Clear);
-        run_fs_pass(enc, G.blur_view,  G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
+        run_fs_pass(enc, G.scene_view, G.scene_pipe, G.scene_bg, WGPULoadOp_Clear);
+        if (!is_solid_frame) {
+            run_fs_pass(enc, G.half_view, G.kawase_pipe, G.down1_bg, WGPULoadOp_Clear);
+            run_fs_pass(enc, G.qtr_view,  G.kawase_pipe, G.down2_bg, WGPULoadOp_Clear);
+            run_fs_pass(enc, G.half_view, G.kawase_pipe, G.up1_bg,   WGPULoadOp_Clear);
+            run_fs_pass(enc, G.blur_view, G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
+            G.blur_dirty = 0;
+        } else {
+            G.blur_dirty = 1;
+        }
+    } else if (G.blur_dirty && !is_solid_frame) {
+        run_fs_pass(enc, G.half_view, G.kawase_pipe, G.down1_bg, WGPULoadOp_Clear);
+        run_fs_pass(enc, G.qtr_view,  G.kawase_pipe, G.down2_bg, WGPULoadOp_Clear);
+        run_fs_pass(enc, G.half_view, G.kawase_pipe, G.up1_bg,   WGPULoadOp_Clear);
+        run_fs_pass(enc, G.blur_view, G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
+        G.blur_dirty = 0;
     }
 
-    /* Render into persistent offscreen_view (skip completely when dmg == -1) */
-    if (use_partial) {
-        for (int k = 0; k < dmg_count; k++) {
-            run_composite_pass_ex(enc, G.offscreen_view, &G.dirty_glass_cpu, &G.dirty_ui_cpu, 1,
-                                  dmg_rects[k].x, dmg_rects[k].y, dmg_rects[k].w, dmg_rects[k].h);
+    if (use_solid_direct) {
+        /* Rank 1: direct-to-swapchain solid fast path (single render pass, zero offscreen copy/blit) */
+        run_solid_direct_pass(enc, swap_view, &G.ui_cpu);
+    } else {
+        /* Glass / headless path: unchanged persistent offscreen_view compositor */
+        if (use_partial) {
+            for (int k = 0; k < dmg_count; k++) {
+                run_composite_pass_ex(enc, G.offscreen_view, &G.dirty_glass_cpu, &G.dirty_ui_cpu, 1,
+                                      dmg_rects[k].x, dmg_rects[k].y, dmg_rects[k].w, dmg_rects[k].h);
+            }
+        } else if (!skip_composite) {
+            run_composite_pass_ex(enc, G.offscreen_view, &G.glass_cpu, &G.ui_cpu, 0, 0, 0, (uint32_t)G.width, (uint32_t)G.height);
         }
-    } else if (!skip_composite) {
-        run_composite_pass_ex(enc, G.offscreen_view, &G.glass_cpu, &G.ui_cpu, 0, 0, 0, (uint32_t)G.width, (uint32_t)G.height);
-    }
 
 #ifdef _WIN32
-    if (acquired_surface && swap_view && G.offscreen_blit_bg) {
-        run_fs_pass(enc, swap_view, G.blit_pipe, G.offscreen_blit_bg, WGPULoadOp_Clear);
-    }
+        if (acquired_surface && swap_view && G.offscreen_blit_bg) {
+            run_fs_pass(enc, swap_view, G.blit_pipe, G.offscreen_blit_bg, WGPULoadOp_Clear);
+        }
 #endif
+    }
 
     WGPUCommandBufferDescriptor cbd = WGPU_COMMAND_BUFFER_DESCRIPTOR_INIT;
     WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, &cbd);
@@ -2213,14 +2337,19 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
     wgpuCommandBufferRelease(cb);
     wgpuCommandEncoderRelease(enc);
 
-    /* Snapshot tile hashes for next frame's order-preserving spatial damage diff */
-    if (!skip_composite && G.tile_count > 0) {
-        memcpy(G.prev_tile_hash, G.tile_hash, (size_t)G.tile_count * sizeof(uint64_t));
+    if (use_solid_direct) {
+        G.comp_cache_valid = 0;
+        G.prev_any_lens_active = 0;
+    } else {
+        /* Snapshot tile hashes for next frame's order-preserving spatial damage diff */
+        if (!skip_composite && G.tile_count > 0) {
+            memcpy(G.prev_tile_hash, G.tile_hash, (size_t)G.tile_count * sizeof(uint64_t));
+        }
+        G.prev_any_lens_active = any_lens_active;
+        G.comp_cache_valid = 1;
     }
-    G.prev_any_lens_active = any_lens_active;
-    G.comp_cache_valid = 1;
 
-    if (G.settled_presents < 3) {
+    if (G.settled_presents < settled_target) {
         G.settled_presents++;
     }
 
