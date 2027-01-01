@@ -1,6 +1,6 @@
 namespace vitro_spike.form
 
-// Component #18b: GlassForm + FormSection (Catalog Round 2 Stage 1 — HIG / SwiftUI Form & Section)
+// Component #18b: GlassForm + FormSection (Catalog Round 2 Stage 2 — macOS 26 Liquid Glass Twin)
 // - SwiftUI FormStyle fidelity: Grouped (0 — macOS Settings Liquid Glass section cards),
 //   Columns (1 — classic macOS right-aligned label column + control column), InsetGrouped (2).
 // - First-class FormSection with header, explanatory footer caption, per-section collapsible
@@ -101,6 +101,7 @@ pub struct GlassFormState {
     pub tint_b: f32,
     pub rtl: bool,
     pub window_active: bool,
+    pub scroll_edge_style: i32,
 }
 
 fn clamp_f_f32(v: f32, lo: f32, hi: f32) -> f32 {
@@ -292,6 +293,7 @@ pub fn form_new(
         tint_b: 1.00,
         rtl: false,
         window_active: true,
+        scroll_edge_style: vitro_spike.material.SCROLL_EDGE_HARD,
     }
 }
 
@@ -311,6 +313,13 @@ pub fn set_form_group(mut fm: GlassFormState, group_id: i32, union_id: i32) {
 
 pub fn set_form_material(mut fm: GlassFormState, preset: i32) {
     fm.material_preset = preset
+    if preset >= 0 && preset <= 3 {
+        fm.cfg.variant = preset
+    }
+}
+
+pub fn set_form_scroll_edge_style(mut fm: GlassFormState, style: i32) {
+    fm.scroll_edge_style = if style < 0 { 0 } else if style > 2 { 2 } else { style }
 }
 
 pub fn set_form_tint(mut fm: GlassFormState, use_custom: bool, r: f32, g: f32, b: f32) {
@@ -393,8 +402,16 @@ pub fn form_bounds(fm: GlassFormState) -> (f32, f32, f32, f32) {
 }
 
 pub fn form_damage_rect(fm: GlassFormState) -> (f32, f32, f32, f32) {
-    let pad: f32 = 16.0
+    let merge_pad: f32 = if fm.merge_spring.value > 0.5 { fm.merge_spring.value * 0.6 } else { 0.0 }
+    let pad: f32 = 16.0 + merge_pad
     (fm.x - pad, fm.y - pad, fm.width + pad * 2.0, fm.height + pad * 2.0)
+}
+
+pub fn form_edge_distance(a: GlassFormState, b: GlassFormState) -> f32 {
+    vitro_spike.container.rect_edge_distance(
+        a.x + a.width * 0.5, a.y + a.height * 0.5, a.width * 0.5, a.height * 0.5,
+        b.x + b.width * 0.5, b.y + b.height * 0.5, b.width * 0.5, b.height * 0.5,
+    )
 }
 
 pub fn form_section_open_factor(fm: GlassFormState, sec_idx: i32) -> f32 {
@@ -554,7 +571,22 @@ pub fn form_row_content_y(fm: GlassFormState, row_idx: u64) -> f32 {
 
 pub fn form_scroll_by(mut fm: GlassFormState, delta_y: f32) {
     let vr = form_visible_range(fm)
-    fm.scroll_target = clamp_f_f32(fm.scroll_target + delta_y, 0.0, vr.max_scroll)
+    let next = fm.scroll_target + delta_y
+    if next < 0.0 {
+        if !fm.env.reduce_motion {
+            let over = clamp_f_f32(next * 0.35, -42.0, 0.0)
+            fm.scroll_spring.value = clamp_f_f32(fm.scroll_spring.value + over * 0.35, -42.0, vr.max_scroll + 42.0)
+        }
+        fm.scroll_target = 0.0
+    } else if next > vr.max_scroll {
+        if !fm.env.reduce_motion {
+            let over = clamp_f_f32((next - vr.max_scroll) * 0.35, 0.0, 42.0)
+            fm.scroll_spring.value = clamp_f_f32(fm.scroll_spring.value + over * 0.35, -42.0, vr.max_scroll + 42.0)
+        }
+        fm.scroll_target = vr.max_scroll
+    } else {
+        fm.scroll_target = next
+    }
 }
 
 pub fn form_ensure_visible(mut fm: GlassFormState, row_idx: i32) {
@@ -922,27 +954,50 @@ fn draw_form_chevron(cx: f32, cy: f32, collapsed: bool, rtl: bool, r: f32, g: f3
     }
 }
 
+fn draw_form_picker_chevrons(cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    // Stacked macOS 26 pop-up picker up/down double chevron
+    push_form_rect(cx - 2.6, cy - 2.2, 1.8, 1.8, 0.7, r, g, b, a)
+    push_form_rect(cx - 0.9, cy - 3.8, 1.8, 1.8, 0.7, r, g, b, a)
+    push_form_rect(cx + 0.8, cy - 2.2, 1.8, 1.8, 0.7, r, g, b, a)
+    push_form_rect(cx - 2.6, cy + 1.4, 1.8, 1.8, 0.7, r, g, b, a)
+    push_form_rect(cx - 0.9, cy + 3.0, 1.8, 1.8, 0.7, r, g, b, a)
+    push_form_rect(cx + 0.8, cy + 1.4, 1.8, 1.8, 0.7, r, g, b, a)
+}
+
 fn draw_form_mini_toggle(
     x: f32, y: f32, on: bool, disabled: bool,
     act_r: f32, act_g: f32, act_b: f32,
-    light_bg: bool, inc_contrast: bool, alpha: f32,
+    light_bg: bool, env: vitro_spike.material.GlassAppearanceEnv, alpha: f32,
 ) needs { vitro_spike.host.VitroHost } {
-    let tw: f32 = 36.0
+    // macOS 26 Tahoe elongated pill toggle switch (38x20 track + 20x16 capsule thumb)
+    let tw: f32 = 38.0
     let th: f32 = 20.0
-    let tr: f32 = if on { act_r } else if light_bg { 0.45 } else { 0.65 }
-    let tg: f32 = if on { act_g } else if light_bg { 0.48 } else { 0.68 }
+    let tr: f32 = if on { act_r } else if light_bg { 0.44 } else { 0.64 }
+    let tg: f32 = if on { act_g } else if light_bg { 0.47 } else { 0.67 }
     let tb: f32 = if on { act_b } else if light_bg { 0.54 } else { 0.74 }
-    let ta: f32 = (if on { 0.90 } else { 0.28 }) * (if disabled { 0.45 } else { 1.0 }) * alpha
+    let off_a: f32 = if env.reduce_transparency { 0.48 } else if env.tinted_mode { 0.38 } else { 0.28 }
+    let on_a: f32 = if env.increase_contrast || env.reduce_transparency { 0.96 } else if env.tinted_mode { 0.92 } else { 0.86 }
+    let ta: f32 = (if on { on_a } else { off_a }) * (if disabled { 0.45 } else { 1.0 }) * alpha
     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
         x: x, y: y, w: tw, h: th, radius: th * 0.5,
         r: tr, g: tg, b: tb, a: ta,
-        border_px: if inc_contrast { 1.5 } else { 0.75 },
-        br: 1.0, bg: 1.0, bb: 1.0, ba: (if inc_contrast { 0.75 } else { 0.22 }) * alpha,
+        border_px: if env.increase_contrast { 1.5 } else { 0.75 },
+        br: if env.increase_contrast && light_bg && !on { 0.08 } else { 1.0 },
+        bg: if env.increase_contrast && light_bg && !on { 0.10 } else { 1.0 },
+        bb: if env.increase_contrast && light_bg && !on { 0.14 } else { 1.0 },
+        ba: (if env.increase_contrast { 0.82 } else { 0.24 }) * alpha,
         _pad0: 0.0, _pad1: 0.0,
     })
-    let knob_d: f32 = 16.0
-    let kx = if on { x + tw - knob_d - 2.0 } else { x + 2.0 }
-    push_form_rect(kx, y + 2.0, knob_d, knob_d, knob_d * 0.5, 0.99, 0.99, 1.0, (if disabled { 0.55 } else { 0.98 }) * alpha)
+    let knob_w: f32 = 20.0
+    let knob_h: f32 = 16.0
+    let kx = if on { x + tw - knob_w - 2.0 } else { x + 2.0 }
+    // Subtle grounded contact shadow beneath capsule thumb
+    push_form_rect(kx, y + 3.0, knob_w, knob_h, knob_h * 0.5, 0.02, 0.03, 0.06, (if disabled { 0.08 } else { 0.18 }) * alpha)
+    // Frosted-white Tahoe elongated capsule thumb + top specular catch-light
+    push_form_rect(kx, y + 2.0, knob_w, knob_h, knob_h * 0.5, 0.99, 0.99, 1.0, (if disabled { 0.58 } else { 0.98 }) * alpha)
+    if !disabled {
+        push_form_rect(kx + 4.0, y + 3.0, knob_w - 8.0, 1.2, 0.6, 1.0, 1.0, 1.0, 0.45 * alpha)
+    }
 }
 
 pub fn draw_form(
@@ -982,6 +1037,9 @@ pub fn draw_form_with_env(
 
     vitro_spike.material.push_glass_shadow(fm.x, fm.y, fm.width, fm.height, shell_rad, hov * 0.14, prs * 0.08, fm.cfg.disabled, is_clear, env)
     let mat = vitro_spike.material.resolve_adaptive_material(shell_preset, glass_cfg, 1.0, 0.0, hov * 0.14, foc, env)
+    if fm.use_custom_tint {
+        mat = vitro_spike.material.with_tint(mat, fm.tint_r, fm.tint_g, fm.tint_b)
+    }
     let pill = vitro_spike.material.build_pill(
         mat,
         fm.x + fm.width * 0.5,
@@ -1084,13 +1142,18 @@ pub fn draw_form_with_env(
                 cur_y = cur_y + hdr_h
             }
 
-            // Grouped / InsetGrouped Section Card Backdrop
+            // Grouped / InsetGrouped Section Card Backdrop (concentric radius + top specular catch-light)
+            let card_rad = vitro_spike.material.concentric_inner_radius(shell_rad, 6.0, 10.0)
+            let row_rad = vitro_spike.material.concentric_inner_radius(card_rad, 3.0, 6.0)
+            let (dest_r, dest_g, dest_b) = vitro_spike.material.adaptive_destructive_rgb(env)
             let body_h = form_section_body_height(fm, si)
             if open_t > 0.04 && body_h > 1.0 {
                 let card_y = vy + cur_y - scr
                 if fm.cfg.style != FORM_STYLE_COLUMNS && card_y + body_h >= vy && card_y <= vy + vh {
                     let card_a: f32 = if env.reduce_transparency {
-                        if light_bg { 0.62 } else { 0.28 }
+                        if light_bg { 0.64 } else { 0.30 }
+                    } else if env.tinted_mode {
+                        if light_bg { 0.50 } else { 0.17 }
                     } else if light_bg {
                         0.38
                     } else {
@@ -1100,12 +1163,15 @@ pub fn draw_form_with_env(
                     let cg: f32 = if light_bg { 1.0 } else { 0.94 }
                     let cb: f32 = if light_bg { 1.0 } else { 0.98 }
                     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-                        x: vx, y: card_y, w: vw, h: body_h, radius: 12.0,
+                        x: vx, y: card_y, w: vw, h: body_h, radius: card_rad,
                         r: cr, g: cg, b: cb, a: card_a * open_t,
                         border_px: if env.increase_contrast { 1.5 } else { 0.75 },
                         br: div_r, bg: div_g, bb: div_b, ba: (if env.increase_contrast { 0.72 } else { div_a }) * open_t,
                         _pad0: 0.0, _pad1: 0.0,
                     })
+                    if !env.increase_contrast && vw > 28.0 && body_h > 12.0 {
+                        push_form_rect(vx + card_rad * 0.75, card_y + 1.0, max_f_f32(vw - card_rad * 1.5, 4.0), 1.0, 0.5, 1.0, 1.0, 1.0, (if light_bg { 0.38 } else { 0.14 }) * open_t)
+                    }
                 }
 
                 // Count rows in this section for separator detection
@@ -1136,18 +1202,22 @@ pub fn draw_form_with_env(
                         let row_a: f32 = (if r_dis { 0.38 } else { 0.96 }) * open_t * win_alpha
 
                         if is_sel {
-                            let (sr, sg, sb_c, sa, _, _, _, _) = vitro_spike.material.adaptive_selection_backing_rgba(tr_acc, tg_acc, tb_acc, 0.5, !fm.window_active, env)
-                            push_form_rect(vx + 2.0, ry + 1.0, vw - 4.0, max_f_f32(rh - 2.0, 4.0), 8.0, sr, sg, sb_c, sa * 0.45 * open_t)
+                            let (sr, sg, sb_c, sa, _, _, _, _) = vitro_spike.material.adaptive_selection_backing_rgba(tr_acc, tg_acc, tb_acc, 0.35, !fm.window_active, env)
+                            push_form_rect(vx + 2.0, ry + 1.0, vw - 4.0, max_f_f32(rh - 2.0, 4.0), row_rad, sr, sg, sb_c, sa * 0.45 * open_t)
                         } else if is_hov || is_prs {
-                            push_form_rect(vx + 2.0, ry + 1.0, vw - 4.0, max_f_f32(rh - 2.0, 4.0), 8.0, hw_r, hw_g, hw_b, hw_a * (if is_prs { 1.3 } else { 0.85 }) * open_t)
+                            if row.kind == FORM_ROW_DESTRUCTIVE {
+                                push_form_rect(vx + 2.0, ry + 1.0, vw - 4.0, max_f_f32(rh - 2.0, 4.0), row_rad, dest_r, dest_g, dest_b, (if is_prs { 0.18 } else { 0.11 }) * open_t)
+                            } else {
+                                push_form_rect(vx + 2.0, ry + 1.0, vw - 4.0, max_f_f32(rh - 2.0, 4.0), row_rad, hw_r, hw_g, hw_b, hw_a * (if is_prs { 1.3 } else { 0.85 }) * open_t)
+                            }
                         }
 
                         let has_err = row.validation_error.len() > 0
                         let content_h_row = if has_err { rh - form_validation_extra_height() * open_t } else { rh }
                         let row_cy = ry + content_h_row * 0.5
-                        let lbl_r: f32 = if row.kind == FORM_ROW_DESTRUCTIVE { 0.95 } else { fg_r }
-                        let lbl_g: f32 = if row.kind == FORM_ROW_DESTRUCTIVE { 0.28 } else { fg_g }
-                        let lbl_b: f32 = if row.kind == FORM_ROW_DESTRUCTIVE { 0.24 } else { fg_b }
+                        let lbl_r: f32 = if row.kind == FORM_ROW_DESTRUCTIVE { dest_r } else { fg_r }
+                        let lbl_g: f32 = if row.kind == FORM_ROW_DESTRUCTIVE { dest_g } else { fg_g }
+                        let lbl_b: f32 = if row.kind == FORM_ROW_DESTRUCTIVE { dest_b } else { fg_b }
 
                         if fm.cfg.style == FORM_STYLE_COLUMNS {
                             // macOS Columns FormStyle: right-aligned label column + left-aligned value/control column
@@ -1160,15 +1230,34 @@ pub fn draw_form_with_env(
                             let ctrl_x = if fm.rtl { vx + 12.0 } else { vx + col_w + 10.0 }
                             let ctrl_w = max_f_f32(vw - col_w - 22.0, 40.0)
                             if row.kind == FORM_ROW_TOGGLE {
-                                let tx = if fm.rtl { vx + vw - col_w - 46.0 } else { ctrl_x }
-                                draw_form_mini_toggle(tx, row_cy - 10.0, row.bool_value, r_dis, act_r, act_g, act_b, light_bg, env.increase_contrast, open_t * win_alpha)
+                                let tx = if fm.rtl { vx + vw - col_w - 48.0 } else { ctrl_x }
+                                draw_form_mini_toggle(tx, row_cy - 10.0, row.bool_value, r_dis, act_r, act_g, act_b, light_bg, env, open_t * win_alpha)
+                            } else if row.kind == FORM_ROW_PICKER {
+                                let vtxt = vitro_spike.font_metrics.truncate_text_for(fm.font_family, lbl_scale, row.value_text, max_f_f32(ctrl_w - 30.0, 24.0))
+                                let vtw = vitro_spike.font_metrics.measure_text_width_for(fm.font_family, lbl_scale, vtxt)
+                                let pw = clamp_f_f32(vtw + 28.0, 48.0, ctrl_w)
+                                let ph: f32 = 24.0
+                                let px = if fm.rtl { vx + vw - col_w - 10.0 - pw } else { ctrl_x }
+                                let py = row_cy - ph * 0.5
+                                push_form_rect(px, py, pw, ph, 7.0, hw_r, hw_g, hw_b, (if is_hov || is_sel { hw_a * 1.45 } else { hw_a * 0.85 }) * open_t)
+                                let vtx = if fm.rtl { px + 20.0 } else { px + 8.0 }
+                                vitro_spike.host.draw_text(vtx, row_cy - lbl_cap * 0.5 + lbl_opt, lbl_scale, vtxt, fg_r, fg_g, fg_b, row_a * 0.92)
+                                let ch_x = if fm.rtl { px + 10.0 } else { px + pw - 10.0 }
+                                draw_form_picker_chevrons(ch_x, row_cy, sec_r, sec_g, sec_b, row_a * 0.82)
+                            } else if row.kind == FORM_ROW_DISCLOSURE {
+                                let ch_x = if fm.rtl { vx + 14.0 } else { vx + vw - 14.0 }
+                                draw_form_chevron(ch_x, row_cy, true, fm.rtl, sec_r, sec_g, sec_b, row_a * 0.72)
+                                if row.value_text.len() > 0 {
+                                    let vtxt = vitro_spike.font_metrics.truncate_text_for(fm.font_family, lbl_scale, row.value_text, max_f_f32(ctrl_w - 18.0, 24.0))
+                                    vitro_spike.host.draw_text(ctrl_x, row_cy - lbl_cap * 0.5 + lbl_opt, lbl_scale, vtxt, sec_r, sec_g, sec_b, row_a * 0.88)
+                                }
                             } else if row.value_text.len() > 0 {
                                 let vtxt = vitro_spike.font_metrics.truncate_text_for(fm.font_family, lbl_scale, row.value_text, ctrl_w)
                                 vitro_spike.host.draw_text(ctrl_x, row_cy - lbl_cap * 0.5 + lbl_opt, lbl_scale, vtxt, sec_r, sec_g, sec_b, row_a * 0.88)
                             }
                         } else {
-                            // Grouped / InsetGrouped FormStyle: leading label + trailing control/value/disclosure
-                            let trail_w: f32 = if row.kind == FORM_ROW_TOGGLE { 48.0 } else if row.kind == FORM_ROW_DISCLOSURE { 28.0 } else { vw * 0.38 }
+                            // Grouped / InsetGrouped FormStyle: leading label + trailing control/value/picker/disclosure
+                            let trail_w: f32 = if row.kind == FORM_ROW_TOGGLE { 50.0 } else if row.kind == FORM_ROW_DISCLOSURE { 28.0 } else { vw * 0.42 }
                             let ltxt = vitro_spike.font_metrics.truncate_text_for(fm.font_family, lbl_scale, row.label, max_f_f32(vw - 28.0 - trail_w, 32.0))
                             let lx = if fm.rtl {
                                 let ltw = vitro_spike.font_metrics.measure_text_width_for(fm.font_family, lbl_scale, ltxt)
@@ -1179,8 +1268,21 @@ pub fn draw_form_with_env(
                             vitro_spike.host.draw_text(lx, row_cy - lbl_cap * 0.5 + lbl_opt, lbl_scale, ltxt, lbl_r, lbl_g, lbl_b, row_a)
 
                             if row.kind == FORM_ROW_TOGGLE {
-                                let tx = if fm.rtl { vx + 14.0 } else { vx + vw - 14.0 - 36.0 }
-                                draw_form_mini_toggle(tx, row_cy - 10.0, row.bool_value, r_dis, act_r, act_g, act_b, light_bg, env.increase_contrast, open_t * win_alpha)
+                                let tx = if fm.rtl { vx + 14.0 } else { vx + vw - 14.0 - 38.0 }
+                                draw_form_mini_toggle(tx, row_cy - 10.0, row.bool_value, r_dis, act_r, act_g, act_b, light_bg, env, open_t * win_alpha)
+                            } else if row.kind == FORM_ROW_PICKER {
+                                let max_pw = max_f_f32(vw * 0.40, 56.0)
+                                let vtxt = vitro_spike.font_metrics.truncate_text_for(fm.font_family, lbl_scale, row.value_text, max_f_f32(max_pw - 28.0, 24.0))
+                                let vtw = vitro_spike.font_metrics.measure_text_width_for(fm.font_family, lbl_scale, vtxt)
+                                let pw = clamp_f_f32(vtw + 28.0, 48.0, max_pw)
+                                let ph: f32 = 24.0
+                                let px = if fm.rtl { vx + 12.0 } else { vx + vw - 12.0 - pw }
+                                let py = row_cy - ph * 0.5
+                                push_form_rect(px, py, pw, ph, 7.0, hw_r, hw_g, hw_b, (if is_hov || is_sel { hw_a * 1.45 } else { hw_a * 0.85 }) * open_t)
+                                let vtx = if fm.rtl { px + 20.0 } else { px + 8.0 }
+                                vitro_spike.host.draw_text(vtx, row_cy - lbl_cap * 0.5 + lbl_opt, lbl_scale, vtxt, fg_r, fg_g, fg_b, row_a * 0.92)
+                                let ch_x = if fm.rtl { px + 10.0 } else { px + pw - 10.0 }
+                                draw_form_picker_chevrons(ch_x, row_cy, sec_r, sec_g, sec_b, row_a * 0.82)
                             } else if row.kind == FORM_ROW_DISCLOSURE {
                                 let ch_x = if fm.rtl { vx + 14.0 } else { vx + vw - 14.0 }
                                 draw_form_chevron(ch_x, row_cy, true, fm.rtl, sec_r, sec_g, sec_b, row_a * 0.72)
@@ -1198,16 +1300,19 @@ pub fn draw_form_with_env(
                             }
                         }
 
-                        // Inline validation error hint
+                        // Inline validation error hint (contrast-safe destructive ink + warning dot)
                         if has_err {
-                            let etxt = vitro_spike.font_metrics.truncate_text_for(fm.font_family, ftr_scale, row.validation_error, max_f_f32(vw - 28.0, 32.0))
+                            let etxt = vitro_spike.font_metrics.truncate_text_for(fm.font_family, ftr_scale, row.validation_error, max_f_f32(vw - 38.0, 32.0))
+                            let err_cy = ry + content_h_row + form_validation_extra_height() * 0.5 - 2.0
+                            let dot_x = if fm.rtl { vx + vw - 18.0 } else { vx + 14.0 }
+                            push_form_rect(dot_x, err_cy - 2.5, 5.0, 5.0, 2.5, dest_r, dest_g, dest_b, 0.92 * open_t * win_alpha)
                             let ex = if fm.rtl {
                                 let etw = vitro_spike.font_metrics.measure_text_width_for(fm.font_family, ftr_scale, etxt)
-                                vx + vw - 14.0 - etw
+                                vx + vw - 24.0 - etw
                             } else {
-                                vx + 14.0
+                                vx + 23.0
                             }
-                            vitro_spike.host.draw_text(ex, ry + content_h_row + (form_validation_extra_height() - ftr_cap) * 0.5 + ftr_opt - 2.0, ftr_scale, etxt, 0.96, 0.30, 0.26, 0.92 * open_t * win_alpha)
+                            vitro_spike.host.draw_text(ex, ry + content_h_row + (form_validation_extra_height() - ftr_cap) * 0.5 + ftr_opt - 2.0, ftr_scale, etxt, dest_r, dest_g, dest_b, 0.94 * open_t * win_alpha)
                         }
 
                         // Adaptive row hairline separator inside section card
@@ -1240,6 +1345,14 @@ pub fn draw_form_with_env(
         }
     }
     fm.last_drawn_rows = drawn
+
+    // macOS 26 Liquid Glass Scroll Edge Effects (0 rects when unscrolled)
+    if vr.max_scroll > 0.5 {
+        let top_t = clamp_f_f32(fm.scroll_spring.value / 18.0, 0.0, 1.0)
+        let bot_t = clamp_f_f32((vr.max_scroll - fm.scroll_spring.value) / 18.0, 0.0, 1.0)
+        vitro_spike.material.push_scroll_edge_effect(0, fm.scroll_edge_style, vx, vy, vw, vh, top_t, env)
+        vitro_spike.material.push_scroll_edge_effect(1, fm.scroll_edge_style, vx, vy, vw, vh, bot_t, env)
+    }
 
     vitro_spike.host.VitroHost.clear_ui_clip()
 

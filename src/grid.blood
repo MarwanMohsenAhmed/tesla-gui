@@ -1,6 +1,6 @@
 namespace vitro_spike.grid
 
-// Component #19: GlassGrid (Catalog Round 2 Stage 1 — HIG / SwiftUI LazyVGrid & LazyHGrid)
+// Component #19: GlassGrid (Catalog Round 2 Stage 2 — macOS 26 Liquid Glass Twin)
 // - SwiftUI GridItem.Size fidelity: Adaptive (0), Flexible (1), Fixed (2).
 // - Dual orientation: Vertical (0 = LazyVGrid) and Horizontal (1 = LazyHGrid).
 // - True O(1) 2D Band Virtualization: computes track_count, cell_w/cell_h, visible band window
@@ -107,6 +107,7 @@ pub struct GlassGridState {
     pub tint_b: f32,
     pub rtl: bool,
     pub window_active: bool,
+    pub scroll_edge_style: i32,
 }
 
 fn clamp_g_f32(v: f32, lo: f32, hi: f32) -> f32 {
@@ -243,6 +244,7 @@ pub fn grid_new(
         tint_b: 1.00,
         rtl: false,
         window_active: true,
+        scroll_edge_style: vitro_spike.material.SCROLL_EDGE_HARD,
     }
 }
 
@@ -271,6 +273,13 @@ pub fn set_grid_group(mut gr: GlassGridState, group_id: i32, union_id: i32) {
 
 pub fn set_grid_material(mut gr: GlassGridState, preset: i32) {
     gr.material_preset = preset
+    if preset >= 0 && preset <= 3 {
+        gr.cfg.variant = preset
+    }
+}
+
+pub fn set_grid_scroll_edge_style(mut gr: GlassGridState, style: i32) {
+    gr.scroll_edge_style = if style < 0 { 0 } else if style > 2 { 2 } else { style }
 }
 
 pub fn set_grid_tint(mut gr: GlassGridState, use_custom: bool, r: f32, g: f32, b: f32) {
@@ -335,8 +344,16 @@ pub fn grid_bounds(gr: GlassGridState) -> (f32, f32, f32, f32) {
 }
 
 pub fn grid_damage_rect(gr: GlassGridState) -> (f32, f32, f32, f32) {
-    let pad: f32 = 16.0
+    let merge_pad: f32 = if gr.merge_spring.value > 0.5 { gr.merge_spring.value * 0.6 } else { 0.0 }
+    let pad: f32 = 16.0 + merge_pad
     (gr.x - pad, gr.y - pad, gr.width + pad * 2.0, gr.height + pad * 2.0)
+}
+
+pub fn grid_edge_distance(a: GlassGridState, b: GlassGridState) -> f32 {
+    vitro_spike.container.rect_edge_distance(
+        a.x + a.width * 0.5, a.y + a.height * 0.5, a.width * 0.5, a.height * 0.5,
+        b.x + b.width * 0.5, b.y + b.height * 0.5, b.width * 0.5, b.height * 0.5,
+    )
 }
 
 pub fn grid_compute_layout(gr: GlassGridState) -> GridLayoutMetrics {
@@ -473,7 +490,22 @@ pub fn grid_active_section_title(gr: GlassGridState, first_visible_idx: i32) -> 
 
 pub fn grid_scroll_by(mut gr: GlassGridState, delta: f32) {
     let lm = grid_compute_layout(gr)
-    gr.scroll_target = clamp_g_f32(gr.scroll_target + delta, 0.0, lm.max_scroll)
+    let next = gr.scroll_target + delta
+    if next < 0.0 {
+        if !gr.env.reduce_motion {
+            let over = clamp_g_f32(next * 0.35, -42.0, 0.0)
+            gr.scroll_spring.value = clamp_g_f32(gr.scroll_spring.value + over * 0.35, -42.0, lm.max_scroll + 42.0)
+        }
+        gr.scroll_target = 0.0
+    } else if next > lm.max_scroll {
+        if !gr.env.reduce_motion {
+            let over = clamp_g_f32((next - lm.max_scroll) * 0.35, 0.0, 42.0)
+            gr.scroll_spring.value = clamp_g_f32(gr.scroll_spring.value + over * 0.35, -42.0, lm.max_scroll + 42.0)
+        }
+        gr.scroll_target = lm.max_scroll
+    } else {
+        gr.scroll_target = next
+    }
 }
 
 pub fn grid_scroll_to_index(mut gr: GlassGridState, idx: i32) {
@@ -834,6 +866,22 @@ fn format_grid_badge(count: i32) -> str {
     if count > 999 { "999+" } else { "${count}" }
 }
 
+fn draw_grid_checkmark_badge(cx: f32, cy: f32, bg_r: f32, bg_g: f32, bg_b: f32, alpha: f32) needs { vitro_spike.host.VitroHost } {
+    let d: f32 = 18.0
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: cx - d * 0.5, y: cy - d * 0.5, w: d, h: d, radius: d * 0.5,
+        r: bg_r, g: bg_g, b: bg_b, a: 0.94 * alpha,
+        border_px: 1.0, br: 1.0, bg: 1.0, bb: 1.0, ba: 0.72 * alpha,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    push_grid_rect(cx - 4.0, cy + 0.0, 2.0, 2.0, 0.8, 0.99, 0.99, 1.0, 0.98 * alpha)
+    push_grid_rect(cx - 2.3, cy + 1.6, 2.0, 2.0, 0.8, 0.99, 0.99, 1.0, 0.98 * alpha)
+    push_grid_rect(cx - 0.7, cy + 2.8, 2.0, 2.0, 0.8, 0.99, 0.99, 1.0, 0.98 * alpha)
+    push_grid_rect(cx + 0.9, cy + 1.2, 2.0, 2.0, 0.8, 0.99, 0.99, 1.0, 0.98 * alpha)
+    push_grid_rect(cx + 2.5, cy - 0.5, 2.0, 2.0, 0.8, 0.99, 0.99, 1.0, 0.98 * alpha)
+    push_grid_rect(cx + 4.0, cy - 2.2, 2.0, 2.0, 0.8, 0.99, 0.99, 1.0, 0.98 * alpha)
+}
+
 pub fn draw_grid(
     mut gr: GlassGridState,
     glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
@@ -872,6 +920,9 @@ pub fn draw_grid_with_env(
 
     vitro_spike.material.push_glass_shadow(gr.x, gr.y, gr.width, gr.height, shell_rad, hov * 0.14, prs * 0.10, gr.cfg.disabled, is_clear, env)
     let mat = vitro_spike.material.resolve_adaptive_material(shell_preset, glass_cfg, 1.0, 0.0, hov * 0.14, foc, env)
+    if gr.use_custom_tint {
+        mat = vitro_spike.material.with_tint(mat, gr.tint_r, gr.tint_g, gr.tint_b)
+    }
     let pill = vitro_spike.material.build_pill(
         mat,
         gr.x + gr.width * 0.5,
@@ -910,16 +961,43 @@ pub fn draw_grid_with_env(
     let vr = grid_visible_range(gr)
     let lm = grid_compute_layout(gr)
 
-    // 2. Pinned Section Header Overlay (SwiftUI PinnedScrollableViews.sectionHeaders)
+    // 2. Floating Liquid Glass Pinned Section Header Overlay (SwiftUI PinnedScrollableViews.sectionHeaders)
     if gr.cfg.pinned_headers && grid_has_any_section(gr) {
         let active_sec = grid_active_section_title(gr, vr.first_index)
         if active_sec.len() > 0 {
             let ph_h = grid_pinned_header_height()
             let ph_y = gr.y + 10.0
+            let ph_rad = vitro_spike.material.concentric_inner_radius(shell_rad, 8.0, 8.0)
             let hdr_scale: f32 = 0.90
             let hdr_cap = vitro_spike.font_metrics.text_cap_height_for(gr.font_family, hdr_scale)
             let hdr_opt = vitro_spike.font_metrics.text_optical_y_offset_for(gr.font_family, hdr_scale)
-            push_grid_rect(vx, ph_y, vw, ph_h, 9.0, hw_r, hw_g, hw_b, if env.reduce_transparency { 0.24 } else { 0.12 })
+            let scr_t = clamp_g_f32(gr.scroll_spring.value / 14.0, 0.0, 1.0)
+            if scr_t > 0.02 {
+                push_grid_rect(vx + 2.0, ph_y + ph_h - 1.0, max_g_f32(vw - 4.0, 8.0), 4.0, 2.0, 0.01, 0.02, 0.05, 0.14 * scr_t)
+            }
+            let ph_r: f32 = if light_bg { 0.98 } else { 0.14 }
+            let ph_g: f32 = if light_bg { 0.99 } else { 0.16 }
+            let ph_b: f32 = if light_bg { 1.00 } else { 0.22 }
+            let ph_a: f32 = if env.reduce_transparency {
+                if light_bg { 0.86 } else { 0.78 }
+            } else if env.tinted_mode {
+                if light_bg { 0.68 } else { 0.50 }
+            } else if light_bg {
+                0.56
+            } else {
+                0.34
+            }
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: vx, y: ph_y, w: vw, h: ph_h, radius: ph_rad,
+                r: ph_r, g: ph_g, b: ph_b, a: ph_a,
+                border_px: if env.increase_contrast { 1.5 } else { 0.75 },
+                br: div_r, bg: div_g, bb: div_b,
+                ba: if env.increase_contrast { 0.80 } else { div_a * (0.95 + 0.35 * scr_t) },
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            if !env.increase_contrast && vw > 24.0 {
+                push_grid_rect(vx + ph_rad * 0.75, ph_y + 1.0, max_g_f32(vw - ph_rad * 1.5, 4.0), 1.0, 0.5, 1.0, 1.0, 1.0, if light_bg { 0.42 } else { 0.18 })
+            }
             let hlbl = vitro_spike.font_metrics.truncate_text_for(gr.font_family, hdr_scale, active_sec, max_g_f32(vw - 20.0, 24.0))
             let hx = if gr.rtl {
                 let htw = vitro_spike.font_metrics.measure_text_width_for(gr.font_family, hdr_scale, hlbl)
@@ -927,7 +1005,7 @@ pub fn draw_grid_with_env(
             } else {
                 vx + 10.0
             }
-            vitro_spike.host.draw_text(hx, ph_y + (ph_h - hdr_cap) * 0.5 + hdr_opt, hdr_scale, hlbl, sec_r, sec_g, sec_b, 0.90 * win_alpha)
+            vitro_spike.host.draw_text(hx, ph_y + (ph_h - hdr_cap) * 0.5 + hdr_opt, hdr_scale, hlbl, sec_r, sec_g, sec_b, 0.92 * win_alpha)
         }
     }
 
@@ -945,7 +1023,8 @@ pub fn draw_grid_with_env(
         let sub_opt = vitro_spike.font_metrics.text_optical_y_offset_for(gr.font_family, sub_scale)
         let badge_cap = vitro_spike.font_metrics.text_cap_height_for(gr.font_family, badge_scale)
         let badge_opt = vitro_spike.font_metrics.text_optical_y_offset_for(gr.font_family, badge_scale)
-        let tile_rad: f32 = 12.0
+        let tile_rad: f32 = vitro_spike.material.concentric_inner_radius(shell_rad, 6.0, 10.0)
+        let swatch_rad: f32 = vitro_spike.material.concentric_inner_radius(tile_rad, 5.0, 6.0)
 
         let idx = vr.first_index
         while idx <= vr.last_index {
@@ -966,15 +1045,23 @@ pub fn draw_grid_with_env(
                 let tw = max_g_f32(cw - inset * 2.0, 16.0)
                 let th = max_g_f32(ch - inset * 2.0, 16.0)
 
-                // Tile surface backing + LiquidLens lift on active selection
+                // Tile surface backing + LiquidLens lift on active selection (center-aligned shadow)
                 if is_sel && lens_b > 0.02 && !env.reduce_motion {
-                    vitro_spike.material.push_lens_lift_shadow(tx, ty, tw, th, tile_rad, lens_b, false, env)
+                    vitro_spike.material.push_lens_lift_shadow(tx + tw * 0.5, ty + th * 0.5, tw, th, tile_rad, lens_b, false, env)
                 }
                 let base_r: f32 = if light_bg { 1.0 } else { 0.92 }
                 let base_g: f32 = if light_bg { 1.0 } else { 0.94 }
                 let base_b: f32 = if light_bg { 1.0 } else { 0.98 }
                 let base_a: f32 = if env.reduce_transparency {
-                    if light_bg { 0.65 } else { 0.28 }
+                    if light_bg { 0.68 } else { 0.30 }
+                } else if env.tinted_mode {
+                    if is_hov {
+                        if light_bg { 0.60 } else { 0.24 }
+                    } else if light_bg {
+                        0.48
+                    } else {
+                        0.18
+                    }
                 } else if is_hov {
                     if light_bg { 0.50 } else { 0.18 }
                 } else if light_bg {
@@ -982,7 +1069,7 @@ pub fn draw_grid_with_env(
                 } else {
                     0.12
                 }
-                let (sr, sg, sb_c, sa, _, _, _, _) = vitro_spike.material.adaptive_selection_backing_rgba(tr_acc, tg_acc, tb_acc, 0.5, !gr.window_active, env)
+                let (sr, sg, sb_c, sa, _, _, _, _) = vitro_spike.material.adaptive_selection_backing_rgba(tr_acc, tg_acc, tb_acc, lens_b, !gr.window_active, env)
                 let fill_r = if is_sel { sr } else { base_r }
                 let fill_g = if is_sel { sg } else { base_g }
                 let fill_b = if is_sel { sb_c } else { base_b }
@@ -1006,10 +1093,21 @@ pub fn draw_grid_with_env(
                 let sw_r = if cell.has_accent { cell.accent_r } else { act_r }
                 let sw_g = if cell.has_accent { cell.accent_g } else { act_g }
                 let sw_b = if cell.has_accent { cell.accent_b } else { act_b }
+                if (is_sel || is_hov) && !c_dis && !env.increase_contrast && tw > 24.0 {
+                    let catch_w = max_g_f32(tw - tile_rad * 1.5, 8.0)
+                    push_grid_rect(tx + (tw - catch_w) * 0.5, ty + 1.0, catch_w, 1.2, 0.6, 1.0, 1.0, 1.0, (if is_sel { 0.28 + 0.16 * lens_b } else { 0.16 }) * win_alpha)
+                }
                 push_grid_rect(
-                    tx + 6.0, ty + 6.0, max_g_f32(tw - 12.0, 8.0), max_g_f32(swatch_h - 6.0, 8.0), 8.0,
+                    tx + 6.0, ty + 6.0, max_g_f32(tw - 12.0, 8.0), max_g_f32(swatch_h - 6.0, 8.0), swatch_rad,
                     sw_r, sw_g, sw_b, (if c_dis { 0.20 } else if is_sel { 0.44 } else { 0.30 }) * win_alpha,
                 )
+
+                // Multi-select circular checkmark badge in top-leading corner
+                if gr.cfg.selection_mode == GRID_SEL_MULTIPLE && is_sel {
+                    let ck_x = if gr.rtl { tx + tw - 17.0 } else { tx + 17.0 }
+                    let ck_y = ty + 17.0
+                    draw_grid_checkmark_badge(ck_x, ck_y, act_r, act_g, act_b, win_alpha)
+                }
 
                 // Optional count badge in top-trailing corner
                 if cell.badge_count > 0 {
@@ -1060,6 +1158,19 @@ pub fn draw_grid_with_env(
         }
     }
     gr.last_drawn_cells = drawn
+
+    // macOS 26 Liquid Glass Dual-Axis Scroll Edge Effects (0 rects when unscrolled)
+    if lm.max_scroll > 0.5 {
+        let start_t = clamp_g_f32(gr.scroll_spring.value / 18.0, 0.0, 1.0)
+        let end_t = clamp_g_f32((lm.max_scroll - gr.scroll_spring.value) / 18.0, 0.0, 1.0)
+        if gr.cfg.orientation == GRID_ORIENT_HORIZONTAL {
+            vitro_spike.material.push_scroll_edge_effect(2, gr.scroll_edge_style, vx, vy, vw, vh, start_t, env)
+            vitro_spike.material.push_scroll_edge_effect(3, gr.scroll_edge_style, vx, vy, vw, vh, end_t, env)
+        } else {
+            vitro_spike.material.push_scroll_edge_effect(0, gr.scroll_edge_style, vx, vy, vw, vh, start_t, env)
+            vitro_spike.material.push_scroll_edge_effect(1, gr.scroll_edge_style, vx, vy, vw, vh, end_t, env)
+        }
+    }
 
     vitro_spike.host.VitroHost.clear_ui_clip()
 

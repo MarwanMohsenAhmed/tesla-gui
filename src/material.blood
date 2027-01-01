@@ -1338,3 +1338,179 @@ pub fn adaptive_active_accent_rgb(
         (clamp_f32(ar, 0.0, 1.0), clamp_f32(ag, 0.0, 1.0), clamp_f32(ab, 0.0, 1.0))
     }
 }
+
+// --- Catalog Round 2 Stage 2: Concentric Radii, Adaptive Destructive Ink & Scroll Edge Effects ---
+
+pub const SCROLL_EDGE_SOFT: i32 = 0
+pub const SCROLL_EDGE_HARD: i32 = 1
+pub const SCROLL_EDGE_NONE: i32 = 2
+
+// macOS 26 Liquid Glass WWDC25 concentric corner geometry:
+// inner_radius = max(outer_radius - inset_px, min_radius).
+pub fn concentric_inner_radius(outer_radius: f32, inset_px: f32, min_radius: f32) -> f32 {
+    let r = outer_radius - inset_px
+    if r < min_radius { min_radius } else { r }
+}
+
+// Contrast-safe Apple HIG system destructive red across light/dark backdrops & Increase Contrast.
+pub fn adaptive_destructive_rgb(env: GlassAppearanceEnv) -> (f32, f32, f32) {
+    if is_light_backdrop(env) {
+        if env.increase_contrast {
+            (0.66, 0.04, 0.08)
+        } else {
+            (0.80, 0.14, 0.16)
+        }
+    } else {
+        if env.increase_contrast {
+            (1.00, 0.42, 0.38)
+        } else {
+            (0.96, 0.30, 0.26)
+        }
+    }
+}
+
+// macOS 26 Liquid Glass scrollEdgeEffectStyle (.soft = 0, .hard = 1, .none = 2).
+// edge: 0 = Top, 1 = Bottom, 2 = Left, 3 = Right.
+// Emits ZERO rects when style == SCROLL_EDGE_NONE or intensity <= 0.01 (preserves <1% idle GPU).
+pub fn push_scroll_edge_effect(
+    edge: i32,
+    style: i32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    intensity: f32,
+    env: GlassAppearanceEnv,
+) needs { vitro_spike.host.VitroHost } {
+    let t = clamp_f32(intensity, 0.0, 1.0)
+    if style == SCROLL_EDGE_NONE || t <= 0.01 || w <= 2.0 || h <= 2.0 {
+        return
+    }
+    let light_bg = is_light_backdrop(env)
+    let is_hard = style == SCROLL_EDGE_HARD
+    let vr: f32 = if light_bg { 0.96 } else { 0.06 }
+    let vg: f32 = if light_bg { 0.97 } else { 0.08 }
+    let vb: f32 = if light_bg { 0.99 } else { 0.12 }
+    let base_a: f32 = if env.reduce_transparency {
+        if is_hard { 0.36 } else { 0.26 }
+    } else if env.tinted_mode {
+        if is_hard { 0.26 } else { 0.18 }
+    } else {
+        if is_hard { 0.18 } else { 0.13 }
+    }
+
+    let band_d: f32 = if is_hard { 14.0 } else { 20.0 }
+    if edge == 0 || edge == 1 {
+        let eff_d = min_m_f32(band_d, h * 0.35)
+        let d1 = eff_d
+        let d2 = eff_d * 0.56
+        let d3 = eff_d * 0.24
+        if edge == 0 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: x, y: y, w: w, h: d1, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.36 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: x, y: y, w: w, h: d2, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.58 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: x, y: y, w: w, h: d3, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.85 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            if is_hard {
+                let (dr, dg, db, da) = adaptive_divider_rgba(env)
+                let lh: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: x, y: y, w: w, h: lh, radius: 0.0,
+                    r: dr, g: dg, b: db, a: da * 1.15 * t,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        } else {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: x, y: y + h - d1, w: w, h: d1, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.36 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: x, y: y + h - d2, w: w, h: d2, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.58 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: x, y: y + h - d3, w: w, h: d3, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.85 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            if is_hard {
+                let (dr, dg, db, da) = adaptive_divider_rgba(env)
+                let lh: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: x, y: y + h - lh, w: w, h: lh, radius: 0.0,
+                    r: dr, g: dg, b: db, a: da * 1.15 * t,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+    } else {
+        let eff_d = min_m_f32(band_d, w * 0.35)
+        let d1 = eff_d
+        let d2 = eff_d * 0.56
+        let d3 = eff_d * 0.24
+        if edge == 2 {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: x, y: y, w: d1, h: h, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.36 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: x, y: y, w: d2, h: h, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.58 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: x, y: y, w: d3, h: h, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.85 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            if is_hard {
+                let (dr, dg, db, da) = adaptive_divider_rgba(env)
+                let lw: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: x, y: y, w: lw, h: h, radius: 0.0,
+                    r: dr, g: dg, b: db, a: da * 1.15 * t,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        } else {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: x + w - d1, y: y, w: d1, h: h, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.36 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: x + w - d2, y: y, w: d2, h: h, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.58 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: x + w - d3, y: y, w: d3, h: h, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.85 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            if is_hard {
+                let (dr, dg, db, da) = adaptive_divider_rgba(env)
+                let lw: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: x + w - lw, y: y, w: lw, h: h, radius: 0.0,
+                    r: dr, g: dg, b: db, a: da * 1.15 * t,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+    }
+}

@@ -1,6 +1,6 @@
 namespace vitro_spike.list
 
-// Component #18a: GlassList (Catalog Round 2 Stage 1 — HIG / SwiftUI List + Virtualization)
+// Component #18a: GlassList (Catalog Round 2 Stage 2 — macOS 26 Liquid Glass Twin + Virtualization)
 // - SwiftUI ListStyle fidelity: Plain (0), Inset (1), InsetGrouped (2), Grouped (3), Sidebar (4).
 // - Virtualization: O(1) uniform fast-path + section-aware visible-window culling with configurable
 //   overscan buffer, spring-driven scroll & rubber-band overscroll snap-back, interactive floating
@@ -107,6 +107,7 @@ pub struct GlassListState {
     pub tint_b: f32,
     pub rtl: bool,
     pub window_active: bool,
+    pub scroll_edge_style: i32,
 }
 
 fn clamp_l_f32(v: f32, lo: f32, hi: f32) -> f32 {
@@ -323,6 +324,7 @@ pub fn list_new(
         tint_b: 1.00,
         rtl: false,
         window_active: true,
+        scroll_edge_style: vitro_spike.material.SCROLL_EDGE_HARD,
     }
 }
 
@@ -346,6 +348,13 @@ pub fn set_list_group(mut ls: GlassListState, group_id: i32, union_id: i32) {
 
 pub fn set_list_material(mut ls: GlassListState, preset: i32) {
     ls.material_preset = preset
+    if preset >= 0 && preset <= 3 {
+        ls.cfg.variant = preset
+    }
+}
+
+pub fn set_list_scroll_edge_style(mut ls: GlassListState, style: i32) {
+    ls.scroll_edge_style = if style < 0 { 0 } else if style > 2 { 2 } else { style }
 }
 
 pub fn set_list_tint(mut ls: GlassListState, use_custom: bool, r: f32, g: f32, b: f32) {
@@ -422,8 +431,16 @@ pub fn list_bounds(ls: GlassListState) -> (f32, f32, f32, f32) {
 }
 
 pub fn list_damage_rect(ls: GlassListState) -> (f32, f32, f32, f32) {
-    let pad: f32 = 16.0
+    let merge_pad: f32 = if ls.merge_spring.value > 0.5 { ls.merge_spring.value * 0.6 } else { 0.0 }
+    let pad: f32 = 16.0 + merge_pad
     (ls.x - pad, ls.y - pad, ls.width + pad * 2.0, ls.height + pad * 2.0)
+}
+
+pub fn list_edge_distance(a: GlassListState, b: GlassListState) -> f32 {
+    vitro_spike.container.rect_edge_distance(
+        a.x + a.width * 0.5, a.y + a.height * 0.5, a.width * 0.5, a.height * 0.5,
+        b.x + b.width * 0.5, b.y + b.height * 0.5, b.width * 0.5, b.height * 0.5,
+    )
 }
 
 // --- Section Helpers ---
@@ -627,16 +644,22 @@ pub fn list_visible_range(ls: GlassListState) -> ListVisibleRange {
 pub fn list_scroll_by(mut ls: GlassListState, delta_y: f32) {
     let vr = list_visible_range(ls)
     let next = ls.scroll_target + delta_y
-    // Rubber-band overscroll resistance when dragging past bounds
+    // macOS rubber-band overscroll: impart damped displacement past bounds, then recoil to clamped target
     if next < 0.0 {
-        ls.scroll_target = next * 0.35
+        if !ls.env.reduce_motion {
+            let over = clamp_l_f32(next * 0.35, -42.0, 0.0)
+            ls.scroll_spring.value = clamp_l_f32(ls.scroll_spring.value + over * 0.35, -42.0, vr.max_scroll + 42.0)
+        }
+        ls.scroll_target = 0.0
     } else if next > vr.max_scroll {
-        ls.scroll_target = vr.max_scroll + (next - vr.max_scroll) * 0.35
+        if !ls.env.reduce_motion {
+            let over = clamp_l_f32((next - vr.max_scroll) * 0.35, 0.0, 42.0)
+            ls.scroll_spring.value = clamp_l_f32(ls.scroll_spring.value + over * 0.35, -42.0, vr.max_scroll + 42.0)
+        }
+        ls.scroll_target = vr.max_scroll
     } else {
         ls.scroll_target = next
     }
-    // Snap target back into valid scroll bounds for spring settle
-    ls.scroll_target = clamp_l_f32(ls.scroll_target, 0.0, vr.max_scroll)
 }
 
 pub fn list_scroll_to_index(mut ls: GlassListState, idx: i32) {
@@ -1126,6 +1149,9 @@ pub fn draw_list_with_env(
 
     vitro_spike.material.push_glass_shadow(ls.x, ls.y, ls.width, ls.height, shell_rad, hov * 0.16, prs * 0.10, ls.cfg.disabled, is_clear, env)
     let mat = vitro_spike.material.resolve_adaptive_material(shell_preset, glass_cfg, 1.0, 0.0, hov * 0.15, foc, env)
+    if ls.use_custom_tint {
+        mat = vitro_spike.material.with_tint(mat, ls.tint_r, ls.tint_g, ls.tint_b)
+    }
     let pill = vitro_spike.material.build_pill(
         mat,
         ls.x + ls.width * 0.5,
@@ -1184,7 +1210,18 @@ pub fn draw_list_with_env(
         let sec_opt = vitro_spike.font_metrics.text_optical_y_offset_for(ls.font_family, sec_scale)
         let badge_cap = vitro_spike.font_metrics.text_cap_height_for(ls.font_family, badge_scale)
         let badge_opt = vitro_spike.font_metrics.text_optical_y_offset_for(ls.font_family, badge_scale)
-        let row_rad: f32 = if ls.cfg.style == LIST_STYLE_PLAIN { 6.0 } else { 10.0 }
+        let card_rad: f32 = vitro_spike.material.concentric_inner_radius(shell_rad, 6.0, 10.0)
+        let row_rad: f32 = if ls.cfg.style == LIST_STYLE_PLAIN {
+            6.0
+        } else if ls.cfg.style == LIST_STYLE_SIDEBAR {
+            vitro_spike.material.concentric_inner_radius(shell_rad, list_horizontal_inset(ls), 10.0)
+        } else if ls.cfg.style == LIST_STYLE_INSET_GROUPED || ls.cfg.style == LIST_STYLE_GROUPED {
+            vitro_spike.material.concentric_inner_radius(card_rad, 2.0, 8.0)
+        } else {
+            vitro_spike.material.concentric_inner_radius(shell_rad, 4.0, 8.0)
+        }
+        let (dest_r, dest_g, dest_b) = vitro_spike.material.adaptive_destructive_rgb(env)
+        let is_grouped_style = ls.cfg.style == LIST_STYLE_INSET_GROUPED || ls.cfg.style == LIST_STYLE_GROUPED
 
         let cur_y = list_row_content_y(ls, vr.first_index.to_u64())
         if ls.has_sections && ls.items[vr.first_index.to_u64()].section.len() > 0 {
@@ -1246,19 +1283,45 @@ pub fn draw_list_with_env(
                 let sw_shift: f32 = if is_swiped { list_swipe_action_width() * sw_t } else { 0.0 }
                 let row_x = if ls.rtl { vx + sw_shift } else { vx - sw_shift }
 
-                // Grouped / InsetGrouped card row backing or macOS alternating zebra tint
-                if ls.cfg.style == LIST_STYLE_INSET_GROUPED || ls.cfg.style == LIST_STYLE_GROUPED {
-                    let card_a: f32 = if env.reduce_transparency {
-                        if light_bg { 0.55 } else { 0.24 }
-                    } else if light_bg {
-                        0.32
-                    } else {
-                        0.10
+                // Unified macOS 26 Grouped / InsetGrouped section card container (drawn once per visible section)
+                if is_grouped_style {
+                    let starts_vis_group = i_idx == vr.first_index || (ls.has_sections && it.section.len() > 0)
+                    if starts_vis_group {
+                        let span_rows: i32 = 1
+                        let scan = i_idx + 1
+                        while scan <= vr.last_index {
+                            if ls.has_sections && ls.items[scan.to_u64()].section.len() > 0 {
+                                break
+                            }
+                            span_rows = span_rows + 1
+                            scan = scan + 1
+                        }
+                        let card_h = (span_rows.to_f32() * pitch - max_l_f32(ls.cfg.row_spacing, 0.0)) * open_t
+                        let card_a: f32 = if env.reduce_transparency {
+                            if light_bg { 0.62 } else { 0.28 }
+                        } else if env.tinted_mode {
+                            if light_bg { 0.48 } else { 0.17 }
+                        } else if light_bg {
+                            0.36
+                        } else {
+                            0.11
+                        }
+                        let cr: f32 = if light_bg { 1.0 } else { 0.92 }
+                        let cg: f32 = if light_bg { 1.0 } else { 0.94 }
+                        let cb: f32 = if light_bg { 1.0 } else { 0.98 }
+                        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                            x: vx, y: ry, w: vw, h: card_h, radius: card_rad,
+                            r: cr, g: cg, b: cb, a: card_a * open_t,
+                            border_px: if env.increase_contrast { 1.5 } else { 0.75 },
+                            br: div_r, bg: div_g, bb: div_b,
+                            ba: (if env.increase_contrast { 0.72 } else { div_a }) * open_t,
+                            _pad0: 0.0, _pad1: 0.0,
+                        })
+                        // Subtle top inner specular catch-light on grouped section card
+                        if !env.increase_contrast && vw > 24.0 && card_h > 12.0 {
+                            push_list_rect(vx + card_rad * 0.75, ry + 1.0, max_l_f32(vw - card_rad * 1.5, 4.0), 1.0, 0.5, 1.0, 1.0, 1.0, (if light_bg { 0.36 } else { 0.14 }) * open_t)
+                        }
                     }
-                    let cr: f32 = if light_bg { 1.0 } else { 0.92 }
-                    let cg: f32 = if light_bg { 1.0 } else { 0.94 }
-                    let cb: f32 = if light_bg { 1.0 } else { 0.98 }
-                    push_list_rect(row_x, ry, vw, row_h * open_t, row_rad, cr, cg, cb, card_a * open_t)
                 } else if ls.cfg.alternating_rows && (i_idx % 2 == 1) {
                     push_list_rect(row_x, ry, vw, row_h * open_t, row_rad, hw_r, hw_g, hw_b, hw_a * 0.45 * open_t)
                 }
@@ -1267,7 +1330,7 @@ pub fn draw_list_with_env(
                 if is_swiped && sw_t > 0.05 {
                     let sw_w = list_swipe_action_width() * sw_t
                     let sw_x = if ls.rtl { vx } else { vx + vw - sw_w }
-                    push_list_rect(sw_x + 2.0, ry + 1.0, max_l_f32(sw_w - 4.0, 4.0), row_h * open_t - 2.0, 8.0, 0.92, 0.24, 0.22, 0.92 * open_t)
+                    push_list_rect(sw_x + 2.0, ry + 1.0, max_l_f32(sw_w - 4.0, 4.0), row_h * open_t - 2.0, 8.0, dest_r, dest_g, dest_b, 0.94 * open_t)
                     if sw_w > 34.0 {
                         let sw_lbl = vitro_spike.font_metrics.truncate_text_for(ls.font_family, sub_scale, it.swipe_action_label, max_l_f32(sw_w - 10.0, 12.0))
                         let sw_tw = vitro_spike.font_metrics.measure_text_width_for(ls.font_family, sub_scale, sw_lbl)
@@ -1281,17 +1344,25 @@ pub fn draw_list_with_env(
 
                 // Selection capsule / Hover wash / Increase Contrast border
                 if is_sel {
-                    let (sr, sg, sb_c, sa, _, _, _, _) = vitro_spike.material.adaptive_selection_backing_rgba(tr_acc, tg_acc, tb_acc, 0.5, !ls.window_active, env)
+                    let sel_h = row_h * open_t
+                    let (sr, sg, sb_c, sa, sbr, sbg, sbb, sba) = vitro_spike.material.adaptive_selection_backing_rgba(tr_acc, tg_acc, tb_acc, lens_b, !ls.window_active, env)
                     if lens_b > 0.02 && !env.reduce_motion {
-                        vitro_spike.material.push_lens_lift_shadow(row_x, ry, vw, row_h * open_t, row_rad, lens_b, false, env)
+                        vitro_spike.material.push_lens_lift_shadow(row_x + vw * 0.5, ry + sel_h * 0.5, vw, sel_h, row_rad, lens_b, false, env)
                     }
                     vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-                        x: row_x, y: ry, w: vw, h: row_h * open_t, radius: row_rad,
+                        x: row_x, y: ry, w: vw, h: sel_h, radius: row_rad,
                         r: sr, g: sg, b: sb_c, a: sa * (if row_dis { 0.45 } else { 1.0 }) * open_t,
-                        border_px: if env.increase_contrast { 1.5 } else { 0.0 },
-                        br: act_r, bg: act_g, bb: act_b, ba: if env.increase_contrast { 0.85 * open_t } else { 0.0 },
+                        border_px: if env.increase_contrast { 1.5 } else if ls.cfg.style == LIST_STYLE_SIDEBAR { 0.85 } else { 0.0 },
+                        br: if env.increase_contrast { act_r } else { sbr },
+                        bg: if env.increase_contrast { act_g } else { sbg },
+                        bb: if env.increase_contrast { act_b } else { sbb },
+                        ba: (if env.increase_contrast { 0.85 } else if ls.cfg.style == LIST_STYLE_SIDEBAR { sba * 0.85 } else { 0.0 }) * open_t,
                         _pad0: 0.0, _pad1: 0.0,
                     })
+                    if !row_dis && !env.increase_contrast && vw > 28.0 && sel_h > 10.0 {
+                        let catch_w = max_l_f32(vw - row_rad * 1.5, 8.0)
+                        push_list_rect(row_x + (vw - catch_w) * 0.5, ry + 1.0, catch_w, 1.2, 0.6, 1.0, 1.0, 1.0, (0.22 + 0.16 * lens_b) * open_t * win_alpha)
+                    }
                 } else if is_hov || is_prs {
                     let wa = hw_a * (if is_prs { 1.35 } else { 0.95 }) * open_t
                     push_list_rect(row_x, ry, vw, row_h * open_t, row_rad, hw_r, hw_g, hw_b, wa)
@@ -1350,6 +1421,15 @@ pub fn draw_list_with_env(
 
                 // Trailing accessory rendering
                 let row_cy = ry + row_h * open_t * 0.5
+                if ls.cfg.selection_mode == LIST_SEL_MULTIPLE && is_sel && it.accessory != LIST_ACCESSORY_CHECKMARK {
+                    let ms_x = if ls.rtl {
+                        if it.accessory == LIST_ACCESSORY_NONE { row_x + 15.0 } else { row_x + 31.0 }
+                    } else {
+                        if it.accessory == LIST_ACCESSORY_NONE { row_x + vw - 15.0 } else { row_x + vw - 31.0 }
+                    }
+                    push_list_rect(ms_x - 8.0, row_cy - 8.0, 16.0, 16.0, 8.0, act_r, act_g, act_b, 0.90 * open_t * win_alpha)
+                    draw_list_checkmark(ms_x, row_cy - 0.5, 0.99, 0.99, 1.0, row_a)
+                }
                 if it.accessory == LIST_ACCESSORY_DISCLOSURE {
                     let ax = if ls.rtl { row_x + 14.0 } else { row_x + vw - 14.0 }
                     draw_list_chevron(ax, row_cy, true, ls.rtl, sub_r, sub_g, sub_b, row_a * 0.72)
@@ -1379,7 +1459,7 @@ pub fn draw_list_with_env(
                 // Adaptive 1px (or 1.5px Increase Contrast) hairline separator
                 let has_next_in_sec = (i_idx + 1) < ls.items.len().to_i32() &&
                     !(ls.has_sections && ls.items[(i_idx + 1).to_u64()].section.len() > 0)
-                if ls.cfg.show_separators && has_next_in_sec && !is_sel {
+                if ls.cfg.show_separators && ls.cfg.style != LIST_STYLE_SIDEBAR && has_next_in_sec && !is_sel {
                     let sep_inset = clamp_l_f32(ls.cfg.separator_inset, 0.0, vw * 0.4)
                     let sep_x = if ls.rtl { row_x + 8.0 } else { row_x + sep_inset }
                     let sep_w = max_l_f32(vw - sep_inset - 8.0, 8.0)
@@ -1393,6 +1473,14 @@ pub fn draw_list_with_env(
         }
     }
     ls.last_drawn_rows = drawn
+
+    // macOS 26 Liquid Glass Scroll Edge Effects (0 rects when unscrolled)
+    if vr.max_scroll > 0.5 {
+        let top_t = clamp_l_f32(ls.scroll_spring.value / 18.0, 0.0, 1.0)
+        let bot_t = clamp_l_f32((vr.max_scroll - ls.scroll_spring.value) / 18.0, 0.0, 1.0)
+        vitro_spike.material.push_scroll_edge_effect(0, ls.scroll_edge_style, vx, vy, vw, vh, top_t, env)
+        vitro_spike.material.push_scroll_edge_effect(1, ls.scroll_edge_style, vx, vy, vw, vh, bot_t, env)
+    }
 
     vitro_spike.host.VitroHost.clear_ui_clip()
 
