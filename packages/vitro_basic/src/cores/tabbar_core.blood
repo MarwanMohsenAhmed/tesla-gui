@@ -1,0 +1,948 @@
+namespace vitro_basic.tabbar_core
+
+// Headless, material-agnostic TabBar state & interaction core (Phase 4, Wave 2).
+// Owns floating capsule + detached Search Role layout metrics, minimize-on-scroll state,
+// HIG >=44pt hit rect, overdrag-safe damage rect, edge distance, 10 shared core springs,
+// drag/flick/long-press/reselect/keyboard state machine, RTL mirroring via a11y.rtl_slot_index,
+// rubber-band overdrag via geometry.rubber_band_range, and mode-agnostic SF-style tab icons.
+// ZERO Glass or Solid material references; ZERO neck_spring/merge_spring; ZERO VitroHost.push_pill.
+
+pub const TABBAR_SIZE_COMPACT: i32 = 0
+pub const TABBAR_SIZE_REGULAR: i32 = 1
+pub const TABBAR_SIZE_LARGE: i32 = 2
+
+pub const TABBAR_HEIGHT_COMPACT: f32 = 48.0
+pub const TABBAR_HEIGHT_REGULAR: f32 = 56.0
+pub const TABBAR_HEIGHT_LARGE: f32 = 62.0
+pub const TABBAR_MIN_HEIGHT_PX: f32 = 48.0
+pub const TABBAR_MIN_TAB_WIDTH_PX: f32 = 56.0
+pub const TABBAR_MIN_HIT_TARGET_PX: f32 = 44.0
+pub const TABBAR_INNER_PAD_PX: f32 = 4.5
+pub const TABBAR_DRAG_THRESHOLD_PX: f32 = 5.0
+pub const TABBAR_MAX_OVERDRAG_SLOTS: f32 = 0.14
+pub const TABBAR_SEARCH_GAP_PX: f32 = 10.0
+pub const TABBAR_ICON_SEARCH: i32 = 6
+pub const TABBAR_MINIMIZE_NEVER: i32 = 0
+pub const TABBAR_MINIMIZE_ON_SCROLL_DOWN: i32 = 1
+pub const TABBAR_MINIMIZE_AUTOMATIC: i32 = 2
+
+pub struct TabItem {
+    pub id: str,
+    pub label: str,
+    pub icon_kind: i32,
+    pub badge_count: i32,
+}
+
+pub struct TabBarCore {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub size_preset: i32,
+    pub inner_pad_px: f32,
+    pub min_tab_width_px: f32,
+    pub search_gap_px: f32,
+    pub min_hit_target_px: f32,
+    pub damage_pad_px: f32,
+    pub tabs: Vec<TabItem>,
+    pub selected_index: i32,
+    pub preview_index: i32,
+    pub drag_origin_index: i32,
+    pub tint_variant: i32,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub hovered_idx: i32,
+    pub pressed: bool,
+    pub dragging: bool,
+    pub focused: bool,
+    pub disabled: bool,
+    pub font_family: i32,
+    pub label_scale: f32,
+    pub stack_gap_px: f32,
+    pub show_badges: bool,
+    pub badge_scale: f32,
+    pub press_start_x: f32,
+    pub press_start_y: f32,
+    pub drag_slot: f32,
+    pub drag_grab_offset_slots: f32,
+    pub drag_threshold_px: f32,
+    pub long_press_sec: f32,
+    pub max_overdrag_slots: f32,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub press_hold_sec: f32,
+    pub long_press_triggered: bool,
+    pub long_press_fired: bool,
+    pub long_press_cleared_badge: bool,
+    pub long_press_index: i32,
+    pub text_dir: i32,
+    pub has_search_tab: bool,
+    pub minimize_behavior: i32,
+    pub minimized: bool,
+    pub reselected: bool,
+    pub reselected_index: i32,
+    pub dark_ink: bool,
+    pub backdrop_luma: f32,
+    pub use_env_luma: bool,
+    pub reduce_transparency: bool,
+    pub increase_contrast: bool,
+    pub reduce_motion: bool,
+    // 10 shared core springs (neck_spring & merge_spring remain Glass-only in vitro_basic_glass.tabbar)
+    pub droplet_spring: vitro_basic.spring.Spring1D,
+    pub page_spring: vitro_basic.spring.Spring1D,
+    pub lift_spring: vitro_basic.spring.Spring1D,
+    pub stretch_spring: vitro_basic.spring.Spring1D,
+    pub hover_spring: vitro_basic.spring.Spring1D,
+    pub focus_spring: vitro_basic.spring.Spring1D,
+    pub press_spring: vitro_basic.spring.Spring1D,
+    pub tab_hover_spring: vitro_basic.spring.Spring1D,
+    pub search_active_spring: vitro_basic.spring.Spring1D,
+    pub minimize_spring: vitro_basic.spring.Spring1D,
+    // Optional per-instance spring overrides
+    pub use_custom_springs: bool,
+    pub droplet_duration: f32,
+    pub droplet_bounce: f32,
+    pub page_duration: f32,
+    pub lift_duration: f32,
+    pub lift_bounce: f32,
+    pub stretch_decay_duration: f32,
+    pub stretch_amount: f32,
+    pub hover_duration: f32,
+    pub tab_hover_duration: f32,
+    pub press_duration: f32,
+    pub focus_duration: f32,
+    pub focus_bounce: f32,
+    pub search_morph_duration: f32,
+    pub minimize_duration: f32,
+}
+
+pub fn infer_size_preset(height: f32) -> i32 {
+    if height <= 50.0 {
+        TABBAR_SIZE_COMPACT
+    } else if height >= 60.0 {
+        TABBAR_SIZE_LARGE
+    } else {
+        TABBAR_SIZE_REGULAR
+    }
+}
+
+pub fn height_for_size(size_preset: i32) -> f32 {
+    match size_preset {
+        0 => TABBAR_HEIGHT_COMPACT,
+        2 => TABBAR_HEIGHT_LARGE,
+        _ => TABBAR_HEIGHT_REGULAR,
+    }
+}
+
+pub fn rubber_band_slot(raw_slot: f32, max_slot: f32, max_overdrag: f32, reduce_motion: bool) -> f32 {
+    if reduce_motion || max_overdrag <= 0.0 {
+        return vitro_basic.math.clamp_f32(raw_slot, 0.0, max_slot)
+    }
+    vitro_basic.geometry.rubber_band_range(raw_slot, 0.0, max_slot, max_overdrag)
+}
+
+pub fn visual_slot(logical_slot: f32, main_count: i32, text_dir: i32) -> f32 {
+    let max_slot = if main_count > 1 { (main_count - 1).to_f32() } else { 0.0 }
+    if text_dir == 1 {
+        max_slot - logical_slot
+    } else {
+        logical_slot
+    }
+}
+
+// HIG-clamped effective visual size (ensures >=48px height and >=min_tab_w per tab).
+pub fn effective_size(width: f32, height: f32, count: i32, min_tab_w: f32) -> (f32, f32) {
+    let c = if count < 1 { 1 } else { count }
+    let floor_tab_w = vitro_basic.math.max_f32(min_tab_w, 44.0)
+    let min_w = c.to_f32() * floor_tab_w
+    let ew = if width < min_w { min_w } else { width }
+    let eh = if height < TABBAR_MIN_HEIGHT_PX { TABBAR_MIN_HEIGHT_PX } else { height }
+    (ew, eh)
+}
+
+// Compute main capsule & optional detached Search pill layout metrics (LTR/RTL + minimize-on-scroll).
+// Returns (main_x, cur_main_w, full_main_w, search_x, search_d, tab_w, eff_h, main_count, detached).
+pub fn layout_metrics(c: TabBarCore) -> (f32, f32, f32, f32, f32, f32, f32, i32, bool) {
+    let n = c.tabs.len().to_i32()
+    let (eff_w, eff_h) = effective_size(c.width, c.height, n, c.min_tab_width_px)
+    let detached = c.has_search_tab && n >= 2
+    let main_count = if detached { n - 1 } else { if n < 1 { 1 } else { n } }
+    let search_d = if detached { eff_h } else { 0.0 }
+    let gap = if detached { vitro_basic.math.clamp_f32(c.search_gap_px, 4.0, 24.0) } else { 0.0 }
+    let floor_tab_w = vitro_basic.math.max_f32(c.min_tab_width_px, 44.0)
+    let min_main_w = main_count.to_f32() * floor_tab_w
+    let full_main_w = if detached {
+        vitro_basic.math.max_f32(eff_w - search_d - gap, min_main_w)
+    } else {
+        eff_w
+    }
+    let min_t = vitro_basic.math.clamp_f32(c.minimize_spring.value, 0.0, 1.0)
+    let cur_main_w = full_main_w + (eff_h - full_main_w) * min_t
+    let rtl = c.text_dir == 1
+
+    let main_x: f32 = if detached {
+        if rtl {
+            c.x + search_d + gap + (full_main_w - cur_main_w)
+        } else {
+            c.x
+        }
+    } else {
+        c.x + (full_main_w - cur_main_w) * 0.5
+    }
+    let search_x: f32 = if detached {
+        if rtl {
+            c.x
+        } else {
+            c.x + full_main_w + gap
+        }
+    } else {
+        0.0
+    }
+    let tab_w = full_main_w / main_count.to_f32()
+    (main_x, cur_main_w, full_main_w, search_x, search_d, tab_w, eff_h, main_count, detached)
+}
+
+// Apple HIG >=44px minimum interactive hit rect covering main capsule + detached search pill.
+pub fn hit_rect(c: TabBarCore) -> (f32, f32, f32, f32) {
+    let (main_x, cur_main_w, full_main_w, _search_x, search_d, _tw, eff_h, _mc, detached) = layout_metrics(c)
+    let min_hit = vitro_basic.math.max_f32(c.min_hit_target_px, 28.0)
+    let pad_y = if eff_h < min_hit { (min_hit - eff_h) * 0.5 } else { 0.0 }
+    if detached {
+        let gap = vitro_basic.math.clamp_f32(c.search_gap_px, 4.0, 24.0)
+        let total_w = full_main_w + gap + search_d
+        (c.x, c.y - pad_y, total_w, eff_h + pad_y * 2.0)
+    } else {
+        (main_x, c.y - pad_y, cur_main_w, eff_h + pad_y * 2.0)
+    }
+}
+
+// Tight scissor damage rect covering floating elevation shadow, focus ring, lifted droplet/pill, and overdrag.
+pub fn damage_rect(c: TabBarCore, animating: bool) -> (f32, f32, f32, f32) {
+    let (_mx, _cmw, full_main_w, _sx, search_d, tab_w, eff_h, _mc, detached) = layout_metrics(c)
+    let gap = vitro_basic.math.clamp_f32(c.search_gap_px, 4.0, 24.0)
+    let total_w = if detached { full_main_w + gap + search_d } else { full_main_w }
+    let pad_y = vitro_basic.math.clamp_f32(c.damage_pad_px, 4.0, 32.0)
+    let pad_x: f32 = if animating {
+        vitro_basic.math.max_f32(pad_y, tab_w * c.max_overdrag_slots + pad_y)
+    } else {
+        pad_y
+    }
+    (c.x - pad_x, c.y - pad_y, total_w + pad_x * 2.0, eff_h + pad_y * 2.0)
+}
+
+pub fn edge_distance(a: TabBarCore, b: TabBarCore) -> f32 {
+    let (_amx, _acmw, afmw, _asx, asd, _atw, ah, _amc, adet) = layout_metrics(a)
+    let (_bmx, _bcmw, bfmw, _bsx, bsd, _btw, bh, _bmc, bdet) = layout_metrics(b)
+    let agap = vitro_basic.math.clamp_f32(a.search_gap_px, 4.0, 24.0)
+    let bgap = vitro_basic.math.clamp_f32(b.search_gap_px, 4.0, 24.0)
+    let aw = if adet { afmw + agap + asd } else { afmw }
+    let bw = if bdet { bfmw + bgap + bsd } else { bfmw }
+    vitro_basic.geometry.rect_edge_distance(
+        a.x + aw * 0.5, a.y + ah * 0.5, aw * 0.5, ah * 0.5,
+        b.x + bw * 0.5, b.y + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
+}
+
+pub fn pointer_x_to_main_tab_idx(mouse_x: f32, main_x: f32, tab_w: f32, main_count: i32, text_dir: i32) -> i32 {
+    let vis_i = ((mouse_x - main_x) / tab_w).to_i64().to_i32()
+    let clamped_vis = if vis_i < 0 { 0 } else if vis_i >= main_count { main_count - 1 } else { vis_i }
+    vitro_basic.a11y.rtl_slot_index(clamped_vis, main_count, text_dir == 1)
+}
+
+pub fn pointer_x_to_main_tab_slot(mouse_x: f32, main_x: f32, tab_w: f32, main_max_slot: f32, text_dir: i32) -> f32 {
+    let vis_slot = (mouse_x - main_x) / tab_w - 0.5
+    if text_dir == 1 {
+        main_max_slot - vis_slot
+    } else {
+        vis_slot
+    }
+}
+
+pub fn tabbar_core_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    move tabs: Vec<TabItem>,
+    initial_idx: i32,
+    tint_variant: i32,
+) -> TabBarCore {
+    let n = tabs.len().to_i32()
+    let safe_idx = if n <= 0 { 0 } else if initial_idx < 0 { 0 } else if initial_idx >= n { n - 1 } else { initial_idx }
+    let init_f = safe_idx.to_f32()
+    let sp = infer_size_preset(height)
+    let clamped_tv = if tint_variant < 0 { 0 } else if tint_variant > 3 { 3 } else { tint_variant }
+    TabBarCore {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+        size_preset: sp,
+        inner_pad_px: TABBAR_INNER_PAD_PX,
+        min_tab_width_px: TABBAR_MIN_TAB_WIDTH_PX,
+        search_gap_px: TABBAR_SEARCH_GAP_PX,
+        min_hit_target_px: TABBAR_MIN_HIT_TARGET_PX,
+        damage_pad_px: 16.0,
+        tabs: move tabs,
+        selected_index: safe_idx,
+        preview_index: safe_idx,
+        drag_origin_index: safe_idx,
+        tint_variant: clamped_tv,
+        use_custom_tint: false,
+        custom_tint_r: 0.16,
+        custom_tint_g: 0.58,
+        custom_tint_b: 1.00,
+        hovered_idx: -1,
+        pressed: false,
+        dragging: false,
+        focused: false,
+        disabled: false,
+        font_family: 0,
+        label_scale: if sp == 0 { 0.96 } else { 1.02 },
+        stack_gap_px: if height >= 56.0 { 5.0 } else { 3.5 },
+        show_badges: true,
+        badge_scale: 0.92,
+        press_start_x: 0.0,
+        press_start_y: 0.0,
+        drag_slot: init_f,
+        drag_grab_offset_slots: 0.0,
+        drag_threshold_px: TABBAR_DRAG_THRESHOLD_PX,
+        long_press_sec: 0.45,
+        max_overdrag_slots: TABBAR_MAX_OVERDRAG_SLOTS,
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        press_hold_sec: 0.0,
+        long_press_triggered: false,
+        long_press_fired: false,
+        long_press_cleared_badge: false,
+        long_press_index: safe_idx,
+        text_dir: 0,
+        has_search_tab: false,
+        minimize_behavior: TABBAR_MINIMIZE_NEVER,
+        minimized: false,
+        reselected: false,
+        reselected_index: -1,
+        dark_ink: false,
+        backdrop_luma: 0.18,
+        use_env_luma: true,
+        reduce_transparency: false,
+        increase_contrast: false,
+        reduce_motion: false,
+        droplet_spring: vitro_basic.spring.preset_tab_droplet(init_f),
+        page_spring: vitro_basic.spring.preset_tab_droplet(init_f),
+        lift_spring: vitro_basic.spring.preset_lens_expand(0.0),
+        stretch_spring: vitro_basic.spring.preset_stretch_decay(0.0),
+        hover_spring: vitro_basic.spring.preset_hover_lift(0.0),
+        focus_spring: vitro_basic.spring.preset_focus_ring(0.0),
+        press_spring: vitro_basic.spring.preset_glass_interactive_press(0.0),
+        tab_hover_spring: vitro_basic.spring.preset_tab_hover(0.0),
+        search_active_spring: vitro_basic.spring.preset_tab_search_morph(0.0),
+        minimize_spring: vitro_basic.spring.preset_tab_minimize(0.0),
+        use_custom_springs: false,
+        droplet_duration: 0.28,
+        droplet_bounce: 0.20,
+        page_duration: 0.32,
+        lift_duration: 0.22,
+        lift_bounce: 0.28,
+        stretch_decay_duration: 0.20,
+        stretch_amount: 0.22,
+        hover_duration: 0.24,
+        tab_hover_duration: 0.20,
+        press_duration: 0.18,
+        focus_duration: 0.26,
+        focus_bounce: 0.0,
+        search_morph_duration: 0.26,
+        minimize_duration: 0.30,
+    }
+}
+
+pub fn set_disabled(mut c: TabBarCore, disabled: bool) {
+    c.disabled = disabled
+    if disabled {
+        c.pressed = false
+        c.dragging = false
+        c.hovered_idx = -1
+        c.press_hold_sec = 0.0
+        c.long_press_triggered = false
+    }
+}
+
+pub fn set_size(mut c: TabBarCore, size_preset: i32) {
+    let clamped = if size_preset < 0 { 0 } else if size_preset > 2 { 2 } else { size_preset }
+    c.size_preset = clamped
+    c.height = height_for_size(clamped)
+    c.label_scale = if clamped == 0 { 0.96 } else { 1.02 }
+    c.stack_gap_px = if clamped == 0 { 3.5 } else { 5.0 }
+}
+
+pub fn set_text_dir(mut c: TabBarCore, text_dir: i32) {
+    c.text_dir = if text_dir == 1 { 1 } else { 0 }
+}
+
+pub fn set_custom_tint(mut c: TabBarCore, enabled: bool, r: f32, g: f32, b: f32) {
+    c.use_custom_tint = enabled
+    c.custom_tint_r = vitro_basic.math.clamp_f32(r, 0.0, 1.0)
+    c.custom_tint_g = vitro_basic.math.clamp_f32(g, 0.0, 1.0)
+    c.custom_tint_b = vitro_basic.math.clamp_f32(b, 0.0, 1.0)
+}
+
+pub fn set_search_role(mut c: TabBarCore, enabled: bool) {
+    c.has_search_tab = enabled
+    let n = c.tabs.len().to_i32()
+    if enabled && n >= 2 && c.selected_index == n - 1 {
+        vitro_basic.spring.retarget(mut c.search_active_spring, 1.0)
+    } else {
+        vitro_basic.spring.retarget(mut c.search_active_spring, 0.0)
+    }
+}
+
+pub fn set_minimize_behavior(mut c: TabBarCore, behavior: i32) {
+    if behavior == TABBAR_MINIMIZE_ON_SCROLL_DOWN || behavior == TABBAR_MINIMIZE_AUTOMATIC {
+        c.minimize_behavior = behavior
+    } else {
+        c.minimize_behavior = TABBAR_MINIMIZE_NEVER
+        c.minimized = false
+        vitro_basic.spring.retarget(mut c.minimize_spring, 0.0)
+    }
+}
+
+pub fn set_minimized(mut c: TabBarCore, minimized: bool) {
+    if c.minimize_behavior == TABBAR_MINIMIZE_NEVER && minimized {
+        return
+    }
+    c.minimized = minimized
+    vitro_basic.spring.retarget(mut c.minimize_spring, if minimized { 1.0 } else { 0.0 })
+}
+
+// Feed scroll delta (positive = scrolling down content, negative = scrolling back up).
+// Returns true when the minimized state changed.
+pub fn on_scroll_delta(mut c: TabBarCore, scroll_dy: f32) -> bool {
+    if c.disabled || c.minimize_behavior == TABBAR_MINIMIZE_NEVER {
+        return false
+    }
+    let threshold: f32 = 12.0
+    if scroll_dy > threshold && !c.minimized {
+        c.minimized = true
+        vitro_basic.spring.retarget(mut c.minimize_spring, 1.0)
+        return true
+    } else if scroll_dy < (0.0 - threshold) && c.minimized {
+        c.minimized = false
+        vitro_basic.spring.retarget(mut c.minimize_spring, 0.0)
+        return true
+    }
+    false
+}
+
+pub fn set_selected_tab(mut c: TabBarCore, idx: i32) -> bool {
+    if c.disabled { return false }
+    let n = c.tabs.len().to_i32()
+    if idx < 0 || idx >= n { return false }
+    if c.selected_index == idx { return false }
+    let detached = c.has_search_tab && n >= 2
+    let is_search = detached && idx == n - 1
+    c.selected_index = idx
+    c.preview_index = idx
+    c.drag_origin_index = idx
+    if c.minimized {
+        c.minimized = false
+        vitro_basic.spring.retarget(mut c.minimize_spring, 0.0)
+    }
+    if !is_search {
+        vitro_basic.spring.retarget(mut c.droplet_spring, idx.to_f32())
+    }
+    vitro_basic.spring.retarget(mut c.page_spring, idx.to_f32())
+    vitro_basic.spring.retarget(mut c.search_active_spring, if is_search { 1.0 } else { 0.0 })
+    if !c.reduce_motion {
+        vitro_basic.spring.retarget_with_velocity(mut c.lift_spring, 0.0, 7.5)
+    } else {
+        vitro_basic.spring.retarget(mut c.lift_spring, 0.0)
+    }
+    true
+}
+
+pub fn is_animating(c: TabBarCore) -> bool {
+    if c.pressed || c.dragging { return true }
+    vitro_basic.spring.is_moving(c.droplet_spring) ||
+    vitro_basic.spring.is_moving(c.page_spring) ||
+    vitro_basic.spring.is_moving(c.lift_spring) ||
+    vitro_basic.spring.is_moving(c.stretch_spring) ||
+    vitro_basic.spring.is_moving(c.hover_spring) ||
+    vitro_basic.spring.is_moving(c.focus_spring) ||
+    vitro_basic.spring.is_moving(c.press_spring) ||
+    vitro_basic.spring.is_moving(c.tab_hover_spring) ||
+    vitro_basic.spring.is_moving(c.search_active_spring) ||
+    vitro_basic.spring.is_moving(c.minimize_spring)
+}
+
+pub fn update(
+    mut c: TabBarCore,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    vel_x: f32,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    reduce_motion: bool,
+) -> (bool, bool) {
+    c.reduce_motion = reduce_motion
+    c.long_press_fired = false
+    c.long_press_cleared_badge = false
+    c.reselected = false
+    c.reselected_index = -1
+    let rm = reduce_motion
+    let rtl = c.text_dir == 1
+    let logical_vel_x = if rtl { 0.0 - vel_x } else { vel_x }
+
+    let slide_dur = if c.use_custom_springs {
+        c.droplet_duration
+    } else {
+        vitro_basic.math.clamp_f32(0.28 * (mcfg.toggle_slide_response / 0.26), 0.12, 0.48)
+    }
+    let slide_dr = vitro_basic.math.clamp_f32(mcfg.lens_expand_damping + 0.06, 0.64, 0.94)
+    let slide_bounce = if c.use_custom_springs {
+        c.droplet_bounce
+    } else {
+        vitro_basic.spring.damping_ratio_to_bounce(slide_dr)
+    }
+    let page_dur = if c.use_custom_springs {
+        c.page_duration
+    } else {
+        vitro_basic.math.clamp_f32(slide_dur * 1.15, 0.16, 0.54)
+    }
+    let page_dr = vitro_basic.math.clamp_f32(slide_dr + 0.06, 0.72, 0.96)
+    let page_bounce = vitro_basic.spring.damping_ratio_to_bounce(page_dr)
+    let lift_dur = if c.use_custom_springs { c.lift_duration } else { mcfg.lens_expand_response }
+    let lift_bounce = if c.use_custom_springs {
+        c.lift_bounce
+    } else {
+        vitro_basic.spring.damping_ratio_to_bounce(mcfg.lens_expand_damping)
+    }
+    let stretch_dur = if c.use_custom_springs { c.stretch_decay_duration } else { mcfg.stretch_decay_response }
+    let eff_stretch_amt = if c.use_custom_springs { c.stretch_amount } else { mcfg.stretch_amount }
+
+    vitro_basic.spring.retune_accessible(mut c.droplet_spring, slide_dur, slide_bounce, rm)
+    vitro_basic.spring.retune_accessible(mut c.page_spring, page_dur, page_bounce, rm)
+    vitro_basic.spring.retune_accessible(mut c.lift_spring, lift_dur, lift_bounce, rm)
+    vitro_basic.spring.retune_accessible(mut c.stretch_spring, stretch_dur, 0.30, rm)
+    vitro_basic.spring.retune_accessible(mut c.hover_spring, c.hover_duration, 0.15, rm)
+    vitro_basic.spring.retune_accessible(mut c.focus_spring, c.focus_duration, c.focus_bounce, rm)
+    vitro_basic.spring.retune_accessible(mut c.press_spring, c.press_duration, 0.24, rm)
+    vitro_basic.spring.retune_accessible(mut c.tab_hover_spring, c.tab_hover_duration, 0.15, rm)
+    vitro_basic.spring.retune_accessible(mut c.search_active_spring, c.search_morph_duration, 0.18, rm)
+    vitro_basic.spring.retune_accessible(mut c.minimize_spring, c.minimize_duration, 0.16, rm)
+
+    let n = c.tabs.len()
+    if n == 0 { return (false, false) }
+    let n_i32 = n.to_i32()
+    let (main_x, cur_main_w, _full_main_w, search_x, search_d, tab_w, eff_h, main_count, detached) = layout_metrics(c)
+    let main_max_slot = if main_count > 1 { (main_count - 1).to_f32() } else { 0.0 }
+    let search_idx = n_i32 - 1
+
+    if c.disabled {
+        c.pressed = false
+        c.dragging = false
+        c.hovered_idx = -1
+        c.press_hold_sec = 0.0
+        c.long_press_triggered = false
+        let dis_main_slot = if detached && c.selected_index == search_idx {
+            vitro_basic.math.clamp_f32(c.droplet_spring.value, 0.0, main_max_slot)
+        } else {
+            vitro_basic.math.clamp_f32(c.selected_index.to_f32(), 0.0, main_max_slot)
+        }
+        vitro_basic.spring.retarget(mut c.droplet_spring, dis_main_slot)
+        vitro_basic.spring.retarget(mut c.page_spring, c.selected_index.to_f32())
+        vitro_basic.spring.retarget(mut c.lift_spring, 0.0)
+        vitro_basic.spring.retarget(mut c.stretch_spring, 0.0)
+        vitro_basic.spring.retarget(mut c.hover_spring, 0.0)
+        vitro_basic.spring.retarget(mut c.focus_spring, 0.0)
+        vitro_basic.spring.retarget(mut c.press_spring, 0.0)
+        vitro_basic.spring.retarget(mut c.tab_hover_spring, 0.0)
+        vitro_basic.spring.retarget(mut c.search_active_spring, if detached && c.selected_index == search_idx { 1.0 } else { 0.0 })
+        vitro_basic.spring.retarget(mut c.minimize_spring, if c.minimized { 1.0 } else { 0.0 })
+        vitro_basic.spring.step(mut c.droplet_spring, inp.dt_sec)
+        vitro_basic.spring.step(mut c.page_spring, inp.dt_sec)
+        vitro_basic.spring.step(mut c.lift_spring, inp.dt_sec)
+        vitro_basic.spring.step(mut c.stretch_spring, inp.dt_sec)
+        vitro_basic.spring.step(mut c.hover_spring, inp.dt_sec)
+        vitro_basic.spring.step(mut c.focus_spring, inp.dt_sec)
+        vitro_basic.spring.step(mut c.press_spring, inp.dt_sec)
+        vitro_basic.spring.step(mut c.tab_hover_spring, inp.dt_sec)
+        vitro_basic.spring.step(mut c.search_active_spring, inp.dt_sec)
+        vitro_basic.spring.step(mut c.minimize_spring, inp.dt_sec)
+        return (false, false)
+    }
+
+    let min_hit = vitro_basic.math.max_f32(c.min_hit_target_px, 28.0)
+    let pad_y = if eff_h < min_hit { (min_hit - eff_h) * 0.5 } else { 0.0 }
+    let in_y = !ui_consumed && inp.mouse_y >= c.y - pad_y && inp.mouse_y <= c.y + eff_h + pad_y
+    let inside_main = in_y && inp.mouse_x >= main_x && inp.mouse_x <= main_x + cur_main_w
+    let inside_search = detached && in_y && inp.mouse_x >= search_x && inp.mouse_x <= search_x + search_d
+    let inside = inside_main || inside_search
+    let is_compact_minimized = c.minimized && c.minimize_spring.value > 0.35
+
+    let changed = false
+    let consumed = false
+
+    if inside_search {
+        c.hovered_idx = search_idx
+    } else if inside_main {
+        if is_compact_minimized {
+            c.hovered_idx = c.selected_index
+        } else {
+            c.hovered_idx = pointer_x_to_main_tab_idx(inp.mouse_x, main_x, tab_w, main_count, c.text_dir)
+        }
+    } else {
+        c.hovered_idx = -1
+    }
+
+    if inside && inp.mouse_just_pressed != 0 {
+        if is_compact_minimized && inside_main {
+            // Tapping the minimized active-icon pill immediately restores the full tab bar
+            c.minimized = false
+            vitro_basic.spring.retarget(mut c.minimize_spring, 0.0)
+            if !rm {
+                vitro_basic.spring.retarget_with_velocity(mut c.lift_spring, 0.0, 6.0)
+            }
+            consumed = true
+        } else {
+            c.pressed = true
+            c.dragging = false
+            c.press_start_x = inp.mouse_x
+            c.press_start_y = inp.mouse_y
+            c.press_hold_sec = 0.0
+            c.long_press_triggered = false
+            c.long_press_index = if inside_search {
+                search_idx
+            } else {
+                pointer_x_to_main_tab_idx(inp.mouse_x, main_x, tab_w, main_count, c.text_dir)
+            }
+            c.drag_origin_index = c.selected_index
+            let cur_slot = vitro_basic.math.clamp_f32(c.droplet_spring.value, 0.0, main_max_slot)
+            let ptr_slot = pointer_x_to_main_tab_slot(inp.mouse_x, main_x, tab_w, main_max_slot, c.text_dir)
+            c.drag_grab_offset_slots = if !inside_search && c.long_press_index == c.selected_index {
+                vitro_basic.math.clamp_f32(ptr_slot - cur_slot, -0.45, 0.45)
+            } else {
+                0.0
+            }
+            c.drag_slot = cur_slot
+            c.preview_index = c.selected_index
+            consumed = true
+        }
+    }
+
+    if c.pressed && inp.key_escape != 0 {
+        c.pressed = false
+        c.dragging = false
+        c.press_hold_sec = 0.0
+        c.long_press_triggered = false
+        c.preview_index = c.drag_origin_index
+        let orig_is_search = detached && c.drag_origin_index == search_idx
+        if !orig_is_search {
+            vitro_basic.spring.retarget(mut c.droplet_spring, vitro_basic.math.clamp_f32(c.drag_origin_index.to_f32(), 0.0, main_max_slot))
+        }
+        vitro_basic.spring.retarget(mut c.stretch_spring, 0.0)
+        consumed = true
+    }
+
+    if c.pressed && inp.mouse_down != 0 {
+        consumed = true
+        let dx = inp.mouse_x - c.press_start_x
+        let dy = inp.mouse_y - c.press_start_y
+        let can_drag_main = !(detached && c.long_press_index == search_idx)
+        if can_drag_main && !c.dragging && vitro_basic.math.abs_f32(dx) > c.drag_threshold_px {
+            c.dragging = true
+            c.long_press_triggered = false
+        }
+        if c.dragging {
+            let raw_slot = pointer_x_to_main_tab_slot(inp.mouse_x, main_x, tab_w, main_max_slot, c.text_dir) - c.drag_grab_offset_slots
+            c.drag_slot = rubber_band_slot(raw_slot, main_max_slot, c.max_overdrag_slots, rm)
+            vitro_basic.spring.retarget(mut c.droplet_spring, c.drag_slot)
+            let p_idx = (vitro_basic.math.clamp_f32(c.drag_slot, 0.0, main_max_slot) + 0.5).to_i64().to_i32()
+            c.preview_index = if p_idx < 0 { 0 } else if p_idx >= main_count { main_count - 1 } else { p_idx }
+            if rm {
+                vitro_basic.spring.retarget(mut c.stretch_spring, 0.0)
+            } else {
+                let st_t = vitro_basic.math.clamp_f32(vitro_basic.math.abs_f32(vel_x) * 0.00030 * (eff_stretch_amt / 0.22), 0.0, eff_stretch_amt)
+                vitro_basic.spring.retarget(mut c.stretch_spring, st_t)
+            }
+        } else if vitro_basic.math.abs_f32(dy) > 8.0 {
+            c.press_hold_sec = 0.0
+            c.long_press_triggered = false
+            c.preview_index = c.selected_index
+        } else {
+            c.press_hold_sec = c.press_hold_sec + inp.dt_sec
+            let lp_thresh = vitro_basic.math.clamp_f32(c.long_press_sec, 0.20, 1.20)
+            if !c.long_press_triggered && c.press_hold_sec >= lp_thresh {
+                c.long_press_triggered = true
+                c.preview_index = c.long_press_index
+                if !(detached && c.long_press_index == search_idx) {
+                    vitro_basic.spring.retarget(mut c.droplet_spring, c.long_press_index.to_f32())
+                }
+                if !rm {
+                    vitro_basic.spring.retarget_with_velocity(mut c.lift_spring, 1.0, 5.5)
+                }
+            }
+        }
+    }
+
+    if c.pressed && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+        consumed = true
+        let was_drag = c.dragging
+        let was_lp = c.long_press_triggered
+        c.pressed = false
+        c.dragging = false
+        c.press_hold_sec = 0.0
+        c.long_press_triggered = false
+        let mid_y = c.y + eff_h * 0.5
+        let commit_idx = if was_drag {
+            let flick_proj = if rm { 0.0 } else { vitro_basic.math.clamp_f32((logical_vel_x / tab_w) * 0.08, -0.45, 0.45) }
+            let proj = vitro_basic.math.clamp_f32(c.drag_slot + flick_proj, 0.0, main_max_slot)
+            let ci = (proj + 0.5).to_i64().to_i32()
+            if ci < 0 { 0 } else if ci >= main_count { main_count - 1 } else { ci }
+        } else if was_lp {
+            c.long_press_index
+        } else if vitro_basic.math.abs_f32(inp.mouse_y - mid_y) <= eff_h * 0.5 + 36.0 {
+            if detached && inp.mouse_x >= search_x - 4.0 && inp.mouse_x <= search_x + search_d + 4.0 {
+                search_idx
+            } else {
+                pointer_x_to_main_tab_idx(inp.mouse_x, main_x, tab_w, main_count, c.text_dir)
+            }
+        } else {
+            c.selected_index
+        }
+        if commit_idx != c.selected_index {
+            c.selected_index = commit_idx
+            changed = true
+            if c.minimized {
+                c.minimized = false
+                vitro_basic.spring.retarget(mut c.minimize_spring, 0.0)
+            }
+        } else if !was_drag && !was_lp && vitro_basic.math.abs_f32(inp.mouse_y - mid_y) <= eff_h * 0.5 + 36.0 {
+            // Re-tap on already-selected tab -> pop-to-root / scroll-to-top signal
+            c.reselected = true
+            c.reselected_index = commit_idx
+            if !rm {
+                vitro_basic.spring.retarget_with_velocity(mut c.lift_spring, 0.0, 5.2)
+            }
+        }
+        if was_lp && !was_drag {
+            c.long_press_fired = true
+            if c.tabs[commit_idx.to_u64()].badge_count > 0 {
+                c.tabs[commit_idx.to_u64()].badge_count = 0
+                c.long_press_cleared_badge = true
+            }
+        }
+        c.preview_index = c.selected_index
+        c.drag_origin_index = c.selected_index
+        let commit_is_search = detached && c.selected_index == search_idx
+        if !commit_is_search {
+            if was_drag && !rm {
+                let slot_vel = vitro_basic.math.clamp_f32(logical_vel_x / (tab_w * 1.6), -5.5, 5.5)
+                vitro_basic.spring.retarget_with_velocity(mut c.droplet_spring, c.selected_index.to_f32(), slot_vel)
+            } else {
+                vitro_basic.spring.retarget(mut c.droplet_spring, c.selected_index.to_f32())
+            }
+        }
+        vitro_basic.spring.retarget(mut c.page_spring, c.selected_index.to_f32())
+        vitro_basic.spring.retarget(mut c.search_active_spring, if commit_is_search { 1.0 } else { 0.0 })
+        if !was_drag && changed && !rm {
+            vitro_basic.spring.retarget_with_velocity(mut c.lift_spring, 0.0, 7.8)
+        }
+        vitro_basic.spring.retarget(mut c.stretch_spring, 0.0)
+    }
+
+    if c.focused {
+        if inp.key_home != 0 {
+            if set_selected_tab(mut c, 0) {
+                changed = true
+            }
+            consumed = true
+        } else if inp.key_end != 0 {
+            if set_selected_tab(mut c, n_i32 - 1) {
+                changed = true
+            }
+            consumed = true
+        } else if inp.key_left != 0 || inp.key_right != 0 {
+            let visual_dir: i32 = if inp.key_right != 0 { 1 } else { -1 }
+            let dir: i32 = if rtl { 0 - visual_dir } else { visual_dir }
+            let next = c.selected_index + dir
+            if next >= 0 && next < n_i32 {
+                if set_selected_tab(mut c, next) {
+                    changed = true
+                }
+            }
+            consumed = true
+        } else if inp.key_enter != 0 || inp.key_activate != 0 {
+            if c.minimized {
+                c.minimized = false
+                vitro_basic.spring.retarget(mut c.minimize_spring, 0.0)
+            } else {
+                c.reselected = true
+                c.reselected_index = c.selected_index
+            }
+            if !rm {
+                vitro_basic.spring.retarget_with_velocity(mut c.lift_spring, 0.0, 5.2)
+            }
+            consumed = true
+        }
+    }
+
+    let traveling = vitro_basic.math.abs_f32(c.droplet_spring.velocity) > 0.30 ||
+        vitro_basic.math.abs_f32(c.droplet_spring.value - c.droplet_spring.target) > 0.06
+    let target_lift: f32 = if rm {
+        0.0
+    } else if c.pressed || c.dragging || c.long_press_triggered || traveling {
+        1.0
+    } else {
+        0.0
+    }
+    let target_hover: f32 = if inside || c.dragging { 1.0 } else { 0.0 }
+    let target_focus: f32 = if c.focused { 1.0 } else { 0.0 }
+    let target_press: f32 = if c.pressed { 1.0 } else { 0.0 }
+    let active_idx = if c.dragging || c.long_press_triggered { c.preview_index } else { c.selected_index }
+    let has_tab_hover = inside && !c.dragging && !is_compact_minimized && c.hovered_idx >= 0 && c.hovered_idx < n_i32 && c.hovered_idx != active_idx
+    let target_tab_hover: f32 = if has_tab_hover { 1.0 } else { 0.0 }
+    let target_search_act: f32 = if detached && active_idx == search_idx { 1.0 } else { 0.0 }
+    let target_min: f32 = if c.minimized && c.minimize_behavior != TABBAR_MINIMIZE_NEVER { 1.0 } else { 0.0 }
+
+    if !c.dragging {
+        if rm {
+            vitro_basic.spring.retarget(mut c.stretch_spring, 0.0)
+        } else {
+            let travel_stretch = vitro_basic.math.clamp_f32(
+                vitro_basic.math.abs_f32(c.droplet_spring.velocity) * 0.028 * (eff_stretch_amt / 0.22),
+                0.0,
+                eff_stretch_amt * 0.85,
+            )
+            vitro_basic.spring.retarget(mut c.stretch_spring, travel_stretch)
+        }
+    }
+
+    vitro_basic.spring.retarget(mut c.lift_spring, target_lift)
+    vitro_basic.spring.retarget(mut c.hover_spring, target_hover)
+    vitro_basic.spring.retarget(mut c.focus_spring, target_focus)
+    vitro_basic.spring.retarget(mut c.press_spring, target_press)
+    vitro_basic.spring.retarget(mut c.tab_hover_spring, target_tab_hover)
+    vitro_basic.spring.retarget(mut c.search_active_spring, target_search_act)
+    vitro_basic.spring.retarget(mut c.minimize_spring, target_min)
+
+    vitro_basic.spring.step(mut c.droplet_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut c.page_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut c.lift_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut c.stretch_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut c.hover_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut c.focus_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut c.press_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut c.tab_hover_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut c.search_active_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut c.minimize_spring, inp.dt_sec)
+
+    (changed, consumed)
+}
+
+pub fn join_tab_labels(tabs: Vec<TabItem>) -> str {
+    let out = ""
+    for i in 0..tabs.len() {
+        let lbl = tabs[i].label.clone()
+        if i == 0 {
+            out = lbl
+        } else {
+            out = "${out}|${lbl}"
+        }
+    }
+    out
+}
+
+pub fn apply_tab_labels_str(mut c: TabBarCore, packed: str) {
+    let n = packed.len()
+    let start: u64 = 0
+    let idx: u64 = 0
+    for i in 0..n {
+        if packed.byte(i).to_i32() == 124 {
+            if idx < c.tabs.len() {
+                c.tabs[idx].label = packed[start..i].clone()
+            }
+            idx += 1
+            start = i + 1
+        }
+    }
+    if idx < c.tabs.len() && start <= n {
+        c.tabs[idx].label = packed[start..n].clone()
+    }
+}
+
+// Mode-agnostic SF-style tab icons (VitroHost.push_rect only).
+// kind: 1=House, 2=Compass, 3=Inbox, 4=Waveform, 5=Person, 6=Search (magnifying glass).
+fn push_tab_rect(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: x, y: y, w: w, h: h, radius: rad,
+        r: r, g: g, b: b, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+pub fn draw_tab_icon(kind: i32, cx: f32, cy: f32, scale: f32, active_blend: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    if kind <= 0 {
+        return
+    }
+    let s = vitro_basic.math.clamp_f32(scale, 0.78, 1.35)
+    let fill_b = vitro_basic.math.clamp_f32(active_blend, 0.0, 1.0)
+    if kind == 1 {
+        // SF-style House (filled interior when active, crisp outline when inactive)
+        push_tab_rect(cx - 2.4 * s, cy - 6.0 * s, 4.8 * s, 1.8 * s, 0.9 * s, r, g, b, a)
+        push_tab_rect(cx - 5.2 * s, cy - 4.4 * s, 10.4 * s, 1.8 * s, 0.9 * s, r, g, b, a)
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.6 * s, y: cy - 2.4 * s, w: 9.2 * s, h: 7.4 * s, radius: 1.6 * s,
+            r: r, g: g, b: b, a: a * (0.14 + 0.52 * fill_b),
+            border_px: 1.4 * s, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_tab_rect(cx - 1.4 * s, cy + 1.2 * s, 2.8 * s, 3.6 * s, 0.8 * s, r, g, b, a)
+    } else if kind == 2 {
+        // SF-style Compass ring + center needle dot
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 5.6 * s, y: cy - 5.6 * s, w: 11.2 * s, h: 11.2 * s, radius: 5.6 * s,
+            r: r, g: g, b: b, a: a * 0.24 * fill_b,
+            border_px: (1.45 + 0.25 * fill_b) * s, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_tab_rect(cx - 1.9 * s, cy - 1.9 * s, 3.8 * s, 3.8 * s, 1.9 * s, r, g, b, a)
+    } else if kind == 3 {
+        // SF-style Inbox tray
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 6.0 * s, y: cy - 4.2 * s, w: 12.0 * s, h: 8.6 * s, radius: 2.2 * s,
+            r: r, g: g, b: b, a: a * (0.12 + 0.46 * fill_b),
+            border_px: 1.4 * s, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_tab_rect(cx - 3.6 * s, cy - 0.6 * s, 7.2 * s, 1.5 * s, 0.75 * s, r, g, b, a)
+    } else if kind == 4 {
+        // SF-style Audio Waveform (4 balanced rounded vertical bars)
+        let bw = (1.7 + 0.3 * fill_b) * s
+        push_tab_rect(cx - 5.4 * s, cy - 2.6 * s, bw, 5.2 * s, bw * 0.5, r, g, b, a * 0.85)
+        push_tab_rect(cx - 2.2 * s, cy - 5.2 * s, bw, 10.4 * s, bw * 0.5, r, g, b, a)
+        push_tab_rect(cx + 1.0 * s, cy - 3.8 * s, bw, 7.6 * s, bw * 0.5, r, g, b, a * 0.92)
+        push_tab_rect(cx + 4.2 * s, cy - 2.0 * s, bw, 4.0 * s, bw * 0.5, r, g, b, a * 0.80)
+    } else if kind == TABBAR_ICON_SEARCH {
+        // SF-style Search magnifying glass (lens ring + angled stepped handle)
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 5.4 * s, y: cy - 5.4 * s, w: 8.8 * s, h: 8.8 * s, radius: 4.4 * s,
+            r: r, g: g, b: b, a: a * 0.18 * fill_b,
+            border_px: (1.6 + 0.35 * fill_b) * s, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_tab_rect(cx + 1.8 * s, cy + 1.8 * s, 2.2 * s, 2.2 * s, 0.9 * s, r, g, b, a)
+        push_tab_rect(cx + 3.2 * s, cy + 3.2 * s, 2.4 * s, 2.4 * s, 1.0 * s, r, g, b, a)
+    } else {
+        // SF-style Person silhouette
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 2.6 * s, y: cy - 5.6 * s, w: 5.2 * s, h: 5.2 * s, radius: 2.6 * s,
+            r: r, g: g, b: b, a: a * (0.30 + 0.70 * fill_b),
+            border_px: 1.3 * s, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 5.0 * s, y: cy + 0.8 * s, w: 10.0 * s, h: 4.2 * s, radius: 2.1 * s,
+            r: r, g: g, b: b, a: a * (0.28 + 0.72 * fill_b),
+            border_px: 1.3 * s, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
