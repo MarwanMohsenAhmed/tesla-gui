@@ -222,6 +222,11 @@ typedef struct UiStorageGPU {
     UiGlyphGPU glyphs[VITRO_MAX_GLYPHS];
 } UiStorageGPU;
 
+#define VITRO_TILE_SIZE 64
+#define VITRO_MAX_TILES_X 64
+#define VITRO_MAX_TILES_Y 36
+#define VITRO_MAX_TILES (VITRO_MAX_TILES_X * VITRO_MAX_TILES_Y)
+
 typedef struct VitroState {
     int32_t width, height, headless, backend_id;
     double last_frame_time;
@@ -267,6 +272,9 @@ typedef struct VitroState {
     int32_t comp_cache_valid;
     int32_t prev_any_lens_active;
     int32_t wallpaper_id;
+    uint32_t tile_count;
+    uint64_t tile_hash[VITRO_MAX_TILES];
+    uint64_t prev_tile_hash[VITRO_MAX_TILES];
 
 #ifdef _WIN32
     HWND hwnd;
@@ -1522,96 +1530,200 @@ static int rects_overlap(float ax0, float ay0, float ax1, float ay1, float bx0, 
     return !(ax1 <= bx0 || bx1 <= ax0 || ay1 <= by0 || by1 <= ay0);
 }
 
-/* Compute tight union damage rect between previous and current UI batches.
- * Returns 1 if partial damage redraw is beneficial, 0 if full redraw is required, -1 if zero diff. */
-static int compute_damage_rect(uint32_t* out_x, uint32_t* out_y, uint32_t* out_w, uint32_t* out_h) {
-    float dx0 = 0.0f, dy0 = 0.0f, dx1 = 0.0f, dy1 = 0.0f;
-    int has_dmg = 0;
+typedef struct DamageRect {
+    uint32_t x, y, w, h;
+} DamageRect;
 
-    uint32_t max_p = G.glass_cpu.pill_count > G.prev_glass_cpu.pill_count ? G.glass_cpu.pill_count : G.prev_glass_cpu.pill_count;
-    for (uint32_t i = 0; i < max_p; i++) {
-        int in_cur = i < G.glass_cpu.pill_count;
-        int in_prv = i < G.prev_glass_cpu.pill_count;
-        if (!in_cur || !in_prv || memcmp(&G.glass_cpu.pills[i], &G.prev_glass_cpu.pills[i], sizeof(VitroGlassPill)) != 0) {
-            float x0, y0, x1, y1;
-            if (in_cur) { pill_bounds(&G.glass_cpu.pills[i], &x0, &y0, &x1, &y1); expand_damage(&dx0, &dy0, &dx1, &dy1, &has_dmg, x0, y0, x1, y1); }
-            if (in_prv) { pill_bounds(&G.prev_glass_cpu.pills[i], &x0, &y0, &x1, &y1); expand_damage(&dx0, &dy0, &dx1, &dy1, &has_dmg, x0, y0, x1, y1); }
-        }
-    }
-
-    uint32_t max_r = G.ui_cpu.rect_count > G.prev_ui_cpu.rect_count ? G.ui_cpu.rect_count : G.prev_ui_cpu.rect_count;
-    for (uint32_t i = 0; i < max_r; i++) {
-        int in_cur = i < G.ui_cpu.rect_count;
-        int in_prv = i < G.prev_ui_cpu.rect_count;
-        if (!in_cur || !in_prv || memcmp(&G.ui_cpu.rects[i], &G.prev_ui_cpu.rects[i], sizeof(VitroUiRect)) != 0) {
-            if (in_cur) {
-                const VitroUiRect* r = &G.ui_cpu.rects[i];
-                expand_damage(&dx0, &dy0, &dx1, &dy1, &has_dmg, r->x - 4.0f, r->y - 4.0f, r->x + r->w + 4.0f, r->y + r->h + 4.0f);
-            }
-            if (in_prv) {
-                const VitroUiRect* r = &G.prev_ui_cpu.rects[i];
-                expand_damage(&dx0, &dy0, &dx1, &dy1, &has_dmg, r->x - 4.0f, r->y - 4.0f, r->x + r->w + 4.0f, r->y + r->h + 4.0f);
-            }
-        }
-    }
-
-    uint32_t max_g = G.ui_cpu.glyph_count > G.prev_ui_cpu.glyph_count ? G.ui_cpu.glyph_count : G.prev_ui_cpu.glyph_count;
-    for (uint32_t i = 0; i < max_g; i++) {
-        int in_cur = i < G.ui_cpu.glyph_count;
-        int in_prv = i < G.prev_ui_cpu.glyph_count;
-        if (!in_cur || !in_prv || memcmp(&G.ui_cpu.glyphs[i], &G.prev_ui_cpu.glyphs[i], sizeof(UiGlyphGPU)) != 0) {
-            if (in_cur) {
-                const UiGlyphGPU* gl = &G.ui_cpu.glyphs[i];
-                expand_damage(&dx0, &dy0, &dx1, &dy1, &has_dmg, gl->x - 2.0f, gl->y - 2.0f, gl->x + gl->w + 2.0f, gl->y + gl->h + 2.0f);
-            }
-            if (in_prv) {
-                const UiGlyphGPU* gl = &G.prev_ui_cpu.glyphs[i];
-                expand_damage(&dx0, &dy0, &dx1, &dy1, &has_dmg, gl->x - 2.0f, gl->y - 2.0f, gl->x + gl->w + 2.0f, gl->y + gl->h + 2.0f);
-            }
-        }
-    }
-
-    if (!has_dmg) return -1;
-
+static int clamp_damage_band(float dx0, float dy0, float dx1, float dy1, DamageRect* out) {
     if (dx0 < 0.0f) dx0 = 0.0f;
     if (dy0 < 0.0f) dy0 = 0.0f;
     if (dx1 > (float)G.width)  dx1 = (float)G.width;
     if (dy1 > (float)G.height) dy1 = (float)G.height;
-    if (dx1 <= dx0 || dy1 <= dy0) return -1;
-
+    if (dx1 <= dx0 || dy1 <= dy0) return 0;
     uint32_t ix0 = (uint32_t)floorf(dx0);
     uint32_t iy0 = (uint32_t)floorf(dy0);
     uint32_t ix1 = (uint32_t)ceilf(dx1);
     uint32_t iy1 = (uint32_t)ceilf(dy1);
     if (ix1 > (uint32_t)G.width)  ix1 = (uint32_t)G.width;
     if (iy1 > (uint32_t)G.height) iy1 = (uint32_t)G.height;
-    uint32_t dw = ix1 > ix0 ? (ix1 - ix0) : 0;
-    uint32_t dh = iy1 > iy0 ? (iy1 - iy0) : 0;
-    if (dw == 0 || dh == 0) return -1;
-
-    double area_ratio = ((double)dw * (double)dh) / ((double)G.width * (double)G.height);
-    if (area_ratio >= 0.72) return 0;
-
-    *out_x = ix0; *out_y = iy0; *out_w = dw; *out_h = dh;
+    if (ix1 <= ix0 || iy1 <= iy0) return 0;
+    out->x = ix0; out->y = iy0;
+    out->w = ix1 - ix0; out->h = iy1 - iy0;
     return 1;
 }
 
-/* Filter only pills/clusters, rects, and glyphs overlapping [rx0, ry0, rx1, ry1] into dirty batches */
-static void build_dirty_batches(float rx0, float ry0, float rx1, float ry1) {
+static void expand_damage_band(
+    float* mx0, float* my0, float* mx1, float* my1, int* has_m,
+    float* sx0, float* sy0, float* sx1, float* sy1, int* has_s,
+    float split_y, float x0, float y0, float x1, float y1
+) {
+    if (y0 < split_y) {
+        expand_damage(mx0, my0, mx1, my1, has_m, x0, y0, x1, y1);
+    }
+    if (y1 >= split_y) {
+        expand_damage(sx0, sy0, sx1, sy1, has_s, x0, y0, x1, y1);
+    }
+}
+
+static uint64_t fnv1a_bytes(uint64_t h, const void* data, size_t len);
+
+static void hash_item_into_tiles(
+    uint64_t ih, float x0, float y0, float x1, float y1,
+    uint32_t tiles_x, uint32_t tiles_y
+) {
+    if (x1 <= 0.0f || y1 <= 0.0f || x0 >= (float)G.width || y0 >= (float)G.height) return;
+    if (x0 < 0.0f) x0 = 0.0f;
+    if (y0 < 0.0f) y0 = 0.0f;
+    if (x1 > (float)G.width)  x1 = (float)G.width;
+    if (y1 > (float)G.height) y1 = (float)G.height;
+    int tx0 = (int)floorf(x0) / VITRO_TILE_SIZE;
+    int ty0 = (int)floorf(y0) / VITRO_TILE_SIZE;
+    int tx1 = (int)floorf(x1 - 0.001f) / VITRO_TILE_SIZE;
+    int ty1 = (int)floorf(y1 - 0.001f) / VITRO_TILE_SIZE;
+    if (tx0 < 0) tx0 = 0;
+    if (ty0 < 0) ty0 = 0;
+    if (tx1 >= (int)tiles_x) tx1 = (int)tiles_x - 1;
+    if (ty1 >= (int)tiles_y) ty1 = (int)tiles_y - 1;
+    for (int ty = ty0; ty <= ty1; ty++) {
+        uint32_t row = (uint32_t)ty * tiles_x;
+        for (int tx = tx0; tx <= tx1; tx++) {
+            uint32_t idx = row + (uint32_t)tx;
+            G.tile_hash[idx] ^= ih;
+            G.tile_hash[idx] *= 1099511628211ULL;
+        }
+    }
+}
+
+static void build_current_tile_hashes(uint32_t* out_tx, uint32_t* out_ty) {
+    uint32_t tx = (uint32_t)((G.width  + VITRO_TILE_SIZE - 1) / VITRO_TILE_SIZE);
+    uint32_t ty = (uint32_t)((G.height + VITRO_TILE_SIZE - 1) / VITRO_TILE_SIZE);
+    if (tx < 1u) tx = 1u;
+    if (ty < 1u) ty = 1u;
+    if (tx > VITRO_MAX_TILES_X) tx = VITRO_MAX_TILES_X;
+    if (ty > VITRO_MAX_TILES_Y) ty = VITRO_MAX_TILES_Y;
+    uint32_t total = tx * ty;
+    for (uint32_t i = 0; i < total; i++) {
+        G.tile_hash[i] = 14695981039346656037ULL;
+    }
+    G.tile_count = total;
+
+    for (uint32_t i = 0; i < G.glass_cpu.pill_count; i++) {
+        const VitroGlassPill* p = &G.glass_cpu.pills[i];
+        float x0, y0, x1, y1;
+        pill_bounds(p, &x0, &y0, &x1, &y1);
+        uint64_t ih = fnv1a_bytes(14695981039346656037ULL ^ 0x11111111ULL, p, sizeof(VitroGlassPill));
+        hash_item_into_tiles(ih, x0, y0, x1, y1, tx, ty);
+    }
+
+    for (uint32_t i = 0; i < G.ui_cpu.rect_count; i++) {
+        const VitroUiRect* r = &G.ui_cpu.rects[i];
+        uint64_t ih = fnv1a_bytes(14695981039346656037ULL ^ 0x22222222ULL, r, sizeof(VitroUiRect));
+        hash_item_into_tiles(ih, r->x - 4.0f, r->y - 4.0f, r->x + r->w + 4.0f, r->y + r->h + 4.0f, tx, ty);
+    }
+
+    for (uint32_t i = 0; i < G.ui_cpu.glyph_count; i++) {
+        const UiGlyphGPU* gl = &G.ui_cpu.glyphs[i];
+        uint64_t ih = fnv1a_bytes(14695981039346656037ULL ^ 0x33333333ULL, gl, sizeof(UiGlyphGPU));
+        hash_item_into_tiles(ih, gl->x - 2.0f, gl->y - 2.0f, gl->x + gl->w + 2.0f, gl->y + gl->h + 2.0f, tx, ty);
+    }
+
+    *out_tx = tx;
+    *out_ty = ty;
+}
+
+/* Compute up to 2 non-overlapping damage rects from 64x64 spatial tile hashes (main area vs bottom status strip).
+ * Completely immune to array index shifts when hover/press/focus rects or glyphs are inserted/removed.
+ * Returns 1 if partial damage redraw is beneficial, 0 if full redraw is required, -1 if zero diff. */
+static int compute_damage_rects(DamageRect out_rects[2], int* out_count) {
+    uint32_t tx_cnt = 0, ty_cnt = 0;
+    build_current_tile_hashes(&tx_cnt, &ty_cnt);
+
+    float mx0 = 0.0f, my0 = 0.0f, mx1 = 0.0f, my1 = 0.0f;
+    float sx0 = 0.0f, sy0 = 0.0f, sx1 = 0.0f, sy1 = 0.0f;
+    int has_m = 0, has_s = 0;
+    float split_y = (float)(G.height > 64 ? G.height - 48 : G.height);
+
+    for (uint32_t ty = 0; ty < ty_cnt; ty++) {
+        uint32_t row = ty * tx_cnt;
+        float y0 = (float)(ty * VITRO_TILE_SIZE);
+        float y1 = y0 + (float)VITRO_TILE_SIZE;
+        for (uint32_t tx = 0; tx < tx_cnt; tx++) {
+            uint32_t idx = row + tx;
+            if (G.tile_hash[idx] != G.prev_tile_hash[idx]) {
+                float x0 = (float)(tx * VITRO_TILE_SIZE);
+                float x1 = x0 + (float)VITRO_TILE_SIZE;
+                expand_damage_band(&mx0, &my0, &mx1, &my1, &has_m, &sx0, &sy0, &sx1, &sy1, &has_s, split_y, x0, y0, x1, y1);
+            }
+        }
+    }
+
+    if (!has_m && !has_s) {
+        if (out_count) *out_count = 0;
+        return -1;
+    }
+
+    int cnt = 0;
+    DamageRect rm = {0}, rs = {0};
+    int valid_m = has_m ? clamp_damage_band(mx0, my0, mx1, my1, &rm) : 0;
+    int valid_s = has_s ? clamp_damage_band(sx0, sy0, sx1, sy1, &rs) : 0;
+    if (!valid_m && !valid_s) {
+        if (out_count) *out_count = 0;
+        return -1;
+    }
+
+    if (valid_m && valid_s) {
+        if (rects_overlap((float)rm.x, (float)rm.y, (float)(rm.x + rm.w), (float)(rm.y + rm.h),
+                          (float)rs.x, (float)rs.y, (float)(rs.x + rs.w), (float)(rs.y + rs.h))) {
+            float ux0 = (float)(rm.x < rs.x ? rm.x : rs.x);
+            float uy0 = (float)(rm.y < rs.y ? rm.y : rs.y);
+            float ux1 = (float)((rm.x + rm.w) > (rs.x + rs.w) ? (rm.x + rm.w) : (rs.x + rs.w));
+            float uy1 = (float)((rm.y + rm.h) > (rs.y + rs.h) ? (rm.y + rm.h) : (rs.y + rs.h));
+            clamp_damage_band(ux0, uy0, ux1, uy1, &out_rects[0]);
+            cnt = 1;
+        } else {
+            out_rects[0] = rm;
+            out_rects[1] = rs;
+            cnt = 2;
+        }
+    } else if (valid_m) {
+        out_rects[0] = rm;
+        cnt = 1;
+    } else {
+        out_rects[0] = rs;
+        cnt = 1;
+    }
+
+    double total_area = 0.0;
+    for (int k = 0; k < cnt; k++) {
+        total_area += (double)out_rects[k].w * (double)out_rects[k].h;
+    }
+    if (total_area / ((double)G.width * (double)G.height) >= 0.72) {
+        if (out_count) *out_count = 0;
+        return 0;
+    }
+
+    if (out_count) *out_count = cnt;
+    return 1;
+}
+
+/* Filter only pills/clusters, rects, and glyphs overlapping any rect in `rects[0..rect_count)` into dirty batches */
+static void build_dirty_batches_multi(const float (*rects)[4], int rect_count) {
     G.dirty_glass_cpu.pill_count = 0;
     G.dirty_glass_cpu.group_cluster_count = 0;
     G.dirty_ui_cpu.rect_count = 0;
     G.dirty_ui_cpu.glyph_count = 0;
 
-    /* Check if any group_id==1 pill overlaps damage rect; if so, include all group_id==1 pills so smooth-min necks stay exact */
+    /* Check if any group_id==1 pill overlaps any damage rect; if so, include all group_id==1 pills so smooth-min necks stay exact */
     int include_groups = 0;
-    for (uint32_t i = 0; i < G.glass_cpu.pill_count; i++) {
+    for (uint32_t i = 0; i < G.glass_cpu.pill_count && !include_groups; i++) {
         if (G.glass_cpu.pills[i].group_id == 1) {
             float x0, y0, x1, y1;
             pill_bounds(&G.glass_cpu.pills[i], &x0, &y0, &x1, &y1);
-            if (rects_overlap(x0, y0, x1, y1, rx0, ry0, rx1, ry1)) {
-                include_groups = 1;
-                break;
+            for (int k = 0; k < rect_count; k++) {
+                if (rects_overlap(x0, y0, x1, y1, rects[k][0], rects[k][1], rects[k][2], rects[k][3])) {
+                    include_groups = 1;
+                    break;
+                }
             }
         }
     }
@@ -1625,25 +1737,75 @@ static void build_dirty_batches(float rx0, float ry0, float rx1, float ry1) {
         } else {
             float x0, y0, x1, y1;
             pill_bounds(p, &x0, &y0, &x1, &y1);
-            if (rects_overlap(x0, y0, x1, y1, rx0, ry0, rx1, ry1)) {
-                G.dirty_glass_cpu.pills[G.dirty_glass_cpu.pill_count++] = *p;
+            for (int k = 0; k < rect_count; k++) {
+                if (rects_overlap(x0, y0, x1, y1, rects[k][0], rects[k][1], rects[k][2], rects[k][3])) {
+                    G.dirty_glass_cpu.pills[G.dirty_glass_cpu.pill_count++] = *p;
+                    break;
+                }
             }
         }
     }
 
     for (uint32_t i = 0; i < G.ui_cpu.rect_count && G.dirty_ui_cpu.rect_count < VITRO_MAX_UI_RECTS; i++) {
         const VitroUiRect* r = &G.ui_cpu.rects[i];
-        if (rects_overlap(r->x - 2.0f, r->y - 2.0f, r->x + r->w + 2.0f, r->y + r->h + 2.0f, rx0, ry0, rx1, ry1)) {
-            G.dirty_ui_cpu.rects[G.dirty_ui_cpu.rect_count++] = *r;
+        for (int k = 0; k < rect_count; k++) {
+            if (rects_overlap(r->x - 2.0f, r->y - 2.0f, r->x + r->w + 2.0f, r->y + r->h + 2.0f,
+                              rects[k][0], rects[k][1], rects[k][2], rects[k][3])) {
+                G.dirty_ui_cpu.rects[G.dirty_ui_cpu.rect_count++] = *r;
+                break;
+            }
         }
     }
 
     for (uint32_t i = 0; i < G.ui_cpu.glyph_count && G.dirty_ui_cpu.glyph_count < VITRO_MAX_GLYPHS; i++) {
         const UiGlyphGPU* gl = &G.ui_cpu.glyphs[i];
-        if (rects_overlap(gl->x, gl->y, gl->x + gl->w, gl->y + gl->h, rx0, ry0, rx1, ry1)) {
-            G.dirty_ui_cpu.glyphs[G.dirty_ui_cpu.glyph_count++] = *gl;
+        for (int k = 0; k < rect_count; k++) {
+            if (rects_overlap(gl->x, gl->y, gl->x + gl->w, gl->y + gl->h,
+                              rects[k][0], rects[k][1], rects[k][2], rects[k][3])) {
+                G.dirty_ui_cpu.glyphs[G.dirty_ui_cpu.glyph_count++] = *gl;
+                break;
+            }
         }
     }
+}
+
+static void build_dirty_batches(float rx0, float ry0, float rx1, float ry1) {
+    float one[1][4] = { { rx0, ry0, rx1, ry1 } };
+    build_dirty_batches_multi(one, 1);
+}
+
+static void compute_lens_snap_rect(
+    const GlassUniformsGPU* g,
+    uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh,
+    uint32_t* out_sx, uint32_t* out_sy, uint32_t* out_sw, uint32_t* out_sh
+) {
+    float pad = 24.0f;
+    float rx0 = (float)dx, ry0 = (float)dy, rx1 = (float)(dx + dw), ry1 = (float)(dy + dh);
+    for (uint32_t i = 0; i < g->pill_count; i++) {
+        const VitroGlassPill* p = &g->pills[i];
+        if (p->group_id == 2 && p->press_amount > 0.01f) {
+            float px0, py0, px1, py1;
+            pill_bounds(p, &px0, &py0, &px1, &py1);
+            if (rects_overlap(px0, py0, px1, py1, rx0, ry0, rx1, ry1)) {
+                float max_h = p->half_w > p->half_h ? p->half_w : p->half_h;
+                float need = fabsf(p->refraction_strength) + fabsf(p->dispersion) * 1.5f + 0.24f * max_h + 6.0f;
+                if (need > pad) pad = need;
+            }
+        }
+    }
+    if (pad > 96.0f) pad = 96.0f;
+    float x0 = rx0 - pad; if (x0 < 0.0f) x0 = 0.0f;
+    float y0 = ry0 - pad; if (y0 < 0.0f) y0 = 0.0f;
+    float x1 = rx1 + pad; if (x1 > (float)G.width)  x1 = (float)G.width;
+    float y1 = ry1 + pad; if (y1 > (float)G.height) y1 = (float)G.height;
+    uint32_t sx = (uint32_t)floorf(x0);
+    uint32_t sy = (uint32_t)floorf(y0);
+    uint32_t ex = (uint32_t)ceilf(x1); if (ex > (uint32_t)G.width)  ex = (uint32_t)G.width;
+    uint32_t ey = (uint32_t)ceilf(y1); if (ey > (uint32_t)G.height) ey = (uint32_t)G.height;
+    *out_sx = sx;
+    *out_sy = sy;
+    *out_sw = ex > sx ? (ex - sx) : 1u;
+    *out_sh = ey > sy ? (ey - sy) : 1u;
 }
 
 static void run_fs_pass(WGPUCommandEncoder enc, WGPUTextureView target, WGPURenderPipeline pipe, WGPUBindGroup bg, WGPULoadOp load_op) {
@@ -1674,7 +1836,7 @@ static void ensure_ui_snap_target(void) {
     if (G.ui_snap_tex && G.ui_snap_view && G.ui_snap_blit_bg && G.lens_bg) return;
     release_ui_snap_target();
     uint32_t w = (uint32_t)G.width, h = (uint32_t)G.height;
-    G.ui_snap_tex = make_rt_tex(w, h, G.surface_format, 0);
+    G.ui_snap_tex = make_rt_tex(w, h, G.surface_format, WGPUTextureUsage_CopyDst);
     if (!G.ui_snap_tex) { release_ui_snap_target(); return; }
     G.ui_snap_view = wgpuTextureCreateView(G.ui_snap_tex, NULL);
     if (!G.ui_snap_view) { release_ui_snap_target(); return; }
@@ -1719,22 +1881,48 @@ static void run_composite_pass_ex(
         if (gid == 0) has_standalone = 1;
         if (gid == 2) {
             has_lens = 1;
-            if (g->pills[i].press_amount > 0.01f) any_lens_active = 1;
+            if (g->pills[i].press_amount > 0.01f) {
+                if (!use_scissor) {
+                    any_lens_active = 1;
+                } else {
+                    float px0, py0, px1, py1;
+                    pill_bounds(&g->pills[i], &px0, &py0, &px1, &py1);
+                    if (rects_overlap(px0, py0, px1, py1, (float)sx, (float)sy, (float)(sx + sw), (float)(sy + sh))) {
+                        any_lens_active = 1;
+                    }
+                }
+            }
         }
     }
 
-    if (any_lens_active && !use_scissor) { ensure_ui_snap_target(); }
-    WGPUTextureView base_target = (any_lens_active && !use_scissor && G.ui_snap_view) ? G.ui_snap_view : target;
+    int use_lens_2pass = 0;
+    if (any_lens_active) {
+        ensure_ui_snap_target();
+        if (G.ui_snap_tex && G.ui_snap_view && G.ui_snap_blit_bg && G.lens_bg) {
+            use_lens_2pass = 1;
+        }
+    }
 
-    int use_copy_blit = (base_target == G.offscreen_view && G.scene_tex && G.offscreen_tex);
+    uint32_t snap_x = use_scissor ? sx : 0u;
+    uint32_t snap_y = use_scissor ? sy : 0u;
+    uint32_t snap_w = use_scissor ? sw : (uint32_t)G.width;
+    uint32_t snap_h = use_scissor ? sh : (uint32_t)G.height;
+    if (use_lens_2pass && use_scissor) {
+        compute_lens_snap_rect(g, sx, sy, sw, sh, &snap_x, &snap_y, &snap_w, &snap_h);
+    }
+
+    WGPUTextureView base_target = use_lens_2pass ? G.ui_snap_view : target;
+    WGPUTexture base_tex = use_lens_2pass ? G.ui_snap_tex : (base_target == G.offscreen_view ? G.offscreen_tex : NULL);
+
+    int use_copy_blit = (base_tex != NULL && G.scene_tex != NULL);
     if (use_copy_blit) {
         WGPUTexelCopyTextureInfo src_t = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
         src_t.texture = G.scene_tex;
-        src_t.origin = (WGPUOrigin3D){ use_scissor ? sx : 0u, use_scissor ? sy : 0u, 0u };
+        src_t.origin = (WGPUOrigin3D){ snap_x, snap_y, 0u };
         WGPUTexelCopyTextureInfo dst_t = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-        dst_t.texture = G.offscreen_tex;
-        dst_t.origin = (WGPUOrigin3D){ use_scissor ? sx : 0u, use_scissor ? sy : 0u, 0u };
-        WGPUExtent3D ext = { use_scissor ? sw : (uint32_t)G.width, use_scissor ? sh : (uint32_t)G.height, 1u };
+        dst_t.texture = base_tex;
+        dst_t.origin = (WGPUOrigin3D){ snap_x, snap_y, 0u };
+        WGPUExtent3D ext = { snap_w, snap_h, 1u };
         wgpuCommandEncoderCopyTextureToTexture(enc, &src_t, &dst_t, &ext);
     }
 
@@ -1749,7 +1937,7 @@ static void run_composite_pass_ex(
     WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
 
     if (use_scissor) {
-        wgpuRenderPassEncoderSetScissorRect(rp, sx, sy, sw, sh);
+        wgpuRenderPassEncoderSetScissorRect(rp, snap_x, snap_y, snap_w, snap_h);
     }
 
     /* 1. Blit cached T_scene (skipped when CopyTextureToTexture already populated target) */
@@ -1787,7 +1975,7 @@ static void run_composite_pass_ex(
         wgpuRenderPassEncoderDraw(rp, 6, u->glyph_count, 0, 0);
     }
 
-    if (!any_lens_active || use_scissor || !G.ui_snap_view) {
+    if (!use_lens_2pass) {
         if (has_lens && g->pill_count > 0) {
             wgpuRenderPassEncoderSetPipeline(rp, G.glass_lens_pipe);
             wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
@@ -1801,16 +1989,20 @@ static void run_composite_pass_ex(
     wgpuRenderPassEncoderEnd(rp);
     wgpuRenderPassEncoderRelease(rp);
 
-    /* Pass 2 (only when LiquidLens is expanded): Blit UI snapshot -> draw LiquidLens sampling ui_snap_view */
+    /* Pass 2 (scissored when use_scissor is set): Blit fresh UI snapshot -> draw LiquidLens sampling ui_snap_view */
     WGPURenderPassColorAttachment ca2 = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     ca2.view = target;
     ca2.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
-    ca2.loadOp = WGPULoadOp_Clear;
+    ca2.loadOp = use_scissor ? WGPULoadOp_Load : WGPULoadOp_Clear;
     ca2.storeOp = WGPUStoreOp_Store;
     ca2.clearValue = (WGPUColor){0.05, 0.05, 0.08, 1.0};
     WGPURenderPassDescriptor rpd2 = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
     rpd2.colorAttachmentCount = 1; rpd2.colorAttachments = &ca2;
     WGPURenderPassEncoder rp2 = wgpuCommandEncoderBeginRenderPass(enc, &rpd2);
+
+    if (use_scissor) {
+        wgpuRenderPassEncoderSetScissorRect(rp2, sx, sy, sw, sh);
+    }
 
     wgpuRenderPassEncoderSetPipeline(rp2, G.blit_pipe);
     wgpuRenderPassEncoderSetBindGroup(rp2, 0, G.ui_snap_blit_bg, 0, NULL);
@@ -1891,13 +2083,20 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
         }
     }
 
+    int skip_composite = 0;
     int use_partial = 0;
-    uint32_t dx = 0, dy = 0, dw = 0, dh = 0;
-    if (G.comp_cache_valid && !scene_dirty && !G.force_redraw && !any_lens_active && !G.prev_any_lens_active) {
-        int dmg = compute_damage_rect(&dx, &dy, &dw, &dh);
-        if (dmg == 1) {
+    DamageRect dmg_rects[2] = { {0}, {0} };
+    int dmg_count = 0;
+    if (G.comp_cache_valid && !scene_dirty && !G.force_redraw) {
+        int dmg = compute_damage_rects(dmg_rects, &dmg_count);
+        if (dmg == 1 && dmg_count > 0) {
             use_partial = 1;
+        } else if (dmg == -1 && !G.headless) {
+            skip_composite = 1;
         }
+    } else {
+        uint32_t tx_cnt = 0, ty_cnt = 0;
+        build_current_tile_hashes(&tx_cnt, &ty_cnt);
     }
 
     if (fhash != G.last_frame_hash || scene_dirty || G.force_redraw) {
@@ -1907,9 +2106,22 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
     }
 
     if (use_partial) {
-        build_dirty_batches((float)dx, (float)dy, (float)(dx + dw), (float)(dy + dh));
+        float batch_rects[2][4];
+        for (int k = 0; k < dmg_count; k++) {
+            uint32_t sx = dmg_rects[k].x, sy = dmg_rects[k].y;
+            uint32_t sw = dmg_rects[k].w, sh = dmg_rects[k].h;
+            if (any_lens_active) {
+                compute_lens_snap_rect(&G.glass_cpu, dmg_rects[k].x, dmg_rects[k].y, dmg_rects[k].w, dmg_rects[k].h,
+                                       &sx, &sy, &sw, &sh);
+            }
+            batch_rects[k][0] = (float)sx;
+            batch_rects[k][1] = (float)sy;
+            batch_rects[k][2] = (float)(sx + sw);
+            batch_rects[k][3] = (float)(sy + sh);
+        }
+        build_dirty_batches_multi(batch_rects, dmg_count);
         upload_batches(&G.dirty_glass_cpu, &G.dirty_ui_cpu);
-    } else {
+    } else if (!skip_composite) {
         upload_batches(&G.glass_cpu, &G.ui_cpu);
     }
 
@@ -1947,10 +2159,13 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
         run_fs_pass(enc, G.blur_view,  G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
     }
 
-    /* Render into persistent offscreen_view (full or scissor-clipped partial damage) */
+    /* Render into persistent offscreen_view (skip completely when dmg == -1) */
     if (use_partial) {
-        run_composite_pass_ex(enc, G.offscreen_view, &G.dirty_glass_cpu, &G.dirty_ui_cpu, 1, dx, dy, dw, dh);
-    } else {
+        for (int k = 0; k < dmg_count; k++) {
+            run_composite_pass_ex(enc, G.offscreen_view, &G.dirty_glass_cpu, &G.dirty_ui_cpu, 1,
+                                  dmg_rects[k].x, dmg_rects[k].y, dmg_rects[k].w, dmg_rects[k].h);
+        }
+    } else if (!skip_composite) {
         run_composite_pass_ex(enc, G.offscreen_view, &G.glass_cpu, &G.ui_cpu, 0, 0, 0, (uint32_t)G.width, (uint32_t)G.height);
     }
 
@@ -1979,18 +2194,9 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
     wgpuCommandBufferRelease(cb);
     wgpuCommandEncoderRelease(enc);
 
-    /* Snapshot current batches for next frame's damage diff */
-    G.prev_glass_cpu.pill_count = G.glass_cpu.pill_count;
-    if (G.glass_cpu.pill_count > 0) {
-        memcpy(G.prev_glass_cpu.pills, G.glass_cpu.pills, (size_t)G.glass_cpu.pill_count * sizeof(VitroGlassPill));
-    }
-    G.prev_ui_cpu.rect_count = G.ui_cpu.rect_count;
-    if (G.ui_cpu.rect_count > 0) {
-        memcpy(G.prev_ui_cpu.rects, G.ui_cpu.rects, (size_t)G.ui_cpu.rect_count * sizeof(VitroUiRect));
-    }
-    G.prev_ui_cpu.glyph_count = G.ui_cpu.glyph_count;
-    if (G.ui_cpu.glyph_count > 0) {
-        memcpy(G.prev_ui_cpu.glyphs, G.ui_cpu.glyphs, (size_t)G.ui_cpu.glyph_count * sizeof(UiGlyphGPU));
+    /* Snapshot tile hashes for next frame's order-preserving spatial damage diff */
+    if (!skip_composite && G.tile_count > 0) {
+        memcpy(G.prev_tile_hash, G.tile_hash, (size_t)G.tile_count * sizeof(uint64_t));
     }
     G.prev_any_lens_active = any_lens_active;
     G.comp_cache_valid = 1;

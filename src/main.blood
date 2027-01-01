@@ -608,7 +608,6 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.Ho
     let stats = vitro_spike.host.empty_stats()
     let scene_dirty: i32 = 1
     let last_backend: i32 = 0
-    let last_render_mode: i32 = 1
     let toast_msg: str = "Loaded Tesla Studio"
     let toast_err = false
     let shot_idx: i32 = 0
@@ -626,9 +625,11 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.Ho
 
         let _wp_anim = vitro_spike.wallpaper.tick_wallpaper(mut wp, inp.dt_sec)
 
+        // Keep status bar render_mode stable (0) so idle skip / damage scissor transitions
+        // never mutate frame hash and restart rendering.
         let (_, msg) = render_studio_frame(
             mut ist, mut rt, mut wp, mut cfg, mut mcfg, mut reg, glass_meta, motion_meta,
-            inp, hud_fps, hud_p50, hud_p95, last_render_mode, last_backend,
+            inp, hud_fps, hud_p50, hud_p95, 0, last_backend,
             toast_msg.clone(), toast_err,
         )
         if msg.len() > 0 {
@@ -658,7 +659,6 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.Ho
         vitro_spike.host.VitroHost.render_frame(scene_dirty, mut stats)
         scene_dirty = 0
         last_backend = stats.backend_id
-        last_render_mode = stats.scene_rebuilt
 
         if stats.scene_rebuilt >= 0 {
             if frame_times.len() < 120 {
@@ -667,14 +667,15 @@ fn run_interactive_window() -> u8 needs { vitro_spike.host.VitroHost, std.sys.Ho
                 frame_times[ring_idx] = stats.cpu_ms
                 ring_idx = (ring_idx + 1) % 120
             }
-        }
-        hud_tick += 1
-        if hud_tick >= 12 && frame_times.len() > 0 {
-            hud_tick = 0
-            let (p50, p95) = compute_percentiles(frame_times.view_of())
-            hud_p50 = p50
-            hud_p95 = p95
-            hud_fps = if p50 > 0.01 { 1000.0 / p50 } else { 60.0 }
+            // Only advance telemetry tick on active rendered frames so idle stays skipped.
+            hud_tick += 1
+            if hud_tick >= 12 && frame_times.len() > 0 {
+                hud_tick = 0
+                let (p50, p95) = compute_percentiles(frame_times.view_of())
+                hud_p50 = p50
+                hud_p95 = p95
+                hud_fps = if p50 > 0.01 { 1000.0 / p50 } else { 60.0 }
+            }
         }
 
         let typing_active = vitro_spike.sandbox.any_text_focused(rt)
