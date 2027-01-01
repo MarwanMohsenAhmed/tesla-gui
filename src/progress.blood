@@ -1,6 +1,6 @@
 namespace vitro_spike.progress
 
-// Component #25 (Catalog #15a): GlassProgress (Catalog Round 1, Stage 1)
+// Component #25 (Catalog #15a): GlassProgress (Catalog Round 1, Stage 2 — Liquid Glass Twin)
 // Apple HIG / macOS 26 Tahoe / iOS 26 SwiftUI ProgressView in Liquid Glass:
 // - Styles: Linear capsule bar (.linear) & Circular ring / 8-dot activity spinner (.circular)
 // - Modes: Determinate [min_val..max_val] with spring-smoothed fill glide, and Indeterminate
@@ -158,7 +158,6 @@ pub fn effective_progress_bounds(p: GlassProgressState) -> (f32, f32) {
     if p.style == PROGRESS_CIRCULAR {
         let d = clamp_p_f32(p.circular_diameter_px, 16.0, 128.0)
         let extra_h: f32 = if p.show_label && p.label.len() > 0 { 18.0 } else { 0.0 }
-        let ew = max_p_f32(d, p.width)
         let eh = max_p_f32(d + extra_h, p.height)
         (d, eh)
     } else {
@@ -214,6 +213,9 @@ pub fn progress_needs_redraw(p: GlassProgressState) -> bool {
     if vitro_spike.spring.is_moving(p.merge_spring) { return true }
     if p.indeterminate && !p.disabled {
         if p.style == PROGRESS_CIRCULAR {
+            if p.appearance.reduce_motion {
+                return abs_p_f32(p.indeterminate_phase - p.prev_indeterminate_phase) > 0.001
+            }
             return progress_spinner_tick_changed(p.prev_indeterminate_phase, p.indeterminate_phase)
         }
         return true
@@ -227,7 +229,13 @@ pub fn progress_damage_rect(p: GlassProgressState) -> (f32, f32, f32, f32) {
 
 pub fn progress_damage_rect_with_pad(p: GlassProgressState, damage_pad_px: f32) -> (f32, f32, f32, f32) {
     let (ew, eh) = effective_progress_bounds(p)
-    let pad = clamp_p_f32(damage_pad_px, 4.0, 32.0)
+    let focus_pad: f32 = if p.focus_spring.value > 0.01 { 4.0 } else { 0.0 }
+    let pad = clamp_p_f32(damage_pad_px, 4.0, 32.0) + focus_pad
+    if p.style == PROGRESS_CIRCULAR && p.show_label && p.label.len() > 0 {
+        let lbl_span = max_p_f32(ew * 2.2, 120.0)
+        let extra_x = max_p_f32((lbl_span - ew) * 0.5, 0.0)
+        return (p.x - extra_x - pad, p.y - pad, ew + extra_x * 2.0 + pad * 2.0, eh + pad * 2.0)
+    }
     (p.x - pad, p.y - pad, ew + pad * 2.0, eh + pad * 2.0)
 }
 
@@ -497,6 +505,23 @@ fn draw_progress_internal(
             vitro_spike.material.push_specular_rim_tuned(
                 p.x, p.y, d, d, rad, mat.rim_intensity, hover_v, 0.0, p.disabled, env, rim_top_lobe_alpha, 0.36,
             )
+        } else {
+            // .glassEffect(.identity) / non-glass adaptive circular backing
+            let fb_r: f32 = if light_bg { 0.94 } else { 0.14 }
+            let fb_g: f32 = if light_bg { 0.95 } else { 0.16 }
+            let fb_b: f32 = if light_bg { 0.97 } else { 0.20 }
+            let fb_a: f32 = (if env.reduce_transparency || env.increase_contrast { 0.94 } else { 0.78 }) * dis_scale
+            let fb_br: f32 = if light_bg { 0.08 } else { 1.00 }
+            let fb_bg: f32 = if light_bg { 0.10 } else { 1.00 }
+            let fb_bb: f32 = if light_bg { 0.14 } else { 1.00 }
+            let fb_ba: f32 = (if env.increase_contrast { 0.82 } else { 0.20 }) * dis_scale
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: p.x, y: p.y, w: d, h: d, radius: rad,
+                r: fb_r, g: fb_g, b: fb_b, a: fb_a,
+                border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+                br: fb_br, bg: fb_bg, bb: fb_bb, ba: fb_ba,
+                _pad0: 0.0, _pad1: 0.0,
+            })
         }
 
         vitro_spike.material.push_focus_ring(p.x, p.y, d, d, rad, focus_v, false, env)
@@ -505,18 +530,25 @@ fn draw_progress_internal(
         if p.indeterminate {
             let head = ((p.indeterminate_phase * 1.6).to_i64().to_i32()) % 8
             let dot_sz = clamp_p_f32(d * 0.14, 2.4, 6.0)
+            let cycle = p.indeterminate_phase - ((p.indeterminate_phase / 6.283185).to_i64().to_f32()) * 6.283185
+            let breathe = 0.42 + 0.44 * abs_p_f32(cycle / 3.14159 - 1.0)
+            let sr: f32 = if env.tinted_mode && !env.increase_contrast { fg_r * 0.72 + tr * 0.28 } else { fg_r }
+            let sg: f32 = if env.tinted_mode && !env.increase_contrast { fg_g * 0.72 + tg * 0.28 } else { fg_g }
+            let sb: f32 = if env.tinted_mode && !env.increase_contrast { fg_b * 0.72 + tb * 0.28 } else { fg_b }
             for i in 0..8 {
-                let dist = (head - i.to_i32() + 8) % 8
-                let fade: f32 = if env.reduce_motion { 0.72 } else { 1.0 - (dist.to_f32() / 8.0) * 0.78 }
-                let dx = spin_cos_8(i.to_i32()) * ring_r
-                let dy = spin_sin_8(i.to_i32()) * ring_r
+                let idx = i.to_i32()
+                let slot = if p.rtl { (8 - idx) % 8 } else { idx }
+                let dist = (head - idx + 8) % 8
+                let fade: f32 = if env.reduce_motion { breathe } else { 1.0 - (dist.to_f32() / 8.0) * 0.78 }
+                let dx = spin_cos_8(slot) * ring_r
+                let dy = spin_sin_8(slot) * ring_r
                 vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
                     x: cx + dx - dot_sz * 0.5,
                     y: cy + dy - dot_sz * 0.5,
                     w: dot_sz,
                     h: dot_sz,
                     radius: dot_sz * 0.5,
-                    r: fg_r, g: fg_g, b: fg_b, a: 0.94 * fade * dis_scale,
+                    r: sr, g: sg, b: sb, a: 0.94 * fade * dis_scale,
                     border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
                     _pad0: 0.0, _pad1: 0.0,
                 })
@@ -528,11 +560,18 @@ fn draw_progress_internal(
             let track_g: f32 = if light_bg { 0.12 } else { 1.00 }
             let track_b: f32 = if light_bg { 0.16 } else { 1.00 }
             let track_a: f32 = if env.increase_contrast { 0.34 } else { 0.18 }
-            let fill_a: f32 = if env.reduce_transparency || env.increase_contrast { 1.0 } else { clamp_p_f32(p.tint_alpha, 0.55, 1.0) }
+            let fill_a: f32 = if env.reduce_transparency || env.increase_contrast {
+                1.0
+            } else if env.tinted_mode {
+                clamp_p_f32(p.tint_alpha + 0.08, 0.72, 1.0)
+            } else {
+                clamp_p_f32(p.tint_alpha, 0.55, 1.0)
+            }
             for i in 0..24 {
                 let idx = i.to_i32()
-                let dx = ring_cos_24(idx) * ring_r
-                let dy = ring_sin_24(idx) * ring_r
+                let ring_idx = if p.rtl { (24 - idx) % 24 } else { idx }
+                let dx = ring_cos_24(ring_idx) * ring_r
+                let dy = ring_sin_24(ring_idx) * ring_r
                 let filled = idx < active_segs
                 let cr: f32 = if filled { tr } else { track_r }
                 let cg: f32 = if filled { tg } else { track_g }
@@ -555,7 +594,11 @@ fn draw_progress_internal(
                 let tw = vitro_spike.font_metrics.measure_text_width_for(p.font_family, sc, pct_txt)
                 let ch = vitro_spike.font_metrics.text_cap_height_for(p.font_family, sc)
                 let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(p.font_family, sc)
-                vitro_spike.host.draw_text(cx - tw * 0.5, cy - ch * 0.5 + opt_y, sc, pct_txt, fg_r, fg_g, fg_b, 0.94 * dis_scale)
+                let py = cy - ch * 0.5 + opt_y
+                if clear_text_shadow && is_clear && !light_bg && !p.disabled {
+                    vitro_spike.host.draw_text(cx - tw * 0.5, py + 1.0, sc, pct_txt, 0.0, 0.0, 0.0, 0.28)
+                }
+                vitro_spike.host.draw_text(cx - tw * 0.5, py, sc, pct_txt, fg_r, fg_g, fg_b, 0.94 * dis_scale)
             }
         }
 
@@ -598,11 +641,14 @@ fn draw_progress_internal(
         if pct_str.len() > 0 {
             let px = if p.rtl { p.x } else { p.x + ew - pct_w }
             let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(p.font_family, value_scale)
+            if clear_text_shadow && is_clear && !light_bg && !p.disabled {
+                vitro_spike.host.draw_text(px, header_y + opt_y + 1.0, value_scale, pct_str, 0.0, 0.0, 0.0, 0.26)
+            }
             vitro_spike.host.draw_text(px, header_y + opt_y, value_scale, pct_str, sec_r, sec_g, sec_b, 0.88 * dis_scale)
         }
     }
 
-    // Track glass pill + veil
+    // Track glass pill + veil + directional specular rim (or adaptive .identity fallback)
     if p.glass_enabled {
         let track_mat = vitro_spike.material.resolve_glass_track_material(
             preset, 0.0, tr, tg, tb, p.cfg, 1.0, hover_v, focus_v, p.disabled, env,
@@ -618,10 +664,31 @@ fn draw_progress_internal(
         vitro_spike.host.VitroHost.push_pill(pill)
         let bw: f32 = if env.increase_contrast { 1.5 } else { 0.8 }
         vitro_spike.material.push_material_veil(track_mat, p.x, track_y, ew, track_h, track_r, dis_scale, bw)
+        vitro_spike.material.push_specular_rim_tuned(
+            p.x, track_y, ew, track_h, track_r, track_mat.rim_intensity, hover_v, 0.0, p.disabled, env, rim_top_lobe_alpha * 0.85, 0.28,
+        )
+    } else {
+        let fb_r: f32 = if light_bg { 0.10 } else { 1.00 }
+        let fb_g: f32 = if light_bg { 0.12 } else { 1.00 }
+        let fb_b: f32 = if light_bg { 0.16 } else { 1.00 }
+        let fb_a: f32 = (if env.reduce_transparency || env.increase_contrast { 0.34 } else { 0.18 }) * dis_scale
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: p.x, y: track_y, w: ew, h: track_h, radius: track_r,
+            r: fb_r, g: fb_g, b: fb_b, a: fb_a,
+            border_px: if env.increase_contrast { 1.2 } else { 0.0 },
+            br: fb_r, bg: fb_g, bb: fb_b, ba: if env.increase_contrast { 0.72 * dis_scale } else { 0.0 },
+            _pad0: 0.0, _pad1: 0.0,
+        })
     }
 
     // Active fill capsule (Determinate or Indeterminate sweep/pulse)
-    let fill_a: f32 = if env.reduce_transparency || env.increase_contrast { 0.98 } else { clamp_p_f32(p.tint_alpha, 0.55, 1.0) }
+    let fill_a: f32 = if env.reduce_transparency || env.increase_contrast {
+        0.98
+    } else if env.tinted_mode {
+        clamp_p_f32(p.tint_alpha + 0.08, 0.72, 1.0)
+    } else {
+        clamp_p_f32(p.tint_alpha, 0.55, 1.0)
+    }
     let border_w: f32 = if env.increase_contrast { 1.2 } else { 0.0 }
     let br: f32 = if light_bg { 0.04 } else { 1.0 }
     let bg: f32 = if light_bg { 0.05 } else { 1.0 }
@@ -654,6 +721,18 @@ fn draw_progress_internal(
                 border_px: border_w, br: br, bg: bg, bb: bb, ba: if env.increase_contrast { 0.85 } else { 0.0 },
                 _pad0: 0.0, _pad1: 0.0,
             })
+            if seg_w > 8.0 && !p.disabled {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: sx + track_r * 0.5,
+                    y: track_y + 0.8,
+                    w: max_p_f32(seg_w - track_r, 2.0),
+                    h: max_p_f32(track_h * 0.28, 1.0),
+                    radius: 0.6,
+                    r: 1.0, g: 1.0, b: 1.0, a: clamp_p_f32(rim_top_lobe_alpha, 0.0, 0.55) * dis_scale,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
         }
     } else if frac > 0.002 {
         let fill_w = max_p_f32(ew * frac, track_h)

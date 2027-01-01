@@ -1,6 +1,6 @@
 namespace vitro_spike.gauge
 
-// Component #26 (Catalog #15b): GlassGauge (Catalog Round 1, Stage 1)
+// Component #26 (Catalog #15b): GlassGauge (Catalog Round 1, Stage 2 — Liquid Glass Twin)
 // Apple HIG / macOS 26 Tahoe / iOS 26 SwiftUI Gauge in Liquid Glass:
 // - All 5 canonical SwiftUI GaugeStyle presets:
 //   0 = LinearCapacity, 1 = AccessoryLinear (dot indicator), 2 = AccessoryLinearCapacity,
@@ -222,7 +222,9 @@ pub fn gauge_damage_rect(g: GlassGaugeState) -> (f32, f32, f32, f32) {
 
 pub fn gauge_damage_rect_with_pad(g: GlassGaugeState, damage_pad_px: f32) -> (f32, f32, f32, f32) {
     let (ew, eh) = effective_gauge_bounds(g)
-    let pad = clamp_g_f32(damage_pad_px, 4.0, 32.0)
+    let focus_pad: f32 = if g.focus_spring.value > 0.01 { 4.0 } else { 0.0 }
+    let lift_pad: f32 = if g.hover_spring.value > 0.01 && !g.appearance.reduce_motion { 2.0 } else { 0.0 }
+    let pad = clamp_g_f32(damage_pad_px, 4.0, 32.0) + focus_pad + lift_pad
     (g.x - pad, g.y - pad, ew + pad * 2.0, eh + pad * 2.0)
 }
 
@@ -337,6 +339,12 @@ pub fn update_gauge_with_env(
             let (ew, eh) = effective_gauge_bounds(g)
             g.pointer_local_x = clamp_g_f32((inp.mouse_x - g.x) / ew, 0.0, 1.0)
             g.pointer_local_y = clamp_g_f32((inp.mouse_y - g.y) / eh, 0.0, 1.0)
+            if inp.mouse_just_pressed != 0 {
+                g.focused = true
+            }
+        }
+        if g.focused && inp.key_escape != 0 {
+            g.focused = false
         }
         if g.focused {
             let step = (g.max_val - g.min_val) * 0.05
@@ -440,6 +448,34 @@ fn arc_sin_24(idx: i32) -> f32 {
     }
 }
 
+fn sqrt_g_f32(sq: f32) -> f32 {
+    if sq <= 0.00001 {
+        return 0.0
+    }
+    let g = if sq > 1.0 { sq * 0.5 } else { 1.0 }
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
+}
+
+// Smooth sub-step unit circle interpolation along the 24-segment arc (supports RTL mirroring).
+pub fn gauge_arc_point(step_f: f32, start_idx: i32, rtl: bool) -> (f32, f32) {
+    let clamped = clamp_g_f32(step_f, 0.0, 24.0)
+    let i0 = clamped.to_i64().to_i32()
+    let t = clamped - i0.to_f32()
+    let i1 = i0 + 1
+    let idx0 = if rtl { (start_idx - i0 + 48) % 24 } else { (start_idx + i0) % 24 }
+    let idx1 = if rtl { (start_idx - i1 + 48) % 24 } else { (start_idx + i1) % 24 }
+    let ux = arc_cos_24(idx0) + (arc_cos_24(idx1) - arc_cos_24(idx0)) * t
+    let uy = arc_sin_24(idx0) + (arc_sin_24(idx1) - arc_sin_24(idx0)) * t
+    let len = sqrt_g_f32(ux * ux + uy * uy)
+    if len <= 0.0001 {
+        (arc_cos_24(idx0), arc_sin_24(idx0))
+    } else {
+        (ux / len, uy / len)
+    }
+}
+
 fn draw_gauge_internal(
     g: GlassGaugeState,
     mut reg: vitro_spike.meta.SceneRegistry,
@@ -506,6 +542,23 @@ fn draw_gauge_internal(
             if g.interactive && !g.disabled {
                 vitro_spike.material.push_pointer_shimmer(g.x, draw_y, d, d, g.pointer_local_x, g.pointer_local_y, hover_v, 0.0, env)
             }
+        } else {
+            // .glassEffect(.identity) / non-glass adaptive circular backing
+            let fb_r: f32 = if light_bg { 0.94 } else { 0.14 }
+            let fb_g: f32 = if light_bg { 0.95 } else { 0.16 }
+            let fb_b: f32 = if light_bg { 0.97 } else { 0.20 }
+            let fb_a: f32 = (if env.reduce_transparency || env.increase_contrast { 0.94 } else { 0.80 }) * dis_scale
+            let fb_br: f32 = if light_bg { 0.08 } else { 1.00 }
+            let fb_bg: f32 = if light_bg { 0.10 } else { 1.00 }
+            let fb_bb: f32 = if light_bg { 0.14 } else { 1.00 }
+            let fb_ba: f32 = (if env.increase_contrast { 0.84 } else { 0.20 }) * dis_scale
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: g.x, y: draw_y, w: d, h: d, radius: rad,
+                r: fb_r, g: fb_g, b: fb_b, a: fb_a,
+                border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+                br: fb_br, bg: fb_bg, bb: fb_bb, ba: fb_ba,
+                _pad0: 0.0, _pad1: 0.0,
+            })
         }
 
         vitro_spike.material.push_focus_ring(g.x, draw_y, d, d, rad, focus_v, false, env)
@@ -514,23 +567,30 @@ fn draw_gauge_internal(
         let dot_sz = clamp_g_f32(g.ring_thickness_px * 0.85, 3.2, 11.0)
         let is_open_arc = g.style == GAUGE_ACCESSORY_CIRCULAR
         let total_segs: i32 = if is_open_arc { 19 } else { 24 }
-        // Open arc starts at idx 15 (135 deg bottom-left) and sweeps 19 steps clockwise to idx 9 (45 deg bottom-right)
-        let start_idx: i32 = if is_open_arc { 15 } else { 0 }
+        // Open arc: LTR starts at idx 15 (135 deg bottom-left) clockwise to idx 9 (45 deg bottom-right);
+        // RTL mirrors from idx 9 (bottom-right) counter-clockwise to idx 15 (bottom-left).
+        let start_idx: i32 = if is_open_arc { if g.rtl { 9 } else { 15 } } else { 0 }
         let active_segs = (frac * (total_segs.to_f32()) + 0.45).to_i64().to_i32()
         let track_r: f32 = if light_bg { 0.10 } else { 1.00 }
         let track_g: f32 = if light_bg { 0.12 } else { 1.00 }
         let track_b: f32 = if light_bg { 0.16 } else { 1.00 }
         let track_a: f32 = if env.increase_contrast { 0.36 } else { 0.20 }
-        let fill_a: f32 = if env.reduce_transparency || env.increase_contrast { 1.0 } else { 0.94 }
+        let fill_a: f32 = if env.reduce_transparency || env.increase_contrast {
+            1.0
+        } else if env.tinted_mode {
+            0.98
+        } else {
+            0.94
+        }
 
         for i in 0..total_segs {
             let step_i = i
-            let seg_idx = (start_idx + step_i) % 24
+            let seg_idx = if g.rtl { (start_idx - step_i + 48) % 24 } else { (start_idx + step_i) % 24 }
             let seg_frac = step_i.to_f32() / max_g_f32((total_segs - 1).to_f32(), 1.0)
             let dx = arc_cos_24(seg_idx) * ring_r
             let dy = arc_sin_24(seg_idx) * ring_r
             let filled = is_open_arc || step_i < active_segs
-            let (sr, sg, sb) = gauge_sample_color(g, if is_open_arc { seg_frac } else { frac })
+            let (sr, sg, sb) = gauge_sample_color(g, if is_open_arc || g.color_mode == GAUGE_COLOR_GRADIENT { seg_frac } else { frac })
             let cr: f32 = if filled { sr } else { track_r }
             let cg: f32 = if filled { sg } else { track_g }
             let cb: f32 = if filled { sb } else { track_b }
@@ -547,13 +607,14 @@ fn draw_gauge_internal(
             })
         }
 
-        // AccessoryCircular glowing dial indicator dot at current value angle
+        // AccessoryCircular glowing dial indicator dot with smooth sub-step interpolation & lift shadow
         if is_open_arc {
-            let ind_step = clamp_g_f32(frac * 18.0, 0.0, 18.0).to_i64().to_i32()
-            let ind_idx = (start_idx + ind_step) % 24
-            let ix = cx + arc_cos_24(ind_idx) * ring_r
-            let iy = cy + arc_sin_24(ind_idx) * ring_r
+            let (ux, uy) = gauge_arc_point(frac * 18.0, start_idx, g.rtl)
+            let ix = cx + ux * ring_r
+            let iy = cy + uy * ring_r
             let ind_d = dot_sz + 3.0 + hover_v * 1.4 * motion_mult
+            vitro_spike.material.push_lens_lift_shadow(ix, iy, ind_d, ind_d, ind_d * 0.5, 0.35 + hover_v * 0.45, g.disabled, env)
+            let ind_ba: f32 = if env.increase_contrast { 0.88 } else if light_bg { 0.42 } else { 0.62 }
             vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
                 x: ix - ind_d * 0.5,
                 y: iy - ind_d * 0.5,
@@ -561,10 +622,28 @@ fn draw_gauge_internal(
                 h: ind_d,
                 radius: ind_d * 0.5,
                 r: 1.0, g: 1.0, b: 1.0, a: 0.98 * dis_scale,
-                border_px: 1.4,
-                br: 0.08, bg: 0.10, bb: 0.14, ba: 0.55 * dis_scale,
+                border_px: if env.increase_contrast { 1.8 } else { 1.4 },
+                br: 0.08, bg: 0.10, bb: 0.14, ba: ind_ba * dis_scale,
                 _pad0: 0.0, _pad1: 0.0,
             })
+            // SwiftUI AccessoryCircular minimumValueLabel / maximumValueLabel flanking the open bottom gap
+            if g.show_bounds_labels && d >= 56.0 {
+                let bsc = clamp_g_f32(label_scale * (d / 76.0), 0.52, 1.05)
+                let min_txt = gauge_format_value(g.min_val, "")
+                let max_txt = gauge_format_value(g.max_val, "")
+                let min_w = vitro_spike.font_metrics.measure_text_width_for(g.font_family, bsc, min_txt)
+                let max_w = vitro_spike.font_metrics.measure_text_width_for(g.font_family, bsc, max_txt)
+                let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(g.font_family, bsc)
+                let by = draw_y + d - 13.0 + opt_y
+                let left_txt = if g.rtl { max_txt.clone() } else { min_txt.clone() }
+                let right_txt = if g.rtl { min_txt } else { max_txt }
+                let left_w = if g.rtl { max_w } else { min_w }
+                let right_w = if g.rtl { min_w } else { max_w }
+                let lx = cx - d * 0.24 - left_w * 0.5
+                let rx = cx + d * 0.24 - right_w * 0.5
+                vitro_spike.host.draw_text(lx, by, bsc, left_txt, sec_r, sec_g, sec_b, 0.78 * dis_scale)
+                vitro_spike.host.draw_text(rx, by, bsc, right_txt, sec_r, sec_g, sec_b, 0.78 * dis_scale)
+            }
         }
 
         // Center current value & bottom metric label
@@ -580,9 +659,9 @@ fn draw_gauge_internal(
             }
             vitro_spike.host.draw_text(cx - tw * 0.5, vy, sc, val_txt, fg_r, fg_g, fg_b, 0.96 * dis_scale)
         }
-        if g.show_label && g.label.len() > 0 && d >= 52.0 {
+        if g.show_label && g.label.len() > 0 && d >= 52.0 && !(is_open_arc && g.show_bounds_labels && d < 80.0) {
             let lsc = clamp_g_f32(label_scale * (d / 68.0), 0.58, 1.4)
-            let disp = vitro_spike.font_metrics.truncate_text_for(g.font_family, lsc, g.label, d * 0.72)
+            let disp = vitro_spike.font_metrics.truncate_text_for(g.font_family, lsc, g.label, d * 0.68)
             let lw = vitro_spike.font_metrics.measure_text_width_for(g.font_family, lsc, disp)
             let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(g.font_family, lsc)
             let ly = if is_open_arc { draw_y + d - 13.0 + opt_y } else { cy + d * 0.16 + opt_y }
@@ -617,29 +696,72 @@ fn draw_gauge_internal(
         if g.interactive && !g.disabled {
             vitro_spike.material.push_pointer_shimmer(g.x, draw_y, ew, eh, g.pointer_local_x, g.pointer_local_y, hover_v, 0.0, env)
         }
+    } else {
+        // .glassEffect(.identity) / non-glass adaptive linear container backing
+        let fb_r: f32 = if light_bg { 0.94 } else { 0.14 }
+        let fb_g: f32 = if light_bg { 0.95 } else { 0.16 }
+        let fb_b: f32 = if light_bg { 0.97 } else { 0.20 }
+        let fb_a: f32 = (if env.reduce_transparency || env.increase_contrast { 0.94 } else { 0.80 }) * dis_scale
+        let fb_br: f32 = if light_bg { 0.08 } else { 1.00 }
+        let fb_bg: f32 = if light_bg { 0.10 } else { 1.00 }
+        let fb_bb: f32 = if light_bg { 0.14 } else { 1.00 }
+        let fb_ba: f32 = (if env.increase_contrast { 0.84 } else { 0.20 }) * dis_scale
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: g.x, y: draw_y, w: ew, h: eh, radius: cr,
+            r: fb_r, g: fb_g, b: fb_b, a: fb_a,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: fb_br, bg: fb_bg, bb: fb_bb, ba: fb_ba,
+            _pad0: 0.0, _pad1: 0.0,
+        })
     }
 
     vitro_spike.material.push_focus_ring(g.x, draw_y, ew, eh, cr, focus_v, false, env)
 
     let pad_x: f32 = 12.0
-    let bar_h = clamp_g_f32(g.ring_thickness_px, 4.0, 14.0)
+    let is_accessory_lin = g.style == GAUGE_ACCESSORY_LINEAR || g.style == GAUGE_ACCESSORY_LINEAR_CAPACITY
+    let bar_h = clamp_g_f32(if g.style == GAUGE_ACCESSORY_LINEAR_CAPACITY { g.ring_thickness_px * 0.82 } else { g.ring_thickness_px }, 4.0, 14.0)
     let bar_r = bar_h * 0.5
-    let bar_x = g.x + pad_x
-    let bar_w = max_g_f32(ew - pad_x * 2.0, 24.0)
-    let bar_y = draw_y + eh - bar_h - 10.0
+    let inner_x = g.x + pad_x
+    let inner_w = max_g_f32(ew - pad_x * 2.0, 24.0)
+    let bounds_sc = clamp_g_f32(label_scale * 0.84, 0.56, 1.15)
+    let min_txt = gauge_format_value(g.min_val, "")
+    let max_txt = gauge_format_value(g.max_val, "")
+    let min_w = vitro_spike.font_metrics.measure_text_width_for(g.font_family, bounds_sc, min_txt)
+    let max_w = vitro_spike.font_metrics.measure_text_width_for(g.font_family, bounds_sc, max_txt)
+    let lead_txt = if g.rtl { max_txt.clone() } else { min_txt.clone() }
+    let trail_txt = if g.rtl { min_txt.clone() } else { max_txt.clone() }
+    let lead_w = if g.rtl { max_w } else { min_w }
+    let trail_w = if g.rtl { min_w } else { max_w }
 
-    // Header row: metric label & current value
+    // Inline flanking min/max bounds for AccessoryLinear & AccessoryLinearCapacity;
+    // bottom-edge min/max bounds for LinearCapacity when height permits (fallback to inline on compact heights).
+    let flank_bounds = g.show_bounds_labels && (is_accessory_lin || eh < 52.0) && inner_w > (lead_w + trail_w + 48.0)
+    let bottom_bounds = g.show_bounds_labels && !flank_bounds && eh >= 52.0
+    let bar_x = if flank_bounds { inner_x + lead_w + 6.0 } else { inner_x }
+    let bar_w = if flank_bounds { max_g_f32(inner_w - lead_w - trail_w - 12.0, 24.0) } else { inner_w }
+    let bar_y = if bottom_bounds { draw_y + eh - bar_h - 18.0 } else { draw_y + eh - bar_h - 10.0 }
+
+    // Header row: metric label & current value (with optical baseline & clear backdrop shadow)
+    let hdr_opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(g.font_family, label_scale)
     if g.show_label && g.label.len() > 0 {
-        let disp = vitro_spike.font_metrics.truncate_text_for(g.font_family, label_scale, g.label, bar_w * 0.62)
+        let disp = vitro_spike.font_metrics.truncate_text_for(g.font_family, label_scale, g.label, inner_w * 0.62)
         let lw = vitro_spike.font_metrics.measure_text_width_for(g.font_family, label_scale, disp)
-        let lx = if g.rtl { bar_x + bar_w - lw } else { bar_x }
-        vitro_spike.host.draw_text(lx, draw_y + 6.0, label_scale, disp, fg_r, fg_g, fg_b, 0.94 * dis_scale)
+        let lx = if g.rtl { inner_x + inner_w - lw } else { inner_x }
+        let ly = draw_y + 6.0 + hdr_opt_y
+        if clear_text_shadow && is_clear && !light_bg && !g.disabled {
+            vitro_spike.host.draw_text(lx, ly + 1.0, label_scale, disp, 0.0, 0.0, 0.0, 0.26)
+        }
+        vitro_spike.host.draw_text(lx, ly, label_scale, disp, fg_r, fg_g, fg_b, 0.94 * dis_scale)
     }
     if g.show_current_value {
         let vtxt = gauge_format_value(g.value, g.unit_label)
         let vw = vitro_spike.font_metrics.measure_text_width_for(g.font_family, label_scale, vtxt)
-        let vx = if g.rtl { bar_x } else { bar_x + bar_w - vw }
-        vitro_spike.host.draw_text(vx, draw_y + 6.0, label_scale, vtxt, sec_r, sec_g, sec_b, 0.90 * dis_scale)
+        let vx = if g.rtl { inner_x } else { inner_x + inner_w - vw }
+        let vy = draw_y + 6.0 + hdr_opt_y
+        if clear_text_shadow && is_clear && !light_bg && !g.disabled {
+            vitro_spike.host.draw_text(vx, vy + 1.0, label_scale, vtxt, 0.0, 0.0, 0.0, 0.26)
+        }
+        vitro_spike.host.draw_text(vx, vy, label_scale, vtxt, sec_r, sec_g, sec_b, 0.90 * dis_scale)
     }
 
     // Track rail
@@ -655,10 +777,16 @@ fn draw_gauge_internal(
     })
 
     let (sr, sg, sb) = gauge_sample_color(g, frac)
-    let fill_a: f32 = if env.reduce_transparency || env.increase_contrast { 1.0 } else { 0.94 }
+    let fill_a: f32 = if env.reduce_transparency || env.increase_contrast {
+        1.0
+    } else if env.tinted_mode {
+        0.98
+    } else {
+        0.94
+    }
 
     if g.style == GAUGE_ACCESSORY_LINEAR {
-        // Full gradient bar (8 segments) + white indicator dot at current value
+        // Full gradient bar (8 segments) + lifted white indicator dot at current value
         let segs: i32 = 8
         let sw = bar_w / 8.0
         for i in 0..segs {
@@ -676,30 +804,94 @@ fn draw_gauge_internal(
             })
         }
         let pos_x = if g.rtl { bar_x + bar_w * (1.0 - frac) } else { bar_x + bar_w * frac }
+        let pos_y = bar_y + bar_h * 0.5
         let dot_d = bar_h + 4.0 + hover_v * 1.5 * motion_mult
+        vitro_spike.material.push_lens_lift_shadow(pos_x, pos_y, dot_d, dot_d, dot_d * 0.5, 0.35 + hover_v * 0.45, g.disabled, env)
+        let dot_ba: f32 = if env.increase_contrast { 0.88 } else if light_bg { 0.42 } else { 0.62 }
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: pos_x - dot_d * 0.5,
-            y: bar_y + bar_h * 0.5 - dot_d * 0.5,
+            y: pos_y - dot_d * 0.5,
             w: dot_d,
             h: dot_d,
             radius: dot_d * 0.5,
             r: 1.0, g: 1.0, b: 1.0, a: 0.98 * dis_scale,
-            border_px: 1.4, br: 0.08, bg: 0.10, bb: 0.14, ba: 0.55 * dis_scale,
+            border_px: if env.increase_contrast { 1.8 } else { 1.4 },
+            br: 0.08, bg: 0.10, bb: 0.14, ba: dot_ba * dis_scale,
             _pad0: 0.0, _pad1: 0.0,
         })
     } else if frac > 0.002 {
         let fw = clamp_g_f32(bar_w * frac, bar_h, bar_w)
         let fx = if g.rtl { bar_x + bar_w - fw } else { bar_x }
-        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-            x: fx, y: bar_y, w: fw, h: bar_h, radius: bar_r,
-            r: sr, g: sg, b: sb, a: fill_a * dis_scale,
-            border_px: if env.increase_contrast { 1.0 } else { 0.0 },
-            br: if light_bg { 0.04 } else { 1.0 },
-            bg: if light_bg { 0.05 } else { 1.0 },
-            bb: if light_bg { 0.08 } else { 1.0 },
-            ba: if env.increase_contrast { 0.85 } else { 0.0 },
-            _pad0: 0.0, _pad1: 0.0,
-        })
+        if g.color_mode == GAUGE_COLOR_GRADIENT && fw > bar_h * 1.6 {
+            // Smooth multi-stop gradient capacity fill across the active bar length
+            let segs: i32 = 8
+            let sw = fw / 8.0
+            for i in 0..segs {
+                let sf = ((i.to_f32() + 0.5) / 8.0) * frac
+                let sample_t = if g.rtl { frac - sf } else { sf }
+                let (gr, gg, gb) = gauge_sample_color(g, sample_t)
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: fx + i.to_f32() * sw,
+                    y: bar_y,
+                    w: sw + 0.6,
+                    h: bar_h,
+                    radius: if i == 0 || i == segs - 1 { bar_r } else { 0.0 },
+                    r: gr, g: gg, b: gb, a: fill_a * dis_scale,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+            if env.increase_contrast {
+                vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                    x: fx, y: bar_y, w: fw, h: bar_h, radius: bar_r,
+                    r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                    border_px: 1.0,
+                    br: if light_bg { 0.04 } else { 1.0 },
+                    bg: if light_bg { 0.05 } else { 1.0 },
+                    bb: if light_bg { 0.08 } else { 1.0 },
+                    ba: 0.85 * dis_scale,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        } else {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: fx, y: bar_y, w: fw, h: bar_h, radius: bar_r,
+                r: sr, g: sg, b: sb, a: fill_a * dis_scale,
+                border_px: if env.increase_contrast { 1.0 } else { 0.0 },
+                br: if light_bg { 0.04 } else { 1.0 },
+                bg: if light_bg { 0.05 } else { 1.0 },
+                bb: if light_bg { 0.08 } else { 1.0 },
+                ba: if env.increase_contrast { 0.85 } else { 0.0 },
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        // Subtle top specular highlight on capacity fill capsule
+        if fw > 10.0 && !g.disabled {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: fx + bar_r * 0.5,
+                y: bar_y + 0.8,
+                w: max_g_f32(fw - bar_r, 2.0),
+                h: max_g_f32(bar_h * 0.26, 1.0),
+                radius: 0.6,
+                r: 1.0, g: 1.0, b: 1.0, a: clamp_g_f32(rim_top_lobe_alpha * 0.85, 0.0, 0.45) * dis_scale,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // SwiftUI minimumValueLabel / maximumValueLabel rendering for linear gauges
+    if flank_bounds {
+        let ch = vitro_spike.font_metrics.text_cap_height_for(g.font_family, bounds_sc)
+        let b_opt = vitro_spike.font_metrics.text_optical_y_offset_for(g.font_family, bounds_sc)
+        let by = bar_y + bar_h * 0.5 - ch * 0.5 + b_opt
+        vitro_spike.host.draw_text(inner_x, by, bounds_sc, lead_txt, sec_r, sec_g, sec_b, 0.80 * dis_scale)
+        vitro_spike.host.draw_text(inner_x + inner_w - trail_w, by, bounds_sc, trail_txt, sec_r, sec_g, sec_b, 0.80 * dis_scale)
+    } else if bottom_bounds {
+        let b_opt = vitro_spike.font_metrics.text_optical_y_offset_for(g.font_family, bounds_sc)
+        let by = bar_y + bar_h + 4.0 + b_opt
+        vitro_spike.host.draw_text(inner_x, by, bounds_sc, lead_txt, sec_r, sec_g, sec_b, 0.78 * dis_scale)
+        vitro_spike.host.draw_text(inner_x + inner_w - trail_w, by, bounds_sc, trail_txt, sec_r, sec_g, sec_b, 0.78 * dis_scale)
     }
 }
 
@@ -869,6 +1061,23 @@ pub fn gauge_update_with_editor_props(
     vitro_spike.spring.retune_accessible(mut g.merge_spring, ep.merge_spring_duration, 0.20, env.reduce_motion)
 
     let changed = update_gauge_with_env(mut g, inp, ui_consumed, env)
+    if g.interactive && !g.disabled {
+        let (ew, eh) = effective_gauge_bounds(g)
+        let cx = g.x + ew * 0.5
+        let cy = g.y + eh * 0.5
+        let min_hit = clamp_g_f32(ep.min_hit_target_px, 24.0, 88.0)
+        let hw = max_g_f32(ew, min_hit) * 0.5
+        let hh = max_g_f32(eh, min_hit) * 0.5
+        let inside_custom = !ui_consumed && inp.mouse_x >= cx - hw && inp.mouse_x <= cx + hw && inp.mouse_y >= cy - hh && inp.mouse_y <= cy + hh
+        if inside_custom {
+            g.hovered = true
+            vitro_spike.spring.retarget(mut g.hover_spring, 1.0)
+            if inp.mouse_just_pressed != 0 {
+                g.focused = true
+                vitro_spike.spring.retarget(mut g.focus_spring, 1.0)
+            }
+        }
+    }
     if ep.hovered && g.interactive && !g.disabled {
         g.hovered = true
         vitro_spike.spring.retarget(mut g.hover_spring, 1.0)

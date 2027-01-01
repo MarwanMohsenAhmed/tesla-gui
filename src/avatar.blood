@@ -1,6 +1,6 @@
 namespace vitro_spike.avatar
 
-// Component #28 (Catalog #16b): GlassAvatar (Catalog Round 1, Stage 1)
+// Component #28 (Catalog #16b): GlassAvatar (Catalog Round 1, Stage 2 — Liquid Glass Twin)
 // Apple HIG / macOS 26 Tahoe / iOS 26 Contact & Profile Avatar in Liquid Glass:
 // - 5 HIG size tiers: XS (24px), SM (32px), MD (44px), LG (64px), XL (96px), with 44x44pt min hit target
 // - 2 silhouette shapes: Circle (Contact/Messages) & Squircle (Workspace/App with concentric radius)
@@ -116,7 +116,8 @@ fn upper_ascii_char(b: i32) -> str {
     }
 }
 
-// Pure Blood monogram extractor: "Marwan K" -> "MK", "Ada" -> "AD", "" -> "?".
+// Pure Blood Apple Contacts monogram extractor:
+// "Marwan K" -> "MK", "Ada Byron Lovelace" -> "AL" (first + last word), "Ada" -> "A", "" -> "?".
 pub fn avatar_extract_initials(full_name: str) -> str {
     let n = full_name.len()
     if n == 0 {
@@ -136,7 +137,7 @@ pub fn avatar_extract_initials(full_name: str) -> str {
             if ch.len() > 0 {
                 if first.len() == 0 {
                     first = ch
-                } else if second.len() == 0 {
+                } else {
                     second = ch
                 }
             }
@@ -224,7 +225,11 @@ pub fn avatar_damage_rect(a: GlassAvatarState) -> (f32, f32, f32, f32) {
 
 pub fn avatar_damage_rect_with_pad(a: GlassAvatarState, damage_pad_px: f32) -> (f32, f32, f32, f32) {
     let d = clamp_a_f32(a.diameter_px, 20.0, 160.0)
-    let pad = clamp_a_f32(damage_pad_px, 4.0, 32.0)
+    let ring_pad: f32 = if a.show_ring || a.selected { clamp_a_f32(a.ring_width_px, 1.0, 6.0) + 3.0 } else { 0.0 }
+    let pres_pad: f32 = if a.presence != PRESENCE_NONE { 8.0 } else { 0.0 }
+    let badge_pad: f32 = if a.show_badge && a.badge_count > 0 { 14.0 } else { 0.0 }
+    let focus_pad: f32 = if a.focus_spring.value > 0.01 { 4.0 } else { 0.0 }
+    let pad = clamp_a_f32(damage_pad_px, 4.0, 32.0) + max_a_f32(ring_pad, max_a_f32(pres_pad, badge_pad)) + focus_pad
     (a.x - pad, a.y - pad, d + pad * 2.0, d + pad * 2.0)
 }
 
@@ -337,6 +342,7 @@ pub fn update_avatar_with_env(
             if inside && inp.mouse_just_pressed != 0 {
                 a.pointer_down = true
                 a.pressed = true
+                a.focused = true
             }
             if a.pointer_down && inp.mouse_down != 0 {
                 a.pressed = inside
@@ -402,10 +408,11 @@ fn draw_avatar_symbol(cx: f32, cy: f32, d: f32, symbol_kind: i32, r: f32, g: f32
             r: r, g: g, b: b, a: a,
             border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
         })
-    } else if symbol_kind == SYMBOL_SPARK || symbol_kind == SYMBOL_STAR {
-        // 4-point luminous spark / star emblem
-        let arm_l = d * 0.44
-        let arm_t = d * 0.12
+    } else if symbol_kind == SYMBOL_SPARK {
+        // Apple Intelligence-style 4-point spark with luminous core + satellite glint
+        let arm_l = d * 0.46
+        let arm_t = d * 0.11
+        let core = d * 0.20
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: cx - arm_t * 0.5, y: cy - arm_l * 0.5, w: arm_t, h: arm_l, radius: arm_t * 0.5,
             r: r, g: g, b: b, a: a,
@@ -416,20 +423,69 @@ fn draw_avatar_symbol(cx: f32, cy: f32, d: f32, symbol_kind: i32, r: f32, g: f32
             r: r, g: g, b: b, a: a,
             border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
         })
-    } else if symbol_kind == SYMBOL_BUILDING {
-        let bw = d * 0.36
-        let bh = d * 0.44
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
-            x: cx - bw * 0.5, y: cy - bh * 0.5, w: bw, h: bh, radius: 3.0,
+            x: cx - core * 0.5, y: cy - core * 0.5, w: core, h: core, radius: core * 0.5,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        let sat = d * 0.10
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx + d * 0.16, y: cy - d * 0.24, w: sat, h: sat, radius: sat * 0.5,
+            r: r, g: g, b: b, a: a * 0.78,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if symbol_kind == SYMBOL_STAR {
+        // Distinct 5-point-inspired star emblem (bold central diamond + 4 rays + top apex)
+        let arm_l = d * 0.44
+        let arm_t = d * 0.15
+        let hub = d * 0.26
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - arm_t * 0.5, y: cy - arm_l * 0.5, w: arm_t, h: arm_l, radius: arm_t * 0.35,
+            r: r, g: g, b: b, a: a * 0.94,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - arm_l * 0.5, y: cy - arm_t * 0.5, w: arm_l, h: arm_t, radius: arm_t * 0.35,
+            r: r, g: g, b: b, a: a * 0.94,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - hub * 0.5, y: cy - hub * 0.5, w: hub, h: hub, radius: hub * 0.24,
+            r: r, g: g, b: b, a: a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if symbol_kind == SYMBOL_BUILDING {
+        // Architectural workspace building silhouette with roof crown & window accents
+        let bw = d * 0.38
+        let bh = d * 0.44
+        let bx = cx - bw * 0.5
+        let by = cy - bh * 0.5 + d * 0.02
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: bx, y: by, w: bw, h: bh, radius: 3.0,
             r: r, g: g, b: b, a: a * 0.92,
             border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
         })
+        let cw = bw * 0.55
+        let ch = d * 0.07
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - cw * 0.5, y: by - ch * 0.8, w: cw, h: ch, radius: 1.5,
+            r: r, g: g, b: b, a: a * 0.84,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
     } else if symbol_kind == SYMBOL_SHIELD {
+        // Security / verified shield silhouette with inner crest highlight
         let sw = d * 0.38
         let sh = d * 0.44
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: cx - sw * 0.5, y: cy - sh * 0.5, w: sw, h: sh, radius: sw * 0.35,
             r: r, g: g, b: b, a: a * 0.94,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+        })
+        let iw = sw * 0.42
+        let ih = sh * 0.42
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - iw * 0.5, y: cy - ih * 0.5, w: iw, h: ih, radius: iw * 0.35,
+            r: 1.0 - r * 0.5, g: 1.0 - g * 0.5, b: 1.0 - b * 0.5, a: a * 0.28,
             border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
         })
     } else {
@@ -491,9 +547,10 @@ fn draw_avatar_internal(
     let eff_k: f32 = if a.in_group { a.merge_spring.value } else { a.smooth_min_k }
     let eff_group: i32 = if a.group_id > 0 && eff_k > 0.5 { a.group_id } else { 0 }
 
-    // Optional outer selection / accent ring
+    // Optional outer selection / accent ring (boosted under Increase Contrast)
     if a.show_ring || a.selected {
-        let rw = clamp_a_f32(a.ring_width_px, 1.0, 6.0)
+        let base_rw = clamp_a_f32(a.ring_width_px, 1.0, 6.0)
+        let rw = if env.increase_contrast { max_a_f32(base_rw, 2.5) } else { base_rw }
         let ring_out = rw + 2.2
         vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
             x: draw_x - ring_out,
@@ -503,7 +560,7 @@ fn draw_avatar_internal(
             radius: anim_r + ring_out,
             r: 0.0, g: 0.0, b: 0.0, a: 0.0,
             border_px: rw,
-            br: a.ring_r, bg: a.ring_g, bb: a.ring_b, ba: 0.94 * dis_scale,
+            br: a.ring_r, bg: a.ring_g, bb: a.ring_b, ba: (if env.increase_contrast { 1.0 } else { 0.94 }) * dis_scale,
             _pad0: 0.0, _pad1: 0.0,
         })
     }
@@ -575,12 +632,48 @@ fn draw_avatar_internal(
                 pointer_shimmer_enabled, pointer_shimmer_strength,
             )
         }
+    } else {
+        // .glassEffect(.identity) / non-glass adaptive disc or squircle fallback
+        let fb_r: f32 = if a.use_custom_tint { a.tint_r } else if light_bg { 0.88 } else { 0.22 }
+        let fb_g: f32 = if a.use_custom_tint { a.tint_g } else if light_bg { 0.90 } else { 0.24 }
+        let fb_b: f32 = if a.use_custom_tint { a.tint_b } else if light_bg { 0.94 } else { 0.29 }
+        let fb_a: f32 = (if env.reduce_transparency || env.increase_contrast { 0.96 } else { 0.88 }) * dis_scale
+        let fb_br: f32 = if light_bg && !a.use_custom_tint { 0.08 } else { 1.00 }
+        let fb_bg: f32 = if light_bg && !a.use_custom_tint { 0.10 } else { 1.00 }
+        let fb_bb: f32 = if light_bg && !a.use_custom_tint { 0.14 } else { 1.00 }
+        let fb_ba: f32 = (if env.increase_contrast { 0.90 } else { 0.24 }) * dis_scale
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: draw_x, y: draw_y, w: anim_d, h: anim_d, radius: anim_r,
+            r: fb_r, g: fb_g, b: fb_b, a: fb_a,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: fb_br, bg: fb_bg, bb: fb_bb, ba: fb_ba,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if a.content_mode == AVATAR_GRADIENT_MONOGRAM && !a.disabled {
+            let dome_d = anim_d * 0.74
+            vitro_spike.host.VitroHost.set_ui_clip(draw_x + 1.0, draw_y + 1.0, max_a_f32(anim_d - 2.0, 0.0), max_a_f32(anim_d - 2.0, 0.0))
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: draw_cx - dome_d * 0.5,
+                y: draw_y - dome_d * 0.35,
+                w: dome_d,
+                h: dome_d,
+                radius: dome_d * 0.5,
+                r: 1.0, g: 1.0, b: 1.0, a: 0.20 * dis_scale,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_spike.host.VitroHost.clear_ui_clip()
+        }
     }
 
     vitro_spike.material.push_focus_ring(draw_x, draw_y, anim_d, anim_d, anim_r, focus_v, is_prominent, env)
 
-    // Foreground content (Symbol or Monogram Initials)
-    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prominent, env)
+    // Foreground content (Symbol or Monogram Initials) with WCAG luminance check for bright custom tints
+    let (base_fg_r, base_fg_g, base_fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prominent, env)
+    let tint_luma = 0.2126 * a.tint_r + 0.7152 * a.tint_g + 0.0722 * a.tint_b
+    let bright_custom = a.use_custom_tint && tint_luma > 0.62
+    let fg_r: f32 = if bright_custom { 0.06 } else { base_fg_r }
+    let fg_g: f32 = if bright_custom { 0.07 } else { base_fg_g }
+    let fg_b: f32 = if bright_custom { 0.10 } else { base_fg_b }
     if a.content_mode == AVATAR_SYMBOL {
         draw_avatar_symbol(draw_cx, draw_cy, anim_d, a.symbol_kind, fg_r, fg_g, fg_b, 0.96 * dis_scale)
     } else {
@@ -672,9 +765,11 @@ fn draw_avatar_internal(
         b.disabled = a.disabled
         b.font_family = a.font_family
         let (bw, bh) = vitro_spike.badge.effective_badge_bounds(b)
-        let (bx, by) = avatar_badge_anchor(a, bw, bh)
+        let (bx, by) = vitro_spike.badge.badge_compute_anchored_pos(
+            draw_x, draw_y, anim_d, anim_d, bw, bh, vitro_spike.badge.ANCHOR_TOP_TRAILING, 0.0, 0.0, a.rtl,
+        )
         b.x = bx
-        b.y = by + lift_y
+        b.y = by
         vitro_spike.badge.draw_badge_with_env(b, mut reg, env)
     }
 }
@@ -834,6 +929,18 @@ pub fn avatar_update_with_editor_props(
     vitro_spike.spring.retune_accessible(mut a.presence_spring, ep.presence_spring_duration, 0.20, env.reduce_motion)
     vitro_spike.spring.retune_accessible(mut a.merge_spring, ep.merge_spring_duration, 0.20, env.reduce_motion)
     let activated = update_avatar_with_env(mut a, inp, ui_consumed, env)
+    if a.interactive && !a.disabled {
+        let d = clamp_a_f32(a.diameter_px, 20.0, 160.0)
+        let cx = a.x + d * 0.5
+        let cy = a.y + d * 0.5
+        let min_hit = clamp_a_f32(ep.min_hit_target_px, 24.0, 88.0)
+        let half = max_a_f32(d, min_hit) * 0.5
+        let inside_custom = !ui_consumed && inp.mouse_x >= cx - half && inp.mouse_x <= cx + half && inp.mouse_y >= cy - half && inp.mouse_y <= cy + half
+        if inside_custom {
+            a.hovered = true
+            vitro_spike.spring.retarget(mut a.hover_spring, 1.0)
+        }
+    }
     if ep.hovered && a.interactive && !a.disabled {
         a.hovered = true
         vitro_spike.spring.retarget(mut a.hover_spring, 1.0)
