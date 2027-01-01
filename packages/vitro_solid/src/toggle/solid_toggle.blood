@@ -1,0 +1,914 @@
+namespace vitro_solid.solid_toggle
+
+// TEMP STUDIO CHROME PLACEHOLDER (Owner Correction #1):
+// Replaced and deleted as each finished Solid twin lands in vitro_solid.
+
+// Component #15: SolidToggle (Ship Round 2, Stage 4 -- Solid Twins)
+// Separate macOS Sequoia (macOS 15) / iOS 18 solid toggle component mirroring GlassToggle:
+// - Identical SwiftUI Spring(duration:bounce:) physics across all 6 springs (thumb_spring,
+//   lens_spring, stretch_spring, hover_spring, focus_spring, press_hold_spring) + retune_accessible
+// - HIG-proportioned 52x28 pill track (plus Small 38x22 / Large 58x32 size helpers)
+// - 100% opaque Sequoia/iOS 18 switch track (#E9E9EB light / #39393D dark OFF -> semantic
+//   System Green #34C759/#30D158, System Blue, Amber, Purple, or custom RGB ON)
+// - Crisp opaque white circular/pill Sequoia knob (#FFFFFF) with 1px hairline border, 2-layer
+//   grounded shadow, iOS 18 press-hold inward elongation, and velocity squash/stretch
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO backdrop blur/refraction
+// - Full SolidAppearanceEnv accessibility: Dark/Light backdrop_luma adaptation, On/Off state pips,
+//   Reduce Transparency, Increase Contrast, Reduce Motion, 44x44pt hit target, <1% idle GPU gate
+// - Complete Unity-style SolidToggleEditorProps bridge (53 properties across 9 groups).
+
+pub const SOLID_TOGGLE_SIZE_SMALL: i32 = 0
+pub const SOLID_TOGGLE_SIZE_REGULAR: i32 = 1
+pub const SOLID_TOGGLE_SIZE_LARGE: i32 = 2
+
+pub const SOLID_TOGGLE_MIN_HIT_PX: f32 = 44.0
+pub const SOLID_TOGGLE_THUMB_ASPECT: f32 = 1.00
+
+pub struct SolidToggleState {
+    pub id: str,
+    pub label: str,
+    pub x: f32,
+    pub y: f32,
+    pub track_w: f32,
+    pub track_h: f32,
+    pub cfg: vitro_basic.meta.SolidToggleConfig,
+    pub value: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub dragging: bool,
+    pub focused: bool,
+    pub font_family: i32,
+    pub dark_ink: bool,
+    pub press_start_x: f32,
+    pub drag_start_norm: f32,
+    pub drag_norm: f32,
+    pub thumb_spring: vitro_basic.spring.Spring1D,
+    pub lens_spring: vitro_basic.spring.Spring1D,
+    pub stretch_spring: vitro_basic.spring.Spring1D,
+    pub hover_spring: vitro_basic.spring.Spring1D,
+    pub focus_spring: vitro_basic.spring.Spring1D,
+    pub press_hold_spring: vitro_basic.spring.Spring1D,
+    pub size_preset: i32,
+    pub show_on_off_labels: bool,
+    pub reduce_motion: bool,
+    pub increase_contrast: bool,
+    pub reduce_transparency: bool,
+    pub drag_moved: bool,
+    pub label_hit_x: f32,
+    pub label_hit_w: f32,
+    pub solid_enabled: bool,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub backdrop_luma: f32,
+    pub use_env_luma: bool,
+    pub use_custom_springs: bool,
+    pub slide_duration: f32,
+    pub slide_bounce: f32,
+    pub lens_duration: f32,
+    pub lens_bounce: f32,
+    pub hover_duration: f32,
+    pub hover_bounce: f32,
+    pub focus_duration: f32,
+    pub focus_bounce: f32,
+    pub thumb_aspect: f32,
+    pub min_hit_target_px: f32,
+    pub label_scale: f32,
+    pub press_hold_duration: f32,
+    pub stretch_decay_duration: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+}
+
+fn clamp_st_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn abs_st_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn min_st_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_st_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+// Smooth asymptotic Apple-style rubber-band resistance past [0.0, 1.0].
+fn solid_rubber_band_norm(raw: f32, max_over: f32) -> f32 {
+    if raw < 0.0 {
+        let ex = 0.0 - raw
+        0.0 - (max_over * ex) / (ex + max_over * 2.5)
+    } else if raw > 1.0 {
+        let ex = raw - 1.0
+        1.0 + (max_over * ex) / (ex + max_over * 2.5)
+    } else {
+        raw
+    }
+}
+
+pub fn solid_toggle_dimensions_for_size(size_preset: i32) -> (f32, f32) {
+    match size_preset {
+        0 => (38.0, 22.0), // Small / Compact macOS Sequoia control
+        2 => (58.0, 32.0), // Large / iOS 18 generous touch switch
+        _ => (52.0, 28.0), // Regular Sequoia / iOS 18 switch (matches GlassToggle geometry)
+    }
+}
+
+pub fn solid_toggle_track_pad(tg: SolidToggleState) -> f32 {
+    if tg.track_h <= 23.0 { 2.0 } else { 2.5 }
+}
+
+// Concentric resting knob radii (uniform inset on top, bottom, left, right).
+pub fn solid_toggle_thumb_rest_radii(tg: SolidToggleState) -> (f32, f32) {
+    let pad = solid_toggle_track_pad(tg)
+    let half_h = max_st_f32((tg.track_h - pad * 2.0) * 0.5, 4.0)
+    let max_half_w = max_st_f32((tg.track_w - pad * 2.0) * 0.34, half_h)
+    let aspect = clamp_st_f32(tg.thumb_aspect, 1.0, 1.6)
+    let half_w = min_st_f32(half_h * aspect, max_half_w)
+    (half_w, half_h)
+}
+
+// Exact center-X travel bounds so the resting knob maintains uniform inset on all 4 edges.
+pub fn solid_toggle_travel_bounds(tg: SolidToggleState) -> (f32, f32) {
+    let pad = solid_toggle_track_pad(tg)
+    let (rest_hw, _rest_hh) = solid_toggle_thumb_rest_radii(tg)
+    let min_cx = tg.x + pad + rest_hw
+    let max_cx = tg.x + tg.track_w - pad - rest_hw
+    if max_cx < min_cx {
+        let mid = tg.x + tg.track_w * 0.5
+        (mid, mid)
+    } else {
+        (min_cx, max_cx)
+    }
+}
+
+// Apple HIG >= 44x44pt interactive hit rect centered on track (optionally unioned with label).
+pub fn solid_toggle_hit_rect(tg: SolidToggleState) -> (f32, f32, f32, f32) {
+    let min_hit = clamp_st_f32(tg.min_hit_target_px, 28.0, 88.0)
+    let hit_w = max_st_f32(tg.track_w + 12.0, min_hit)
+    let hit_h = max_st_f32(tg.track_h + 16.0, min_hit)
+    let hx = tg.x + (tg.track_w - hit_w) * 0.5
+    let hy = tg.y + (tg.track_h - hit_h) * 0.5
+    if tg.label_hit_w > 1.0 {
+        let left = min_st_f32(hx, tg.label_hit_x)
+        let right = max_st_f32(hx + hit_w, tg.label_hit_x + tg.label_hit_w)
+        (left, hy, right - left, hit_h)
+    } else {
+        (hx, hy, hit_w, hit_h)
+    }
+}
+
+// Tight GPU scissor damage rect covering track, knob, shadow, and focus ring.
+pub fn solid_toggle_damage_rect(tg: SolidToggleState) -> (f32, f32, f32, f32) {
+    let pad = clamp_st_f32(tg.damage_pad_px, 4.0, 32.0)
+    (tg.x - pad, tg.y - pad, tg.track_w + pad * 2.0, tg.track_h + pad * 2.0)
+}
+
+pub fn solid_toggle_new(
+    id: str,
+    label: str,
+    x: f32,
+    y: f32,
+    initial_on: bool,
+    tint_variant: i32,
+    disabled: bool,
+) -> SolidToggleState {
+    let cfg = vitro_basic.meta.default_solid_toggle_config()
+    cfg.value = if initial_on { 1.0 } else { 0.0 }
+    cfg.tint_variant = tint_variant
+    cfg.disabled = disabled
+    let init_v: f32 = if initial_on { 1.0 } else { 0.0 }
+    let (tw, th) = solid_toggle_dimensions_for_size(SOLID_TOGGLE_SIZE_REGULAR)
+    SolidToggleState {
+        id: id.clone(),
+        label: label.clone(),
+        x: x,
+        y: y,
+        track_w: tw,
+        track_h: th,
+        cfg: cfg,
+        value: initial_on,
+        hovered: false,
+        pressed: false,
+        dragging: false,
+        focused: false,
+        font_family: 0,
+        dark_ink: false,
+        press_start_x: 0.0,
+        drag_start_norm: init_v,
+        drag_norm: init_v,
+        thumb_spring: vitro_basic.spring.preset_toggle_slide(init_v),
+        lens_spring: vitro_basic.spring.preset_lens_expand(0.0),
+        stretch_spring: vitro_basic.spring.preset_stretch_decay(0.0),
+        hover_spring: vitro_basic.spring.preset_hover_lift(0.0),
+        focus_spring: vitro_basic.spring.preset_focus_ring(0.0),
+        press_hold_spring: vitro_basic.spring.preset_toggle_press_hold(0.0),
+        size_preset: SOLID_TOGGLE_SIZE_REGULAR,
+        show_on_off_labels: true,
+        reduce_motion: false,
+        increase_contrast: false,
+        reduce_transparency: false,
+        drag_moved: false,
+        label_hit_x: 0.0,
+        label_hit_w: 0.0,
+        solid_enabled: true,
+        use_custom_tint: false,
+        custom_tint_r: vitro_solid.solid_material.GREEN_DARK_R,
+        custom_tint_g: vitro_solid.solid_material.GREEN_DARK_G,
+        custom_tint_b: vitro_solid.solid_material.GREEN_DARK_B,
+        backdrop_luma: 0.18,
+        use_env_luma: false,
+        use_custom_springs: false,
+        slide_duration: 0.26,
+        slide_bounce: 0.24,
+        lens_duration: 0.22,
+        lens_bounce: 0.28,
+        hover_duration: 0.24,
+        hover_bounce: 0.15,
+        focus_duration: 0.26,
+        focus_bounce: 0.0,
+        thumb_aspect: SOLID_TOGGLE_THUMB_ASPECT,
+        min_hit_target_px: SOLID_TOGGLE_MIN_HIT_PX,
+        label_scale: 1.30,
+        press_hold_duration: 0.16,
+        stretch_decay_duration: 0.20,
+        shadow_enabled: true,
+        shadow_ambient_opacity: vitro_solid.solid_material.SOLID_SHADOW_AMB_OPACITY,
+        shadow_ambient_spread_px: vitro_solid.solid_material.SOLID_SHADOW_AMB_SPREAD_PX,
+        shadow_ambient_offset_y_px: vitro_solid.solid_material.SOLID_SHADOW_AMB_OFFSET_Y_PX,
+        shadow_contact_opacity: vitro_solid.solid_material.SOLID_SHADOW_CON_OPACITY,
+        shadow_contact_offset_y_px: vitro_solid.solid_material.SOLID_SHADOW_CON_OFFSET_Y_PX,
+        damage_pad_px: 12.0,
+    }
+}
+
+pub fn solid_toggle_set_size(mut tg: SolidToggleState, size_preset: i32) {
+    tg.size_preset = size_preset
+    let (tw, th) = solid_toggle_dimensions_for_size(size_preset)
+    tg.track_w = tw
+    tg.track_h = th
+}
+
+pub fn solid_toggle_set_accessibility(
+    mut tg: SolidToggleState,
+    reduce_motion: bool,
+    increase_contrast: bool,
+    reduce_transparency: bool,
+    show_on_off_labels: bool,
+) {
+    tg.reduce_motion = reduce_motion
+    tg.increase_contrast = increase_contrast
+    tg.reduce_transparency = reduce_transparency
+    tg.show_on_off_labels = show_on_off_labels
+}
+
+// Resolve effective SolidAppearanceEnv (supports both continuous backdrop_luma and legacy dark_ink).
+pub fn solid_toggle_appearance_env(tg: SolidToggleState) -> vitro_solid.solid_material.SolidAppearanceEnv {
+    let eff_luma = if tg.use_env_luma {
+        clamp_st_f32(tg.backdrop_luma, 0.0, 1.0)
+    } else if tg.dark_ink {
+        0.88
+    } else {
+        clamp_st_f32(tg.backdrop_luma, 0.0, 1.0)
+    }
+    vitro_solid.solid_material.SolidAppearanceEnv {
+        backdrop_luma: eff_luma,
+        reduce_transparency: tg.reduce_transparency,
+        increase_contrast: tg.increase_contrast,
+        reduce_motion: tg.reduce_motion,
+    }
+}
+
+pub fn solid_toggle_set_appearance_env(mut tg: SolidToggleState, env: vitro_solid.solid_material.SolidAppearanceEnv) {
+    tg.backdrop_luma = clamp_st_f32(env.backdrop_luma, 0.0, 1.0)
+    tg.use_env_luma = true
+    tg.dark_ink = vitro_solid.solid_material.is_light_appearance(env)
+    tg.reduce_transparency = env.reduce_transparency
+    tg.increase_contrast = env.increase_contrast
+    tg.reduce_motion = env.reduce_motion
+}
+
+pub fn solid_toggle_set_backdrop_luma(mut tg: SolidToggleState, luma: f32) {
+    let cl = clamp_st_f32(luma, 0.0, 1.0)
+    tg.backdrop_luma = cl
+    tg.use_env_luma = true
+    tg.dark_ink = cl > vitro_solid.solid_material.SOLID_LIGHT_APPEARANCE_THRESHOLD
+}
+
+pub fn solid_toggle_set_custom_tint(mut tg: SolidToggleState, enabled: bool, r: f32, g: f32, b: f32) {
+    tg.use_custom_tint = enabled
+    tg.custom_tint_r = clamp_st_f32(r, 0.0, 1.0)
+    tg.custom_tint_g = clamp_st_f32(g, 0.0, 1.0)
+    tg.custom_tint_b = clamp_st_f32(b, 0.0, 1.0)
+}
+
+pub fn solid_toggle_set_spring_params(
+    mut tg: SolidToggleState,
+    slide_dur: f32,
+    slide_bounce: f32,
+    lens_dur: f32,
+    lens_bounce: f32,
+) {
+    tg.use_custom_springs = true
+    tg.slide_duration = clamp_st_f32(slide_dur, 0.08, 0.60)
+    tg.slide_bounce = clamp_st_f32(slide_bounce, 0.0 - 0.50, 0.60)
+    tg.lens_duration = clamp_st_f32(lens_dur, 0.08, 0.60)
+    tg.lens_bounce = clamp_st_f32(lens_bounce, 0.0 - 0.50, 0.60)
+}
+
+pub fn solid_toggle_set_label_hit_bounds(mut tg: SolidToggleState, label_x: f32, label_w: f32) {
+    tg.label_hit_x = label_x
+    tg.label_hit_w = if label_w > 0.0 { label_w } else { 0.0 }
+}
+
+pub fn set_solid_toggle_value(mut tg: SolidToggleState, on: bool) {
+    tg.value = on
+    tg.cfg.value = if on { 1.0 } else { 0.0 }
+    tg.drag_norm = tg.cfg.value
+    vitro_basic.spring.retarget(mut tg.thumb_spring, tg.cfg.value)
+}
+
+// GPU Idle <1% gate: stationary hold or idle returns false once springs settle.
+pub fn is_solid_toggle_animating(tg: SolidToggleState) -> bool {
+    if tg.drag_moved { return true }
+    vitro_basic.spring.is_moving(tg.thumb_spring) ||
+    vitro_basic.spring.is_moving(tg.lens_spring) ||
+    vitro_basic.spring.is_moving(tg.stretch_spring) ||
+    vitro_basic.spring.is_moving(tg.hover_spring) ||
+    vitro_basic.spring.is_moving(tg.focus_spring) ||
+    vitro_basic.spring.is_moving(tg.press_hold_spring)
+}
+
+pub fn update_solid_toggle(
+    mut tg: SolidToggleState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    vel_x: f32,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+) -> (bool, bool) {
+    tg.drag_moved = false
+
+    // Exact same SwiftUI Spring(duration:bounce:) parameterization as GlassToggle
+    let eff_slide_dur = if tg.use_custom_springs { tg.slide_duration } else { mcfg.toggle_slide_response }
+    let eff_slide_bounce = tg.slide_bounce
+    let eff_lens_dur = if tg.use_custom_springs { tg.lens_duration } else { mcfg.lens_expand_response }
+    let eff_lens_bounce = if tg.use_custom_springs {
+        tg.lens_bounce
+    } else {
+        vitro_basic.spring.damping_ratio_to_bounce(mcfg.lens_expand_damping)
+    }
+
+    if tg.dragging {
+        vitro_basic.spring.retune_accessible(mut tg.thumb_spring, 0.085, 0.10, tg.reduce_motion)
+    } else {
+        vitro_basic.spring.retune_accessible(mut tg.thumb_spring, eff_slide_dur, eff_slide_bounce, tg.reduce_motion)
+    }
+    vitro_basic.spring.retune_accessible(mut tg.lens_spring, eff_lens_dur, eff_lens_bounce, tg.reduce_motion)
+    let eff_stretch_dur = if tg.use_custom_springs { tg.stretch_decay_duration } else { mcfg.stretch_decay_response }
+    vitro_basic.spring.retune_accessible(mut tg.stretch_spring, eff_stretch_dur, 0.30, tg.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tg.press_hold_spring, tg.press_hold_duration, 0.15, tg.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tg.hover_spring, tg.hover_duration, tg.hover_bounce, tg.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tg.focus_spring, tg.focus_duration, tg.focus_bounce, tg.reduce_motion)
+
+    let (hx, hy, hw, hh) = solid_toggle_hit_rect(tg)
+    let inside = !ui_consumed &&
+        inp.mouse_x >= hx && inp.mouse_x <= hx + hw &&
+        inp.mouse_y >= hy && inp.mouse_y <= hy + hh
+
+    let cancel_pad: f32 = 28.0
+    let inside_release =
+        inp.mouse_x >= hx - cancel_pad && inp.mouse_x <= hx + hw + cancel_pad &&
+        inp.mouse_y >= hy - cancel_pad && inp.mouse_y <= hy + hh + cancel_pad
+
+    let (min_cx, max_cx) = solid_toggle_travel_bounds(tg)
+    let travel = max_st_f32(max_cx - min_cx, 1.0)
+
+    let changed = false
+    let consumed = false
+
+    if tg.cfg.disabled {
+        tg.hovered = false
+        tg.pressed = false
+        tg.dragging = false
+        tg.focused = false
+        let target_n: f32 = if tg.value { 1.0 } else { 0.0 }
+        vitro_basic.spring.retarget(mut tg.thumb_spring, target_n)
+        vitro_basic.spring.retarget(mut tg.stretch_spring, 0.0)
+    } else {
+        tg.hovered = inside || tg.pressed || tg.dragging
+
+        if inside && inp.mouse_just_pressed != 0 {
+            tg.pressed = true
+            tg.dragging = false
+            tg.press_start_x = inp.mouse_x
+            tg.drag_start_norm = clamp_st_f32(tg.thumb_spring.value, 0.0, 1.0)
+            tg.drag_norm = tg.drag_start_norm
+            consumed = true
+        }
+
+        if tg.pressed && inp.key_escape != 0 {
+            consumed = true
+            tg.pressed = false
+            tg.dragging = false
+            let target_n: f32 = if tg.value { 1.0 } else { 0.0 }
+            tg.drag_norm = target_n
+            vitro_basic.spring.retarget(mut tg.thumb_spring, target_n)
+            vitro_basic.spring.retarget(mut tg.stretch_spring, 0.0)
+        }
+
+        if tg.pressed && inp.mouse_down != 0 {
+            consumed = true
+            let dx = inp.mouse_x - tg.press_start_x
+            if !tg.dragging && abs_st_f32(dx) > 4.0 {
+                tg.dragging = true
+            }
+            if tg.dragging {
+                let start_pos = tg.drag_start_norm * travel
+                let raw_norm = (start_pos + dx) / travel
+                let prev_drag = tg.drag_norm
+                let max_over: f32 = if tg.reduce_motion { 0.0 } else { 0.06 }
+                tg.drag_norm = solid_rubber_band_norm(raw_norm, max_over)
+                if abs_st_f32(tg.drag_norm - prev_drag) > 0.0005 || abs_st_f32(vel_x) > 4.0 {
+                    tg.drag_moved = true
+                }
+                vitro_basic.spring.retarget(mut tg.thumb_spring, tg.drag_norm)
+                if tg.reduce_motion {
+                    vitro_basic.spring.retarget(mut tg.stretch_spring, 0.0)
+                } else {
+                    let stretch_target = clamp_st_f32(abs_st_f32(vel_x) * 0.00038 * (mcfg.stretch_amount / 0.22), 0.0, mcfg.stretch_amount)
+                    vitro_basic.spring.retarget(mut tg.stretch_spring, stretch_target)
+                }
+            }
+        }
+
+        if tg.pressed && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+            consumed = true
+            let was_dragging = tg.dragging
+            tg.pressed = false
+            tg.dragging = false
+            let next_val = if was_dragging {
+                let proj_vel = if tg.reduce_motion { 0.0 } else { clamp_st_f32(vel_x * 0.00075, -0.32, 0.32) }
+                let projected = tg.drag_norm + proj_vel
+                projected >= 0.5
+            } else if inside_release {
+                !tg.value
+            } else {
+                tg.value
+            }
+            if next_val != tg.value {
+                tg.value = next_val
+                tg.cfg.value = if next_val { 1.0 } else { 0.0 }
+                changed = true
+            }
+            let target_n: f32 = if tg.value { 1.0 } else { 0.0 }
+            tg.drag_norm = target_n
+            vitro_basic.spring.retune_accessible(mut tg.thumb_spring, eff_slide_dur, eff_slide_bounce, tg.reduce_motion)
+            if was_dragging && !tg.reduce_motion {
+                let norm_vel = clamp_st_f32(vel_x / (travel * 14.0), -4.5, 4.5)
+                vitro_basic.spring.retarget_with_velocity(mut tg.thumb_spring, target_n, norm_vel)
+            } else {
+                vitro_basic.spring.retarget(mut tg.thumb_spring, target_n)
+            }
+            vitro_basic.spring.retarget(mut tg.stretch_spring, 0.0)
+        }
+
+        // Full Apple HIG keyboard accessibility: Space/Enter toggles, Right=ON, Left=OFF
+        if tg.focused {
+            let kb_toggle = inp.key_activate != 0 || inp.key_enter != 0
+            let kb_on = inp.key_right != 0 && !tg.value
+            let kb_off = inp.key_left != 0 && tg.value
+            if kb_toggle || kb_on || kb_off {
+                if kb_toggle {
+                    tg.value = !tg.value
+                } else if kb_on {
+                    tg.value = true
+                } else {
+                    tg.value = false
+                }
+                tg.cfg.value = if tg.value { 1.0 } else { 0.0 }
+                tg.drag_norm = tg.cfg.value
+                changed = true
+                let target_n: f32 = if tg.value { 1.0 } else { 0.0 }
+                vitro_basic.spring.retarget(mut tg.thumb_spring, target_n)
+                if !tg.reduce_motion {
+                    vitro_basic.spring.retarget_with_velocity(mut tg.lens_spring, 0.0, 5.8)
+                }
+            }
+        }
+    }
+
+    let kb_held = tg.focused && inp.key_activate_held != 0 && !tg.cfg.disabled
+    let target_lens: f32 = if (tg.pressed || tg.dragging || kb_held) && !tg.cfg.disabled { 1.0 } else { 0.0 }
+    let target_press_hold: f32 = if (tg.pressed && !tg.dragging || kb_held) && !tg.cfg.disabled && !tg.reduce_motion { 1.0 } else { 0.0 }
+    let target_hover: f32 = if tg.hovered && !tg.cfg.disabled { 1.0 } else { 0.0 }
+    let target_focus: f32 = if tg.focused && !tg.cfg.disabled { 1.0 } else { 0.0 }
+    if !tg.dragging {
+        vitro_basic.spring.retarget(mut tg.stretch_spring, 0.0)
+    }
+
+    vitro_basic.spring.retarget(mut tg.lens_spring, target_lens)
+    vitro_basic.spring.retarget(mut tg.press_hold_spring, target_press_hold)
+    vitro_basic.spring.retarget(mut tg.hover_spring, target_hover)
+    vitro_basic.spring.retarget(mut tg.focus_spring, target_focus)
+
+    vitro_basic.spring.step(mut tg.thumb_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut tg.lens_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut tg.stretch_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut tg.hover_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut tg.focus_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut tg.press_hold_spring, inp.dt_sec)
+
+    (changed, consumed)
+}
+
+pub fn draw_solid_toggle_with_env(
+    tg: SolidToggleState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+    label_x: f32,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    let t = clamp_st_f32(tg.thumb_spring.value, 0.0, 1.0)
+    let hov = clamp_st_f32(tg.hover_spring.value, 0.0, 1.0)
+    let foc = clamp_st_f32(tg.focus_spring.value, 0.0, 1.0)
+    let lens_amt = clamp_st_f32(tg.lens_spring.value, 0.0, 1.2)
+    let lens_eff = if tg.reduce_motion { lens_amt * 0.25 } else { lens_amt }
+    let track_rad = tg.track_h * 0.5
+
+    let tokens = vitro_solid.solid_tokens_active.resolve_solid_toggle_tokens(
+        t,
+        tg.cfg.tint_variant,
+        tg.use_custom_tint,
+        tg.custom_tint_r,
+        tg.custom_tint_g,
+        tg.custom_tint_b,
+        tg.cfg.border_width_px,
+        tg.cfg.border_opacity,
+        tg.cfg.top_highlight_alpha,
+        tg.cfg.hover_overlay_strength,
+        tg.cfg.press_overlay_strength,
+        tg.cfg.disabled,
+        env,
+    )
+
+    // 1. Opaque Sequoia / iOS 18 Solid Track Pill (ZERO VitroHost.push_pill)
+    if tg.solid_enabled {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: tg.x,
+            y: tg.y,
+            w: tg.track_w,
+            h: tg.track_h,
+            radius: track_rad,
+            r: tokens.track_r,
+            g: tokens.track_g,
+            b: tokens.track_b,
+            a: tokens.track_a,
+            border_px: tokens.track_border_px,
+            br: tokens.track_border_r,
+            bg: tokens.track_border_g,
+            bb: tokens.track_border_b,
+            ba: tokens.track_border_a,
+            _pad0: 0.0,
+            _pad1: 0.0,
+        })
+        // Subtle hover wash on track (0 rects at rest)
+        if !tg.cfg.disabled && hov > 0.01 && tokens.hover_wash_a > 0.004 {
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: tg.x,
+                y: tg.y,
+                w: tg.track_w,
+                h: tg.track_h,
+                radius: track_rad,
+                r: tokens.hover_wash_r,
+                g: tokens.hover_wash_g,
+                b: tokens.hover_wash_b,
+                a: clamp_st_f32(tokens.hover_wash_a * hov * 0.75, 0.0, 0.24),
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // 2. Proportioned Apple Accessibility On/Off state pips (| and o)
+    if tg.show_on_off_labels || env.increase_contrast {
+        let pip_alpha_scale: f32 = if tg.cfg.disabled { 0.35 } else if env.increase_contrast { 0.94 } else { 0.68 }
+        let pip_h = clamp_st_f32(tg.track_h * 0.30, 6.0, 10.0)
+        if t > 0.25 {
+            let on_pip_x = tg.x + tg.track_w * 0.21 - 0.85
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: on_pip_x,
+                y: tg.y + (tg.track_h - pip_h) * 0.5,
+                w: 1.7,
+                h: pip_h,
+                radius: 0.85,
+                r: 1.0, g: 1.0, b: 1.0, a: pip_alpha_scale * clamp_st_f32((t - 0.25) / 0.55, 0.0, 1.0),
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        if t < 0.75 {
+            let off_d = clamp_st_f32(tg.track_h * 0.27, 6.0, 9.0)
+            let off_pip_x = tg.x + tg.track_w * 0.79 - off_d * 0.5
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: off_pip_x,
+                y: tg.y + (tg.track_h - off_d) * 0.5,
+                w: off_d,
+                h: off_d,
+                radius: off_d * 0.5,
+                r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                border_px: if env.increase_contrast { 1.5 } else { 1.25 },
+                br: tokens.off_pip_r, bg: tokens.off_pip_g, bb: tokens.off_pip_b,
+                ba: pip_alpha_scale * 0.82 * clamp_st_f32((0.75 - t) / 0.55, 0.0, 1.0),
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // 3. Optically centered label with Sequoia Dark/Light adaptive ink
+    let lbl_scale: f32 = clamp_st_f32(tg.label_scale, 0.7, 2.2)
+    let cap_h = vitro_basic.text.text_cap_height_for(tg.font_family, lbl_scale)
+    let opt_y = vitro_basic.text.text_optical_y_offset_for(tg.font_family, lbl_scale)
+    let lbl_y = tg.y + (tg.track_h - cap_h) * 0.5 + opt_y
+    let l_alpha: f32 = if tg.cfg.disabled { 0.44 } else if env.increase_contrast { 1.00 } else { 0.96 }
+    vitro_host.host.draw_text(label_x, lbl_y, lbl_scale, tg.label, tokens.fg_r, tokens.fg_g, tokens.fg_b, l_alpha)
+
+    // 4. Opaque Sequoia / iOS 18 Solid White Knob (with press-hold inward elongation + velocity stretch)
+    let (rest_hw, rest_hh) = solid_toggle_thumb_rest_radii(tg)
+    let (min_cx, max_cx) = solid_toggle_travel_bounds(tg)
+    let spring_norm = clamp_st_f32(tg.thumb_spring.value, -0.06, 1.06)
+    let press_hold = clamp_st_f32(tg.press_hold_spring.value, 0.0, 1.0)
+    let vel_stretch = if tg.reduce_motion {
+        0.0
+    } else {
+        clamp_st_f32(
+            tg.stretch_spring.value + abs_st_f32(tg.thumb_spring.velocity) * 0.020 * (mcfg.stretch_amount / 0.22),
+            0.0,
+            mcfg.stretch_amount,
+        )
+    }
+
+    let hold_elong = press_hold * 3.0
+    let inward_dir: f32 = 1.0 - 2.0 * t
+    let thumb_cx = min_cx + (max_cx - min_cx) * spring_norm + inward_dir * (hold_elong * 0.5)
+    let thumb_cy = tg.y + tg.track_h * 0.5
+
+    // Subtle Sequoia tactile press expansion + velocity squash/stretch (crisper than Tahoe LiquidLens)
+    let thumb_hw = rest_hw * (1.0 + 0.05 * lens_eff + vel_stretch * 0.36) + hold_elong * 0.5
+    let thumb_hh = rest_hh * (1.0 + 0.03 * lens_eff - vel_stretch * 0.12)
+    let thumb_rad = thumb_hh
+    let thumb_x = thumb_cx - thumb_hw
+    let thumb_y = thumb_cy - thumb_hh
+    let thumb_w = thumb_hw * 2.0
+    let thumb_h = thumb_hh * 2.0
+
+    if tg.solid_enabled {
+        vitro_solid.solid_material.push_solid_shadow_tuned(
+            thumb_x,
+            thumb_y,
+            thumb_w,
+            thumb_h,
+            thumb_rad,
+            max_st_f32(hov * 0.45, lens_eff * 0.65),
+            0.0,
+            tg.cfg.disabled,
+            env,
+            tg.shadow_enabled,
+            tg.shadow_ambient_opacity,
+            tg.shadow_ambient_spread_px,
+            tg.shadow_ambient_offset_y_px,
+            tg.shadow_contact_opacity,
+            tg.shadow_contact_offset_y_px,
+        )
+    }
+
+    vitro_solid.solid_material.push_solid_knob(
+        thumb_x,
+        thumb_y,
+        thumb_w,
+        thumb_h,
+        thumb_rad,
+        tokens.knob_r,
+        tokens.knob_g,
+        tokens.knob_b,
+        tokens.knob_a,
+        tokens.knob_border_px,
+        tokens.knob_border_r,
+        tokens.knob_border_g,
+        tokens.knob_border_b,
+        tokens.knob_border_a,
+        lens_eff,
+        tokens.press_wash_a,
+        tg.cfg.disabled,
+    )
+
+    // 5. Contrast-safe concentric Apple HIG outer focus ring (0 rects at idle)
+    vitro_solid.solid_material.push_solid_focus_ring(
+        tg.x,
+        tg.y,
+        tg.track_w,
+        tg.track_h,
+        track_rad,
+        foc,
+        tg.value,
+        env,
+    )
+
+    // Register >= 44x44pt Apple HIG hit target in SceneRegistry
+    let (rx, ry, rw, rh) = solid_toggle_hit_rect(tg)
+    vitro_basic.hit_test.register_node(mut reg, tg.id, "SolidToggle", rx, ry, rw, rh)
+}
+
+pub fn draw_solid_toggle(
+    tg: SolidToggleState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+    label_x: f32,
+) needs { vitro_host.host.VitroHost } {
+    draw_solid_toggle_with_env(tg, mcfg, mut reg, label_x, solid_toggle_appearance_env(tg))
+}
+
+
+// --- Stage 4: Live Unity-Style Inspector Property Bridges (53 props, 9 groups) ---
+
+pub fn solid_toggle_to_editor_props(tg: SolidToggleState) -> vitro_basic.meta.SolidToggleEditorProps {
+    vitro_basic.meta.SolidToggleEditorProps {
+        size_preset: tg.size_preset,
+        track_w: tg.track_w,
+        track_h: tg.track_h,
+        thumb_aspect: tg.thumb_aspect,
+        min_hit_target_px: tg.min_hit_target_px,
+        label_hit_x: tg.label_hit_x,
+        label_hit_w: tg.label_hit_w,
+        solid_enabled: tg.solid_enabled,
+        border_width_px: tg.cfg.border_width_px,
+        border_opacity: tg.cfg.border_opacity,
+        top_highlight_alpha: tg.cfg.top_highlight_alpha,
+        hover_overlay_strength: tg.cfg.hover_overlay_strength,
+        press_overlay_strength: tg.cfg.press_overlay_strength,
+        tint_variant: tg.cfg.tint_variant,
+        use_custom_tint: tg.use_custom_tint,
+        custom_tint_r: tg.custom_tint_r,
+        custom_tint_g: tg.custom_tint_g,
+        custom_tint_b: tg.custom_tint_b,
+        label: tg.label.clone(),
+        font_family: tg.font_family,
+        label_scale: tg.label_scale,
+        value: tg.value,
+        disabled: tg.cfg.disabled,
+        show_on_off_labels: tg.show_on_off_labels,
+        hovered: tg.hovered,
+        pressed: tg.pressed,
+        dragging: tg.dragging,
+        focused: tg.focused,
+        use_custom_springs: tg.use_custom_springs,
+        slide_duration: tg.slide_duration,
+        slide_bounce: tg.slide_bounce,
+        lens_duration: tg.lens_duration,
+        lens_bounce: tg.lens_bounce,
+        hover_duration: tg.hover_duration,
+        hover_bounce: tg.hover_bounce,
+        focus_duration: tg.focus_duration,
+        focus_bounce: tg.focus_bounce,
+        press_hold_duration: tg.press_hold_duration,
+        stretch_decay_duration: tg.stretch_decay_duration,
+        shadow_enabled: tg.shadow_enabled,
+        shadow_ambient_opacity: tg.shadow_ambient_opacity,
+        shadow_ambient_spread_px: tg.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: tg.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: tg.shadow_contact_opacity,
+        shadow_contact_offset_y_px: tg.shadow_contact_offset_y_px,
+        backdrop_luma: tg.backdrop_luma,
+        dark_ink: tg.dark_ink,
+        reduce_transparency: tg.reduce_transparency,
+        increase_contrast: tg.increase_contrast,
+        reduce_motion: tg.reduce_motion,
+        x: tg.x,
+        y: tg.y,
+        damage_pad_px: tg.damage_pad_px,
+    }
+}
+
+pub fn solid_toggle_apply_editor_props(mut tg: SolidToggleState, p: vitro_basic.meta.SolidToggleEditorProps) {
+    tg.size_preset = if p.size_preset < 0 { 0 } else if p.size_preset > 2 { 2 } else { p.size_preset }
+    tg.track_w = clamp_st_f32(p.track_w, 32.0, 120.0)
+    tg.track_h = clamp_st_f32(p.track_h, 18.0, 56.0)
+    tg.thumb_aspect = clamp_st_f32(p.thumb_aspect, 1.0, 1.6)
+    tg.min_hit_target_px = clamp_st_f32(p.min_hit_target_px, 28.0, 88.0)
+    tg.label_hit_x = clamp_st_f32(p.label_hit_x, -4096.0, 4096.0)
+    tg.label_hit_w = clamp_st_f32(p.label_hit_w, 0.0, 640.0)
+
+    tg.solid_enabled = p.solid_enabled
+    tg.cfg.border_width_px = clamp_st_f32(p.border_width_px, 0.0, 4.0)
+    tg.cfg.border_opacity = clamp_st_f32(p.border_opacity, 0.0, 1.0)
+    tg.cfg.top_highlight_alpha = clamp_st_f32(p.top_highlight_alpha, 0.0, 0.35)
+    tg.cfg.hover_overlay_strength = clamp_st_f32(p.hover_overlay_strength, 0.0, 0.30)
+    tg.cfg.press_overlay_strength = clamp_st_f32(p.press_overlay_strength, 0.0, 0.35)
+
+    tg.cfg.tint_variant = if p.tint_variant < 0 { 0 } else if p.tint_variant > 3 { 3 } else { p.tint_variant }
+    tg.use_custom_tint = p.use_custom_tint
+    tg.custom_tint_r = clamp_st_f32(p.custom_tint_r, 0.0, 1.0)
+    tg.custom_tint_g = clamp_st_f32(p.custom_tint_g, 0.0, 1.0)
+    tg.custom_tint_b = clamp_st_f32(p.custom_tint_b, 0.0, 1.0)
+
+    tg.label = p.label.clone()
+    tg.font_family = if p.font_family < 0 { 0 } else if p.font_family > 1 { 1 } else { p.font_family }
+    tg.label_scale = clamp_st_f32(p.label_scale, 0.7, 2.2)
+
+    set_solid_toggle_value(mut tg, p.value)
+    tg.cfg.disabled = p.disabled
+    tg.show_on_off_labels = p.show_on_off_labels
+    tg.hovered = p.hovered
+    tg.pressed = p.pressed
+    tg.dragging = p.dragging
+    tg.focused = p.focused
+
+    tg.use_custom_springs = p.use_custom_springs
+    tg.slide_duration = clamp_st_f32(p.slide_duration, 0.08, 0.60)
+    tg.slide_bounce = clamp_st_f32(p.slide_bounce, -0.50, 0.60)
+    tg.lens_duration = clamp_st_f32(p.lens_duration, 0.08, 0.60)
+    tg.lens_bounce = clamp_st_f32(p.lens_bounce, -0.50, 0.60)
+    tg.hover_duration = clamp_st_f32(p.hover_duration, 0.08, 0.60)
+    tg.hover_bounce = clamp_st_f32(p.hover_bounce, -0.50, 0.60)
+    tg.focus_duration = clamp_st_f32(p.focus_duration, 0.08, 0.50)
+    tg.focus_bounce = clamp_st_f32(p.focus_bounce, -0.50, 0.40)
+    tg.press_hold_duration = clamp_st_f32(p.press_hold_duration, 0.08, 0.50)
+    tg.stretch_decay_duration = clamp_st_f32(p.stretch_decay_duration, 0.08, 0.50)
+
+    tg.shadow_enabled = p.shadow_enabled
+    tg.shadow_ambient_opacity = clamp_st_f32(p.shadow_ambient_opacity, 0.0, 0.40)
+    tg.shadow_ambient_spread_px = clamp_st_f32(p.shadow_ambient_spread_px, 0.0, 12.0)
+    tg.shadow_ambient_offset_y_px = clamp_st_f32(p.shadow_ambient_offset_y_px, 0.0, 16.0)
+    tg.shadow_contact_opacity = clamp_st_f32(p.shadow_contact_opacity, 0.0, 0.45)
+    tg.shadow_contact_offset_y_px = clamp_st_f32(p.shadow_contact_offset_y_px, 0.0, 6.0)
+
+    tg.backdrop_luma = clamp_st_f32(p.backdrop_luma, 0.0, 1.0)
+    tg.dark_ink = p.dark_ink
+    tg.use_env_luma = !(p.dark_ink && tg.backdrop_luma <= vitro_solid.solid_material.SOLID_LIGHT_APPEARANCE_THRESHOLD)
+    tg.reduce_transparency = p.reduce_transparency
+    tg.increase_contrast = p.increase_contrast
+    tg.reduce_motion = p.reduce_motion
+
+    tg.x = clamp_st_f32(p.x, -4096.0, 4096.0)
+    tg.y = clamp_st_f32(p.y, -4096.0, 4096.0)
+    tg.damage_pad_px = clamp_st_f32(p.damage_pad_px, 4.0, 32.0)
+}
+
+pub fn solid_toggle_from_editor_props(id: str, p: vitro_basic.meta.SolidToggleEditorProps) -> SolidToggleState {
+    let tg = solid_toggle_new(id, p.label.clone(), p.x, p.y, p.value, p.tint_variant, p.disabled)
+    solid_toggle_apply_editor_props(mut tg, p)
+    tg
+}
+
+pub fn solid_toggle_get_editor_prop(tg: SolidToggleState, key: str) -> f32 {
+    let p = solid_toggle_to_editor_props(tg)
+    vitro_basic.meta.get_solid_toggle_editor_prop(p, key)
+}
+
+pub fn solid_toggle_set_editor_prop(mut tg: SolidToggleState, key: str, val: f32) -> bool {
+    let p = solid_toggle_to_editor_props(tg)
+    let ok = vitro_basic.meta.set_solid_toggle_editor_prop(mut p, key, val)
+    if !ok {
+        return false
+    }
+    if key == "size_preset" {
+        let (tw, th) = solid_toggle_dimensions_for_size(p.size_preset)
+        p.track_w = tw
+        p.track_h = th
+    } else if key == "backdrop_luma" {
+        p.dark_ink = p.backdrop_luma > vitro_solid.solid_material.SOLID_LIGHT_APPEARANCE_THRESHOLD
+    } else if key == "slide_duration" || key == "slide_bounce" || key == "lens_duration" || key == "lens_bounce" || key == "stretch_decay_duration" {
+        p.use_custom_springs = true
+    }
+    solid_toggle_apply_editor_props(mut tg, p)
+    if key == "backdrop_luma" {
+        tg.use_env_luma = true
+    }
+    true
+}
+
+pub fn solid_toggle_get_editor_str(tg: SolidToggleState, key: str) -> str {
+    let p = solid_toggle_to_editor_props(tg)
+    vitro_basic.meta.get_solid_toggle_editor_str(p, key)
+}
+
+pub fn solid_toggle_set_editor_str(mut tg: SolidToggleState, key: str, val: str) -> bool {
+    let p = solid_toggle_to_editor_props(tg)
+    let ok = vitro_basic.meta.set_solid_toggle_editor_str(mut p, key, val)
+    if !ok {
+        return false
+    }
+    solid_toggle_apply_editor_props(mut tg, p)
+    true
+}
+
+pub fn solid_toggle_editor_props_json(tg: SolidToggleState) -> str {
+    vitro_basic.meta.dump_solid_toggle_editor_props_json(solid_toggle_to_editor_props(tg))
+}

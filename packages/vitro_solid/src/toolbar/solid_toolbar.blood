@@ -1,0 +1,1487 @@
+namespace vitro_solid.solid_toolbar
+
+// TEMP STUDIO CHROME PLACEHOLDER (Owner Correction #1):
+// Replaced and deleted as each finished Solid twin lands in vitro_solid.
+
+// Component #23: SolidToolbar (Ship Round 6, Stage 4 -- Separate macOS Sequoia Solid Twin)
+// Separate macOS Sequoia (macOS 15) / iOS 18 opaque grouped toolbar + detached Search capsule + SolidMenu overflow:
+// - 100% opaque Sequoia / iOS 18 style across 4 semantic variants:
+//   Default (#EFEFF4/#242427 opaque grouped capsules + #FFFFFF/#3A3A3E lifted active pill),
+//   Elevated (#FFFFFF/#2C2C2F floating elevated capsules + System Blue active pill + shadow),
+//   Prominent (accent-tinted capsules + System Blue active pill + prominent CTA),
+//   Plain (borderless flat toolbar strip with crisp solid active/hover fills).
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO LENS_ROLE_CAPSULE refraction,
+//   ZERO backdrop blur/dispersion/GlassEffectContainer smooth-min liquid necking.
+// - Semantically grouped floating solid capsules (Tool cluster + Action cluster + detached Search role capsule)
+//   with configurable cluster split & 10px breathing gap, plus Vertical Rail (mode 2) and 2-Column Grid (mode 3).
+// - Content-aware HIG item sizing (icon-only 36px, labeled 64..128px with tail ellipsis, search 96..136px).
+// - Full 13-glyph SF-style vector icon set (1:1 parity with SolidMenu overflow).
+// - Full RTL layout & keyboard mirroring (propagated to embedded SolidMenu overflow).
+// - SwiftUI Spring(duration:bounce:) sliding active pill, responsive width reflow, hover wash & press feedback.
+// - Live keyboard shortcuts (Cmd/Ctrl+key + focused bare tool keys), disabled-skipping nav (Arrows + Home/End),
+//   Down-arrow overflow open, and Enter/Space item activation.
+// - Full SolidAppearanceEnv A11y: Dark/Light backdrop_luma (>0.56 flips Light), Reduce Transparency,
+//   Increase Contrast (1.5px crisp borders, high-contrast active pill & dual focus ring), Reduce Motion.
+// - Complete Unity-style SolidToolbarEditorProps & JSON bridges (61 properties across 10 groups).
+
+pub const SOLID_TOOLBAR_MIN_WIDTH: f32 = 160.0
+pub const SOLID_TOOLBAR_MAX_WIDTH: f32 = 1200.0
+pub const SOLID_TOOLBAR_MIN_HEIGHT: f32 = 28.0
+pub const SOLID_TOOLBAR_DEFAULT_HEIGHT: f32 = 38.0
+pub const SOLID_TOOLBAR_DEFAULT_CLUSTER_GAP: f32 = 10.0
+
+pub struct SolidToolbarItem {
+    pub id: str,
+    pub label: str,
+    pub icon: str,
+    pub shortcut: str,
+    pub is_search: bool,
+    pub disabled: bool,
+}
+
+pub struct SolidToolbarState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub height: f32,
+    pub cfg: vitro_basic.meta.SolidToolbarConfig,
+    pub items: Vec<SolidToolbarItem>,
+    pub overflow_menu: vitro_solid.solid_menu.SolidMenuState,
+    pub hovered_index: i32,
+    pub pressed_index: i32,
+    pub focused: bool,
+    pub just_triggered_id: str,
+    pub just_triggered_search: bool,
+    pub font_family: i32,
+    // SwiftUI duration/bounce springs (no GlassEffectContainer merge_spring or LiquidLens lens_spring)
+    pub active_spring: vitro_basic.spring.Spring1D,
+    pub width_spring: vitro_basic.spring.Spring1D,
+    pub hover_spring: vitro_basic.spring.Spring1D,
+    pub press_spring: vitro_basic.spring.Spring1D,
+    pub focus_spring: vitro_basic.spring.Spring1D,
+    // Layout, clusters, search & overflow settings
+    pub disabled: bool,
+    pub cluster_gap_px: f32,
+    pub icon_only_width_px: f32,
+    pub min_item_width_px: f32,
+    pub max_item_width_px: f32,
+    pub search_min_width_px: f32,
+    pub search_max_width_px: f32,
+    pub min_hit_target_px: f32,
+    pub group_split_index: i32,
+    pub prominent_index: i32,
+    pub detach_search_pill: bool,
+    pub overflow_popover_width: f32,
+    pub rtl: bool,
+    pub allow_bare_shortcuts: bool,
+    // Typography & Icons
+    pub label_scale: f32,
+    pub icon_span_px: f32,
+    pub show_labels: bool,
+    // Sequoia solid surface, tint, springs & shadow
+    pub solid_enabled: bool,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub use_custom_springs: bool,
+    pub active_duration: f32,
+    pub active_bounce: f32,
+    pub width_duration: f32,
+    pub width_bounce: f32,
+    pub hover_duration: f32,
+    pub hover_bounce: f32,
+    pub press_duration: f32,
+    pub press_bounce: f32,
+    pub focus_duration: f32,
+    pub focus_bounce: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    // SolidAppearanceEnv & damage rect
+    pub env: vitro_solid.solid_material.SolidAppearanceEnv,
+    pub damage_pad_px: f32,
+}
+
+fn clamp_stb_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn clamp_stb_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_stb_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_stb_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn ascii_upper_stb(b: i32) -> i32 {
+    if b >= 97 && b <= 122 { b - 32 } else { b }
+}
+
+fn input_has_char_upper_stb(inp: vitro_host.host.VitroInput, target_upper: i32) -> bool {
+    if inp.char_count <= 0 {
+        return false
+    }
+    let c0 = inp.char_0
+    if ascii_upper_stb(c0) == target_upper || (c0 >= 1 && c0 <= 26 && c0 + 64 == target_upper) {
+        return true
+    }
+    if inp.char_count > 1 {
+        let c1 = inp.char_1
+        if ascii_upper_stb(c1) == target_upper || (c1 >= 1 && c1 <= 26 && c1 + 64 == target_upper) {
+            return true
+        }
+    }
+    if inp.char_count > 2 {
+        let c2 = inp.char_2
+        if ascii_upper_stb(c2) == target_upper || (c2 >= 1 && c2 <= 26 && c2 + 64 == target_upper) {
+            return true
+        }
+    }
+    if inp.char_count > 3 {
+        let c3 = inp.char_3
+        if ascii_upper_stb(c3) == target_upper || (c3 >= 1 && c3 <= 26 && c3 + 64 == target_upper) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn solid_toolbar_shortcut_matches(shortcut: str, inp: vitro_host.host.VitroInput, allow_bare_key: bool) -> bool {
+    if shortcut.len() == 0 {
+        return false
+    }
+    if vitro_solid.solid_menu.solid_menu_shortcut_matches(shortcut, inp) {
+        return true
+    }
+    if allow_bare_key && inp.key_ctrl == 0 && shortcut.len() == 1 {
+        let key_b = ascii_upper_stb(shortcut.byte(0).to_i32())
+        if key_b >= 48 && key_b <= 90 {
+            return input_has_char_upper_stb(inp, key_b)
+        }
+    }
+    false
+}
+
+pub fn solid_toolbar_item(id: str, label: str, icon: str, shortcut: str, is_search: bool, disabled: bool) -> SolidToolbarItem {
+    SolidToolbarItem {
+        id: id.clone(),
+        label: label.clone(),
+        icon: icon.clone(),
+        shortcut: shortcut.clone(),
+        is_search: is_search,
+        disabled: disabled,
+    }
+}
+
+fn default_solid_toolbar_items() -> Vec<SolidToolbarItem> {
+    let items: Vec<SolidToolbarItem> = []
+    items.push(solid_toolbar_item("select", "Select", "V", "V", false, false))
+    items.push(solid_toolbar_item("layers", "Layers", "G", "G", false, false))
+    items.push(solid_toolbar_item("orbit", "Orbit", "O", "O", false, false))
+    items.push(solid_toolbar_item("share", "Share", "^", "Cmd+S", false, false))
+    items.push(solid_toolbar_item("export", "Export", "E", "Cmd+E", false, false))
+    items.push(solid_toolbar_item("search", "Search", "?", "Cmd+K", true, false))
+    items
+}
+
+pub fn solid_toolbar_item_width_for(it: SolidToolbarItem, font_family: i32) -> f32 {
+    let lbl_scale: f32 = 1.08
+    if it.is_search {
+        let tw = vitro_basic.text.measure_text_width_for(font_family, lbl_scale, it.label)
+        return clamp_stb_f32(tw + 42.0, 96.0, 136.0)
+    }
+    if it.label.len() == 0 {
+        return 36.0
+    }
+    let tw = vitro_basic.text.measure_text_width_for(font_family, lbl_scale, it.label)
+    let icon_pad: f32 = if it.icon.len() > 0 { 32.0 } else { 20.0 }
+    clamp_stb_f32(tw + icon_pad, 64.0, 128.0)
+}
+
+pub fn solid_toolbar_item_width(it: SolidToolbarItem) -> f32 {
+    solid_toolbar_item_width_for(it, 0)
+}
+
+fn solid_item_width_tuned(tb: SolidToolbarState, it: SolidToolbarItem) -> f32 {
+    let lbl_scale = clamp_stb_f32(tb.label_scale, 0.70, 1.8)
+    if it.is_search {
+        let tw = vitro_basic.text.measure_text_width_for(tb.font_family, lbl_scale, it.label)
+        return clamp_stb_f32(tw + 42.0, tb.search_min_width_px, max_stb_f32(tb.search_min_width_px, tb.search_max_width_px))
+    }
+    if !tb.show_labels || it.label.len() == 0 {
+        return clamp_stb_f32(tb.icon_only_width_px, 28.0, 52.0)
+    }
+    let tw = vitro_basic.text.measure_text_width_for(tb.font_family, lbl_scale, it.label)
+    let icon_pad: f32 = if it.icon.len() > 0 { tb.icon_span_px + 17.0 } else { 20.0 }
+    clamp_stb_f32(tw + icon_pad, tb.min_item_width_px, max_stb_f32(tb.min_item_width_px, tb.max_item_width_px))
+}
+
+fn solid_group_split(split_idx: i32) -> u64 {
+    clamp_stb_i32(split_idx, 1, 8).to_u64()
+}
+
+fn has_solid_detached_search_at(items: Vec<SolidToolbarItem>, vis_count: i32, freedom_mode: i32, detach_search: bool) -> bool {
+    if !detach_search || freedom_mode == 2 || freedom_mode == 3 || vis_count <= 1 {
+        return false
+    }
+    let last_i = (vis_count - 1).to_u64()
+    if last_i >= items.len() {
+        return false
+    }
+    items[last_i].is_search
+}
+
+pub fn compute_solid_visible_count_with_detach(
+    items: Vec<SolidToolbarItem>,
+    avail_w: f32,
+    freedom_mode: i32,
+    font_family: i32,
+    detach_search: bool,
+) -> i32 {
+    let n = items.len().to_i32()
+    if n <= 0 { return 0 }
+    if freedom_mode == 2 || freedom_mode == 3 {
+        return n
+    }
+    let split_u: u64 = 3
+    let gap = SOLID_TOOLBAR_DEFAULT_CLUSTER_GAP
+    let last_is_detached_search = detach_search && items.len() > 1 && items[items.len() - 1].is_search
+    let total_all: f32 = 10.0
+    for i in 0..items.len() {
+        if i == split_u || (last_is_detached_search && i == items.len() - 1 && i != split_u) {
+            total_all = total_all + gap + 6.0
+        }
+        total_all = total_all + solid_toolbar_item_width_for(items[i], font_family) + 4.0
+    }
+    if total_all <= avail_w {
+        return n
+    }
+    let budget = max_stb_f32(avail_w - 10.0 - 48.0, 40.0)
+    let used: f32 = 0.0
+    let vis: i32 = 0
+    for i in 0..items.len() {
+        let is_det = detach_search && i > 0 && items[i].is_search && i != split_u
+        let extra = if i == split_u || is_det { gap + 6.0 } else { 0.0 }
+        let iw = solid_toolbar_item_width_for(items[i], font_family) + 4.0 + extra
+        if used + iw <= budget {
+            used = used + iw
+            vis = vis + 1
+        } else {
+            break
+        }
+    }
+    if vis < 1 { 1 } else { vis }
+}
+
+pub fn compute_solid_visible_count_for(items: Vec<SolidToolbarItem>, avail_w: f32, freedom_mode: i32, font_family: i32) -> i32 {
+    compute_solid_visible_count_with_detach(items, avail_w, freedom_mode, font_family, true)
+}
+
+pub fn compute_solid_visible_count(items: Vec<SolidToolbarItem>, avail_w: f32, freedom_mode: i32) -> i32 {
+    compute_solid_visible_count_for(items, avail_w, freedom_mode, 0)
+}
+
+fn compute_solid_visible_count_state(tb: SolidToolbarState, avail_w: f32) -> i32 {
+    let n = tb.items.len().to_i32()
+    if n <= 0 { return 0 }
+    if tb.cfg.freedom_mode == 2 || tb.cfg.freedom_mode == 3 {
+        return n
+    }
+    let split_u = solid_group_split(tb.group_split_index)
+    let gap = clamp_stb_f32(tb.cluster_gap_px, 4.0, 28.0)
+    let last_is_detached_search = tb.detach_search_pill && tb.items.len() > 1 && tb.items[tb.items.len() - 1].is_search
+    let total_all: f32 = 10.0
+    for i in 0..tb.items.len() {
+        if i == split_u || (last_is_detached_search && i == tb.items.len() - 1 && i != split_u) {
+            total_all = total_all + gap + 6.0
+        }
+        total_all = total_all + solid_item_width_tuned(tb, tb.items[i]) + 4.0
+    }
+    if total_all <= avail_w {
+        return n
+    }
+    let budget = max_stb_f32(avail_w - 10.0 - 48.0, 40.0)
+    let used: f32 = 0.0
+    let vis: i32 = 0
+    for i in 0..tb.items.len() {
+        let is_det = tb.detach_search_pill && i > 0 && tb.items[i].is_search && i != split_u
+        let extra = if i == split_u || is_det { gap + 6.0 } else { 0.0 }
+        let iw = solid_item_width_tuned(tb, tb.items[i]) + 4.0 + extra
+        if used + iw <= budget {
+            used = used + iw
+            vis = vis + 1
+        } else {
+            break
+        }
+    }
+    if vis < 1 { 1 } else { vis }
+}
+
+fn rebuild_solid_overflow_items(items: Vec<SolidToolbarItem>, vis_count: i32) -> Vec<vitro_solid.solid_menu.SolidMenuItem> {
+    let out: Vec<vitro_solid.solid_menu.SolidMenuItem> = []
+    let start = if vis_count < 0 { 0 } else { vis_count.to_u64() }
+    for i in start..items.len() {
+        let it = items[i]
+        let ic = if it.is_search && it.icon.len() == 0 { "?" } else { it.icon }
+        out.push(vitro_solid.solid_menu.solid_menu_item(
+            it.id, it.label, ic, it.shortcut, false, false, false, it.disabled,
+        ))
+    }
+    out
+}
+
+pub fn solid_toolbar_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    solid_variant: i32,
+    move items: Vec<SolidToolbarItem>,
+) -> SolidToolbarState {
+    let cfg = vitro_basic.meta.default_solid_toolbar_config()
+    let eff_w = clamp_stb_f32(width, SOLID_TOOLBAR_MIN_WIDTH, SOLID_TOOLBAR_MAX_WIDTH)
+    let eff_h = max_stb_f32(height, SOLID_TOOLBAR_MIN_HEIGHT)
+    cfg.width = eff_w
+    cfg.solid_variant = clamp_stb_i32(solid_variant, 0, 3)
+    let vis = compute_solid_visible_count_with_detach(items, eff_w, cfg.freedom_mode, 0, true)
+    let ov_items = rebuild_solid_overflow_items(items, vis)
+    let ov_menu = vitro_solid.solid_menu.solid_menu_new(
+        "${id}_overflow", "...", x + eff_w - eff_h, y, eff_h, eff_h, 196.0, cfg.solid_variant, move ov_items,
+    )
+    SolidToolbarState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        height: eff_h,
+        cfg: cfg,
+        items: move items,
+        overflow_menu: move ov_menu,
+        hovered_index: -1,
+        pressed_index: -1,
+        focused: false,
+        just_triggered_id: "",
+        just_triggered_search: false,
+        font_family: 0,
+        active_spring: vitro_basic.spring.preset_toolbar_active(0.0),
+        width_spring: vitro_basic.spring.preset_toolbar_width(eff_w),
+        hover_spring: vitro_basic.spring.preset_toolbar_hover(0.0),
+        press_spring: vitro_basic.spring.preset_toolbar_press(0.0),
+        focus_spring: vitro_basic.spring.preset_focus_ring(0.0),
+        disabled: false,
+        cluster_gap_px: SOLID_TOOLBAR_DEFAULT_CLUSTER_GAP,
+        icon_only_width_px: 36.0,
+        min_item_width_px: 64.0,
+        max_item_width_px: 128.0,
+        search_min_width_px: 96.0,
+        search_max_width_px: 136.0,
+        min_hit_target_px: 44.0,
+        group_split_index: 3,
+        prominent_index: -1,
+        detach_search_pill: true,
+        overflow_popover_width: 196.0,
+        rtl: false,
+        allow_bare_shortcuts: true,
+        label_scale: 1.08,
+        icon_span_px: 15.0,
+        show_labels: true,
+        solid_enabled: true,
+        use_custom_tint: false,
+        custom_tint_r: vitro_solid.solid_material.ACCENT_DARK_R,
+        custom_tint_g: vitro_solid.solid_material.ACCENT_DARK_G,
+        custom_tint_b: vitro_solid.solid_material.ACCENT_DARK_B,
+        use_custom_springs: false,
+        active_duration: 0.24,
+        active_bounce: 0.18,
+        width_duration: 0.26,
+        width_bounce: 0.14,
+        hover_duration: 0.18,
+        hover_bounce: 0.12,
+        press_duration: 0.16,
+        press_bounce: 0.20,
+        focus_duration: 0.26,
+        focus_bounce: 0.0,
+        shadow_enabled: true,
+        shadow_ambient_opacity: vitro_solid.solid_material.SOLID_SHADOW_AMB_OPACITY,
+        shadow_ambient_spread_px: vitro_solid.solid_material.SOLID_SHADOW_AMB_SPREAD_PX,
+        shadow_ambient_offset_y_px: vitro_solid.solid_material.SOLID_SHADOW_AMB_OFFSET_Y_PX,
+        shadow_contact_opacity: vitro_solid.solid_material.SOLID_SHADOW_CON_OPACITY,
+        shadow_contact_offset_y_px: vitro_solid.solid_material.SOLID_SHADOW_CON_OFFSET_Y_PX,
+        env: vitro_solid.solid_material.default_solid_env(),
+        damage_pad_px: 12.0,
+    }
+}
+
+pub fn set_solid_toolbar_env(mut tb: SolidToolbarState, env: vitro_solid.solid_material.SolidAppearanceEnv) {
+    tb.env = env
+    tb.overflow_menu.env = env
+}
+
+pub fn set_solid_toolbar_variant(mut tb: SolidToolbarState, variant: i32) {
+    let v = clamp_stb_i32(variant, 0, 3)
+    tb.cfg.solid_variant = v
+    vitro_solid.solid_menu.set_solid_menu_variant(mut tb.overflow_menu, v)
+}
+
+pub fn set_solid_toolbar_tint(mut tb: SolidToolbarState, use_custom: bool, r: f32, g: f32, b: f32) {
+    tb.use_custom_tint = use_custom
+    tb.custom_tint_r = clamp_stb_f32(r, 0.0, 1.0)
+    tb.custom_tint_g = clamp_stb_f32(g, 0.0, 1.0)
+    tb.custom_tint_b = clamp_stb_f32(b, 0.0, 1.0)
+    vitro_solid.solid_menu.set_solid_menu_tint(mut tb.overflow_menu, use_custom, tb.custom_tint_r, tb.custom_tint_g, tb.custom_tint_b)
+}
+
+pub fn set_solid_toolbar_prominent_index(mut tb: SolidToolbarState, idx: i32) {
+    tb.prominent_index = idx
+}
+
+pub fn set_solid_toolbar_detach_search(mut tb: SolidToolbarState, detach: bool) {
+    tb.detach_search_pill = detach
+}
+
+pub fn set_solid_toolbar_rtl(mut tb: SolidToolbarState, rtl: bool) {
+    tb.rtl = rtl
+    vitro_solid.solid_menu.set_solid_menu_rtl(mut tb.overflow_menu, rtl)
+}
+
+pub fn reposition_solid_toolbar(mut tb: SolidToolbarState, x: f32, y: f32, width: f32, height: f32) {
+    let eff_w = clamp_stb_f32(width, SOLID_TOOLBAR_MIN_WIDTH, SOLID_TOOLBAR_MAX_WIDTH)
+    let eff_h = max_stb_f32(height, SOLID_TOOLBAR_MIN_HEIGHT)
+    tb.x = x
+    tb.y = y
+    tb.height = eff_h
+    tb.cfg.width = eff_w
+    tb.width_spring.value = eff_w
+    tb.width_spring.target = eff_w
+    tb.width_spring.velocity = 0.0
+    let vis_count = compute_solid_visible_count_state(tb, eff_w)
+    let needed = tb.items.len().to_i32() - vis_count
+    if needed > 0 {
+        tb.overflow_menu.items = rebuild_solid_overflow_items(tb.items, vis_count)
+        tb.overflow_menu.cfg.item_count = needed
+        let ov_x = if tb.rtl { x } else { x + eff_w - eff_h }
+        vitro_solid.solid_menu.reposition_solid_menu(mut tb.overflow_menu, ov_x, y, eff_h, eff_h)
+    } else {
+        tb.overflow_menu.items = Vec.new()
+        tb.overflow_menu.cfg.item_count = 0
+        tb.overflow_menu.cfg.open = false
+        tb.cfg.overflow_open = false
+    }
+}
+
+pub fn is_solid_toolbar_animating(tb: SolidToolbarState) -> bool {
+    vitro_basic.spring.is_moving(tb.active_spring) ||
+    vitro_basic.spring.is_moving(tb.width_spring) ||
+    vitro_basic.spring.is_moving(tb.hover_spring) ||
+    vitro_basic.spring.is_moving(tb.press_spring) ||
+    vitro_basic.spring.is_moving(tb.focus_spring) ||
+    vitro_solid.solid_menu.is_solid_menu_animating(tb.overflow_menu)
+}
+
+pub fn solid_toolbar_a11y_role(tb: SolidToolbarState) -> str {
+    if tb.cfg.freedom_mode == 2 { "vertical_toolbar" } else { "toolbar" }
+}
+
+pub fn solid_toolbar_a11y_label(tb: SolidToolbarState) -> str {
+    if tb.id.len() > 0 { tb.id.clone() } else { "Toolbar" }
+}
+
+pub fn solid_toolbar_bounds(tb: SolidToolbarState) -> (f32, f32, f32, f32) {
+    let w = tb.width_spring.value
+    if tb.cfg.freedom_mode == 2 {
+        let vh = 10.0 + tb.items.len().to_f32() * 34.0
+        (tb.x, tb.y, 118.0, vh)
+    } else if tb.cfg.freedom_mode == 3 {
+        let rows = ((tb.items.len() + 1) / 2).to_f32()
+        (tb.x, tb.y, 196.0, 10.0 + rows * 34.0)
+    } else {
+        (tb.x, tb.y, w, tb.height)
+    }
+}
+
+pub fn solid_toolbar_damage_rect(tb: SolidToolbarState) -> (f32, f32, f32, f32) {
+    let focus_pad: f32 = if tb.focus_spring.value > 0.01 { 4.0 } else { 0.0 }
+    let pad = clamp_stb_f32(tb.damage_pad_px, 4.0, 32.0) + focus_pad
+    let (bx, by, bw, bh) = solid_toolbar_bounds(tb)
+    let min_x = bx - pad
+    let min_y = by - pad
+    let max_x = bx + bw + pad
+    let max_y = by + bh + pad
+    if tb.overflow_menu.open_spring.value > 0.02 || tb.overflow_menu.items.len() > 0 {
+        let (ox, oy, ow, oh) = vitro_solid.solid_menu.solid_menu_damage_rect(tb.overflow_menu)
+        min_x = min_stb_f32(min_x, ox)
+        min_y = min_stb_f32(min_y, oy)
+        max_x = max_stb_f32(max_x, ox + ow)
+        max_y = max_stb_f32(max_y, oy + oh)
+    }
+    (min_x, min_y, max_x - min_x, max_y - min_y)
+}
+
+fn solid_item_slot_rect_for_vis(tb: SolidToolbarState, idx: u64, vis_count: i32) -> (f32, f32, f32, f32) {
+    if tb.cfg.freedom_mode == 2 {
+        (tb.x + 6.0, tb.y + 6.0 + idx.to_f32() * 34.0, 106.0, 28.0)
+    } else if tb.cfg.freedom_mode == 3 {
+        let col = (idx % 2).to_f32()
+        let row = (idx / 2).to_f32()
+        (tb.x + 6.0 + col * 94.0, tb.y + 6.0 + row * 34.0, 90.0, 28.0)
+    } else {
+        let split_u = solid_group_split(tb.group_split_index)
+        let gap = clamp_stb_f32(tb.cluster_gap_px, 4.0, 28.0)
+        let det_search = has_solid_detached_search_at(tb.items, vis_count, tb.cfg.freedom_mode, tb.detach_search_pill)
+        let det_idx: u64 = if det_search { (vis_count - 1).to_u64() } else { 999999 }
+        let cx = tb.x + 5.0
+        for i in 0..idx {
+            cx = cx + solid_item_width_tuned(tb, tb.items[i]) + 4.0
+            let next_i = i + 1
+            if next_i == split_u || (det_search && next_i == det_idx && next_i != split_u) {
+                cx = cx + gap + 6.0
+            }
+        }
+        let iw = solid_item_width_tuned(tb, tb.items[idx])
+        let rx = if tb.rtl {
+            tb.x + tb.width_spring.value - (cx - tb.x) - iw
+        } else {
+            cx
+        }
+        (rx, tb.y + 3.0, iw, tb.height - 6.0)
+    }
+}
+
+fn solid_cluster_end_x(tb: SolidToolbarState, start_idx: u64, end_idx: u64, vis_count: i32) -> (f32, f32) {
+    let (x0, _, w0, _) = solid_item_slot_rect_for_vis(tb, start_idx, vis_count)
+    let (x1, _, w1, _) = solid_item_slot_rect_for_vis(tb, end_idx - 1, vis_count)
+    let left_x = min_stb_f32(x0, x1) - 5.0
+    let right_x = max_stb_f32(x0 + w0, x1 + w1) + 5.0
+    (left_x, right_x - left_x)
+}
+
+fn next_enabled_solid_tb_index(items: Vec<SolidToolbarItem>, vis_count: i32, cur: i32, dir: i32) -> i32 {
+    if vis_count <= 0 { return -1 }
+    let idx = if cur < 0 || cur >= vis_count {
+        if dir > 0 { 0 } else { vis_count - 1 }
+    } else {
+        (cur + dir + vis_count) % vis_count
+    }
+    for _ in 0..vis_count {
+        if !items[idx.to_u64()].disabled {
+            return idx
+        }
+        idx = (idx + dir + vis_count) % vis_count
+    }
+    -1
+}
+
+pub fn update_solid_toolbar(
+    mut tb: SolidToolbarState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+) -> (bool, bool) {
+    let env_c = tb.env
+    update_solid_toolbar_env(mut tb, inp, ui_consumed, env_c)
+}
+
+pub fn update_solid_toolbar_env(
+    mut tb: SolidToolbarState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) -> (bool, bool) {
+    tb.env = env
+    tb.just_triggered_id = ""
+    tb.just_triggered_search = false
+    tb.hovered_index = -1
+    tb.pressed_index = -1
+    let changed = false
+    let consumed = false
+
+    let ad = if tb.use_custom_springs { tb.active_duration } else { 0.24 }
+    let ab = if tb.use_custom_springs { tb.active_bounce } else { 0.18 }
+    let wd = if tb.use_custom_springs { tb.width_duration } else { 0.26 }
+    let wb = if tb.use_custom_springs { tb.width_bounce } else { 0.14 }
+    let hd = if tb.use_custom_springs { tb.hover_duration } else { 0.18 }
+    let hb = if tb.use_custom_springs { tb.hover_bounce } else { 0.12 }
+    let pd = if tb.use_custom_springs { tb.press_duration } else { 0.16 }
+    let pb = if tb.use_custom_springs { tb.press_bounce } else { 0.20 }
+    let fd = if tb.use_custom_springs { tb.focus_duration } else { 0.26 }
+    let fb = if tb.use_custom_springs { tb.focus_bounce } else { 0.0 }
+
+    vitro_basic.spring.retune_accessible(mut tb.active_spring, ad, ab, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tb.width_spring, wd, wb, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tb.hover_spring, hd, hb, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tb.press_spring, pd, pb, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tb.focus_spring, fd, fb, env.reduce_motion)
+
+    vitro_basic.spring.retarget(mut tb.width_spring, tb.cfg.width)
+    vitro_basic.spring.step(mut tb.width_spring, inp.dt_sec)
+
+    let vis_count = compute_solid_visible_count_state(tb, tb.width_spring.value)
+    let has_overflow = vis_count < tb.items.len().to_i32()
+
+    // Sync embedded SolidMenu overflow state, env, variant, RTL, tint, & border tokens
+    tb.overflow_menu.disabled = tb.disabled
+    tb.overflow_menu.font_family = tb.font_family
+    tb.overflow_menu.rtl = tb.rtl
+    tb.overflow_menu.cfg.solid_variant = tb.cfg.solid_variant
+    tb.overflow_menu.cfg.border_width_px = tb.cfg.border_width_px
+    tb.overflow_menu.cfg.border_opacity = tb.cfg.border_opacity
+    tb.overflow_menu.cfg.top_highlight_alpha = tb.cfg.top_highlight_alpha
+    tb.overflow_menu.cfg.popover_width = clamp_stb_f32(tb.overflow_popover_width, 148.0, 320.0)
+    tb.overflow_menu.solid_enabled = tb.solid_enabled
+    tb.overflow_menu.shadow_enabled = tb.shadow_enabled
+    tb.overflow_menu.use_custom_tint = tb.use_custom_tint
+    tb.overflow_menu.custom_tint_r = tb.custom_tint_r
+    tb.overflow_menu.custom_tint_g = tb.custom_tint_g
+    tb.overflow_menu.custom_tint_b = tb.custom_tint_b
+    if has_overflow {
+        let needed = tb.items.len().to_i32() - vis_count
+        if tb.overflow_menu.items.len().to_i32() != needed {
+            tb.overflow_menu.items = rebuild_solid_overflow_items(tb.items, vis_count)
+            tb.overflow_menu.cfg.item_count = needed
+        }
+        let (last_x, _, last_w, _) = solid_item_slot_rect_for_vis(tb, (vis_count - 1).to_u64(), vis_count)
+        let ov_x: f32 = if tb.rtl {
+            let max_ov = last_x - tb.height - 10.0
+            max_stb_f32(tb.x, max_ov)
+        } else {
+            let min_ov_x = last_x + last_w + 10.0
+            let max_ov_x = max_stb_f32(min_ov_x, tb.x + tb.width_spring.value - tb.height)
+            min_stb_f32(last_x + last_w + 13.0, max_ov_x)
+        }
+        vitro_solid.solid_menu.reposition_solid_menu(mut tb.overflow_menu, ov_x, tb.y, tb.height, tb.height)
+        let (mc, mcons) = vitro_solid.solid_menu.update_solid_menu_env(mut tb.overflow_menu, inp, ui_consumed, env)
+        if mc { changed = true }
+        if mcons { consumed = true }
+        tb.cfg.overflow_open = tb.overflow_menu.cfg.open
+        if tb.overflow_menu.just_activated {
+            tb.just_triggered_id = tb.overflow_menu.activated_id.clone()
+            for i in 0..tb.items.len() {
+                if tb.items[i].id == tb.just_triggered_id {
+                    tb.cfg.active_index = i.to_i32()
+                    if tb.items[i].is_search { tb.just_triggered_search = true }
+                }
+            }
+            changed = true
+        }
+    } else {
+        tb.overflow_menu.cfg.open = false
+        tb.cfg.overflow_open = false
+        tb.overflow_menu.env = env
+        vitro_basic.spring.retarget(mut tb.overflow_menu.open_spring, 0.0)
+        vitro_basic.spring.step(mut tb.overflow_menu.open_spring, inp.dt_sec)
+    }
+
+    // Hit-test visible toolbar items
+    if !tb.disabled && !consumed && !ui_consumed {
+        let lim = vis_count.to_u64()
+        for i in 0..lim {
+            if !tb.items[i].disabled {
+                let (ix, iy, iw, ih) = solid_item_slot_rect_for_vis(tb, i, vis_count)
+                if inp.mouse_x >= ix && inp.mouse_x <= ix + iw && inp.mouse_y >= iy && inp.mouse_y <= iy + ih {
+                    tb.hovered_index = i.to_i32()
+                    if inp.mouse_down != 0 {
+                        tb.pressed_index = i.to_i32()
+                    }
+                    if inp.mouse_just_pressed != 0 {
+                        tb.focused = true
+                        tb.cfg.active_index = i.to_i32()
+                        tb.just_triggered_id = tb.items[i].id.clone()
+                        if tb.items[i].is_search { tb.just_triggered_search = true }
+                        changed = true
+                        consumed = true
+                    }
+                }
+            }
+        }
+    }
+
+    // Live keyboard shortcuts (Cmd/Ctrl+key globally; bare single-key when focused & enabled)
+    if !tb.disabled && !consumed && !ui_consumed {
+        let bare_ok = tb.focused && tb.allow_bare_shortcuts
+        for i in 0..tb.items.len() {
+            if !tb.items[i].disabled && solid_toolbar_shortcut_matches(tb.items[i].shortcut, inp, bare_ok) {
+                tb.cfg.active_index = i.to_i32()
+                tb.just_triggered_id = tb.items[i].id.clone()
+                if tb.items[i].is_search { tb.just_triggered_search = true }
+                changed = true
+                consumed = true
+                break
+            }
+        }
+    }
+
+    // Keyboard navigation when Tab-focused
+    if !tb.disabled && tb.focused && !consumed && !ui_consumed && vis_count > 0 {
+        let is_vertical = tb.cfg.freedom_mode == 2
+        let is_grid = tb.cfg.freedom_mode == 3
+        let key_fwd = if is_vertical {
+            inp.key_right != 0 || inp.key_down != 0
+        } else if tb.rtl {
+            inp.key_left != 0
+        } else {
+            inp.key_right != 0
+        }
+        let key_bwd = if is_vertical {
+            inp.key_left != 0 || inp.key_up != 0
+        } else if tb.rtl {
+            inp.key_right != 0
+        } else {
+            inp.key_left != 0
+        }
+
+        if inp.key_home != 0 {
+            let first = next_enabled_solid_tb_index(tb.items, vis_count, -1, 1)
+            if first >= 0 {
+                tb.cfg.active_index = first
+                changed = true
+                consumed = true
+            }
+        } else if inp.key_end != 0 {
+            let last = next_enabled_solid_tb_index(tb.items, vis_count, -1, -1)
+            if last >= 0 {
+                tb.cfg.active_index = last
+                changed = true
+                consumed = true
+            }
+        } else if key_fwd {
+            let nxt = next_enabled_solid_tb_index(tb.items, vis_count, tb.cfg.active_index, 1)
+            if nxt >= 0 {
+                tb.cfg.active_index = nxt
+                changed = true
+                consumed = true
+            }
+        } else if key_bwd {
+            let prv = next_enabled_solid_tb_index(tb.items, vis_count, tb.cfg.active_index, -1)
+            if prv >= 0 {
+                tb.cfg.active_index = prv
+                changed = true
+                consumed = true
+            }
+        } else if is_grid && inp.key_down != 0 {
+            let nxt = next_enabled_solid_tb_index(tb.items, vis_count, (tb.cfg.active_index + 1) % vis_count, 1)
+            if nxt >= 0 {
+                tb.cfg.active_index = nxt
+                changed = true
+                consumed = true
+            }
+        } else if is_grid && inp.key_up != 0 {
+            let prv = next_enabled_solid_tb_index(tb.items, vis_count, (tb.cfg.active_index - 1 + vis_count) % vis_count, -1)
+            if prv >= 0 {
+                tb.cfg.active_index = prv
+                changed = true
+                consumed = true
+            }
+        } else if inp.key_down != 0 && has_overflow && !tb.overflow_menu.cfg.open {
+            vitro_solid.solid_menu.open_solid_menu(mut tb.overflow_menu)
+            tb.cfg.overflow_open = tb.overflow_menu.cfg.open
+            changed = true
+            consumed = true
+        } else if inp.key_enter != 0 || inp.key_activate != 0 {
+            let ai_i = clamp_stb_f32(tb.cfg.active_index.to_f32(), 0.0, (vis_count - 1).to_f32()).to_i64().to_u64()
+            if !tb.items[ai_i].disabled {
+                tb.just_triggered_id = tb.items[ai_i].id.clone()
+                if tb.items[ai_i].is_search { tb.just_triggered_search = true }
+                changed = true
+                consumed = true
+            }
+        }
+    }
+
+    vitro_basic.spring.retarget(mut tb.active_spring, tb.cfg.active_index.to_f32())
+    vitro_basic.spring.retarget(mut tb.hover_spring, if tb.hovered_index >= 0 { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut tb.press_spring, if tb.pressed_index >= 0 { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut tb.focus_spring, if tb.focused && !tb.disabled { 1.0 } else { 0.0 })
+
+    vitro_basic.spring.step(mut tb.active_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut tb.hover_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut tb.press_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut tb.focus_spring, inp.dt_sec)
+
+    (changed, consumed)
+}
+
+fn push_stb_rect(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: x, y: y, w: w, h: h, radius: rad,
+        r: r, g: g, b: b, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+// Shared 13-glyph SF-style vector icon set (1:1 parity with SolidMenu overflow items)
+fn draw_solid_toolbar_vector_icon(tag: str, is_search: bool, cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    if is_search || tag == "?" || tag == "Q" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.4, y: cy - 4.4, w: 6.4, h: 6.4, radius: 3.2,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.4, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_stb_rect(cx + 1.1, cy + 1.1, 1.5, 1.5, 0.75, r, g, b, a)
+        push_stb_rect(cx + 2.0, cy + 2.0, 1.5, 1.5, 0.75, r, g, b, a)
+        push_stb_rect(cx + 2.9, cy + 2.9, 1.5, 1.5, 0.75, r, g, b, a)
+    } else if tag == "V" {
+        push_stb_rect(cx - 3.2, cy - 4.2, 1.8, 8.4, 0.9, r, g, b, a)
+        push_stb_rect(cx - 1.6, cy - 2.8, 1.8, 6.0, 0.9, r, g, b, a)
+        push_stb_rect(cx + 0.0, cy - 1.4, 1.8, 4.0, 0.9, r, g, b, a)
+        push_stb_rect(cx + 1.5, cy + 0.0, 1.6, 2.2, 0.8, r, g, b, a)
+        push_stb_rect(cx - 0.6, cy + 2.4, 1.5, 2.2, 0.75, r, g, b, a)
+    } else if tag == "G" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.4, y: cy - 4.2, w: 6.2, h: 6.2, radius: 1.8,
+            r: r, g: g, b: b, a: a * 0.28,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 1.4, y: cy - 1.4, w: 6.0, h: 6.0, radius: 1.8,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if tag == "O" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.4, y: cy - 4.4, w: 8.8, h: 8.8, radius: 4.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.4, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_stb_rect(cx - 1.6, cy - 1.6, 3.2, 3.2, 1.6, r, g, b, a * 0.88)
+    } else if tag == "^" || tag == ">" || tag == "S" || tag == "E" {
+        push_stb_rect(cx - 4.2, cy - 0.4, 1.4, 4.8, 0.7, r, g, b, a)
+        push_stb_rect(cx + 2.8, cy - 0.4, 1.4, 4.8, 0.7, r, g, b, a)
+        push_stb_rect(cx - 4.2, cy + 3.0, 8.4, 1.4, 0.7, r, g, b, a)
+        push_stb_rect(cx - 0.7, cy - 4.4, 1.4, 5.4, 0.7, r, g, b, a)
+        push_stb_rect(cx - 2.3, cy - 3.0, 1.4, 1.4, 0.7, r, g, b, a)
+        push_stb_rect(cx - 1.5, cy - 3.8, 1.4, 1.4, 0.7, r, g, b, a)
+        push_stb_rect(cx + 0.1, cy - 3.8, 1.4, 1.4, 0.7, r, g, b, a)
+        push_stb_rect(cx + 0.9, cy - 3.0, 1.4, 1.4, 0.7, r, g, b, a)
+    } else if tag == "#" {
+        push_stb_rect(cx - 4.0, cy - 4.0, 3.3, 3.3, 0.9, r, g, b, a)
+        push_stb_rect(cx + 0.7, cy - 4.0, 3.3, 3.3, 0.9, r, g, b, a)
+        push_stb_rect(cx - 4.0, cy + 0.7, 3.3, 3.3, 0.9, r, g, b, a)
+        push_stb_rect(cx + 0.7, cy + 0.7, 3.3, 3.3, 0.9, r, g, b, a)
+    } else if tag == "0" || tag == "R" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.0, y: cy - 4.0, w: 8.0, h: 8.0, radius: 4.0,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.4, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_stb_rect(cx + 1.5, cy - 4.4, 2.8, 1.4, 0.7, r, g, b, a)
+        push_stb_rect(cx + 2.9, cy - 4.4, 1.4, 2.8, 0.7, r, g, b, a)
+    } else if tag == "-" || tag == "A" {
+        push_stb_rect(cx - 4.5, cy - 4.0, 9.0, 1.8, 0.8, r, g, b, a)
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 3.8, y: cy - 1.6, w: 7.6, h: 5.6, radius: 1.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_stb_rect(cx - 1.6, cy + 0.4, 3.2, 1.2, 0.6, r, g, b, a * 0.85)
+    } else if tag == "!" || tag == "X" || tag == "trash" {
+        push_stb_rect(cx - 1.5, cy - 4.5, 3.0, 1.2, 0.6, r, g, b, a)
+        push_stb_rect(cx - 4.2, cy - 3.0, 8.4, 1.3, 0.65, r, g, b, a)
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 3.4, y: cy - 1.4, w: 6.8, h: 5.8, radius: 1.2,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_stb_rect(cx - 1.3, cy + 0.0, 1.0, 3.0, 0.5, r, g, b, a * 0.85)
+        push_stb_rect(cx + 0.4, cy + 0.0, 1.0, 3.0, 0.5, r, g, b, a * 0.85)
+    } else if tag == "C" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.2, y: cy - 4.2, w: 5.4, h: 6.6, radius: 1.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.25, br: r, bg: g, bb: b, ba: a * 0.78, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 1.4, y: cy - 2.0, w: 5.4, h: 6.6, radius: 1.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if tag == "D" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 3.6, y: cy - 4.4, w: 7.2, h: 8.8, radius: 1.6,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_stb_rect(cx - 1.8, cy - 1.2, 3.6, 1.2, 0.6, r, g, b, a * 0.85)
+        push_stb_rect(cx - 1.8, cy + 1.0, 2.6, 1.2, 0.6, r, g, b, a * 0.85)
+    } else if tag == "*" {
+        push_stb_rect(cx - 4.2, cy - 3.0, 8.4, 1.2, 0.6, r, g, b, a * 0.85)
+        push_stb_rect(cx - 2.2, cy - 3.8, 2.4, 2.8, 1.2, r, g, b, a)
+        push_stb_rect(cx - 4.2, cy - 0.6, 8.4, 1.2, 0.6, r, g, b, a * 0.85)
+        push_stb_rect(cx + 0.6, cy - 1.4, 2.4, 2.8, 1.2, r, g, b, a)
+        push_stb_rect(cx - 4.2, cy + 1.8, 8.4, 1.2, 0.6, r, g, b, a * 0.85)
+        push_stb_rect(cx - 1.2, cy + 1.0, 2.4, 2.8, 1.2, r, g, b, a)
+    } else {
+        push_stb_rect(cx - 4.2, cy - 0.75, 8.4, 1.5, 0.75, r, g, b, a)
+        push_stb_rect(cx - 0.75, cy - 4.2, 1.5, 8.4, 0.75, r, g, b, a)
+    }
+}
+
+fn draw_solid_capsule(
+    tb: SolidToolbarState,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    hov: f32,
+    prs: f32,
+    disabled: bool,
+    tokens: vitro_solid.solid_tokens_active.SolidToolbarTokens,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    if !tb.solid_enabled {
+        return
+    }
+    if tb.shadow_enabled && tokens.cap_has_shadow {
+        vitro_solid.solid_material.push_solid_shadow_tuned(
+            x, y, w, h, radius,
+            hov, prs * 0.4, disabled, env,
+            true,
+            tb.shadow_ambient_opacity,
+            tb.shadow_ambient_spread_px,
+            tb.shadow_ambient_offset_y_px,
+            tb.shadow_contact_opacity,
+            tb.shadow_contact_offset_y_px,
+        )
+    }
+    if tokens.cap_a > 0.004 || (tokens.cap_border_px > 0.0 && tokens.cap_border_a > 0.004) {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: x, y: y, w: w, h: h, radius: radius,
+            r: tokens.cap_r, g: tokens.cap_g, b: tokens.cap_b, a: tokens.cap_a,
+            border_px: tokens.cap_border_px,
+            br: tokens.cap_border_r, bg: tokens.cap_border_g, bb: tokens.cap_border_b, ba: tokens.cap_border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+    if tokens.cap_top_highlight_a > 0.004 && w > 24.0 && !disabled {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: x + radius * 0.45,
+            y: y + 1.0,
+            w: max_stb_f32(w - radius * 0.9, 2.0),
+            h: 1.0,
+            radius: 0.5,
+            r: 1.0, g: 1.0, b: 1.0, a: tokens.cap_top_highlight_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+// 100% Opaque macOS Sequoia active tool pill (vibrancy-free, zero LiquidLens refraction)
+fn draw_solid_active_pill(
+    tb: SolidToolbarState,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    prs: f32,
+    disabled: bool,
+    tokens: vitro_solid.solid_tokens_active.SolidToolbarTokens,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    let rad = h * 0.5
+    if tb.shadow_enabled && tokens.act_has_shadow && !disabled {
+        vitro_solid.solid_material.push_solid_shadow_tuned(
+            x, y, w, h, rad,
+            0.0, prs, disabled, env,
+            true,
+            tb.shadow_ambient_opacity * 0.75,
+            tb.shadow_ambient_spread_px * 0.75,
+            tb.shadow_ambient_offset_y_px * 0.65,
+            tb.shadow_contact_opacity * 0.85,
+            tb.shadow_contact_offset_y_px * 0.75,
+        )
+    }
+    let dim = 1.0 - clamp_stb_f32(prs, 0.0, 1.0) * 0.08
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: x, y: y, w: w, h: h, radius: rad,
+        r: tokens.act_r * dim, g: tokens.act_g * dim, b: tokens.act_b * dim, a: tokens.act_a,
+        border_px: tokens.act_border_px,
+        br: tokens.act_border_r, bg: tokens.act_border_g, bb: tokens.act_border_b, ba: tokens.act_border_a,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+fn draw_solid_prominent_pill(
+    tb: SolidToolbarState,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    hov: f32,
+    prs: f32,
+    disabled: bool,
+    tokens: vitro_solid.solid_tokens_active.SolidToolbarTokens,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    let rad = h * 0.5
+    if tb.shadow_enabled && !disabled {
+        vitro_solid.solid_material.push_solid_shadow_tuned(
+            x, y, w, h, rad,
+            hov, prs, disabled, env,
+            true,
+            tb.shadow_ambient_opacity * 0.85,
+            tb.shadow_ambient_spread_px * 0.8,
+            tb.shadow_ambient_offset_y_px * 0.8,
+            tb.shadow_contact_opacity * 0.9,
+            tb.shadow_contact_offset_y_px * 0.85,
+        )
+    }
+    let mul = if disabled { 0.65 } else if prs > 0.02 { 0.86 } else if hov > 0.02 { 1.06 } else { 1.0 }
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: x, y: y, w: w, h: h, radius: rad,
+        r: min_stb_f32(tokens.prom_r * mul, 1.0),
+        g: min_stb_f32(tokens.prom_g * mul, 1.0),
+        b: min_stb_f32(tokens.prom_b * mul, 1.0),
+        a: if disabled { 0.55 } else { 1.0 },
+        border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+        br: tokens.prom_border_r, bg: tokens.prom_border_g, bb: tokens.prom_border_b, ba: tokens.prom_border_a,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+pub fn draw_solid_toolbar(
+    tb: SolidToolbarState,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_solid_toolbar_env(tb, tb.env, mut reg)
+}
+
+pub fn draw_solid_toolbar_env(
+    tb: SolidToolbarState,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    let (bx, by, bw, bh) = solid_toolbar_bounds(tb)
+    vitro_basic.hit_test.register_node(mut reg, tb.id, "SolidToolbar", bx, by, bw, bh)
+
+    let tokens = vitro_solid.solid_tokens_active.resolve_solid_toolbar_tokens(
+        tb.cfg.solid_variant,
+        tb.use_custom_tint,
+        tb.custom_tint_r,
+        tb.custom_tint_g,
+        tb.custom_tint_b,
+        tb.cfg.border_width_px,
+        tb.cfg.border_opacity,
+        tb.cfg.top_highlight_alpha,
+        tb.disabled,
+        env,
+    )
+
+    let vis_count = compute_solid_visible_count_state(tb, tb.width_spring.value)
+    let has_overflow = vis_count < tb.items.len().to_i32()
+    let foc = clamp_stb_f32(tb.focus_spring.value, 0.0, 1.0)
+    let hov = clamp_stb_f32(tb.hover_spring.value, 0.0, 1.0)
+    let prs = clamp_stb_f32(tb.press_spring.value, 0.0, 1.0)
+    let lim = vis_count.to_u64()
+    let split_u = solid_group_split(tb.group_split_index)
+    let det_search = has_solid_detached_search_at(tb.items, vis_count, tb.cfg.freedom_mode, tb.detach_search_pill)
+    let non_search_lim: u64 = if det_search { lim - 1 } else { lim }
+
+    let (sys_ar, sys_ag, sys_ab) = vitro_solid.solid_material.system_accent_rgb(env)
+    let fr = if tb.use_custom_tint { tb.custom_tint_r } else { sys_ar }
+    let fg = if tb.use_custom_tint { tb.custom_tint_g } else { sys_ag }
+    let fb = if tb.use_custom_tint { tb.custom_tint_b } else { sys_ab }
+
+    // 1. Opaque macOS Sequoia Grouped Capsules + Detached Search Capsule + Focus Ring
+    if tb.cfg.freedom_mode == 2 || tb.cfg.freedom_mode == 3 {
+        draw_solid_capsule(tb, bx, by, bw, bh, 14.0, hov * 0.25, prs, tb.disabled, tokens, env)
+        vitro_solid.solid_material.push_solid_focus_ring_tinted(bx, by, bw, bh, 14.0, foc, fr, fg, fb, false, env)
+    } else if lim > 0 {
+        let cap_rad = tb.height * 0.5
+        if non_search_lim > 0 {
+            let g1_end = if non_search_lim < split_u { non_search_lim } else { split_u }
+            let (g1x, g1w) = solid_cluster_end_x(tb, 0, g1_end, vis_count)
+            let g1_foc: f32 = if tb.cfg.active_index >= 0 && tb.cfg.active_index < g1_end.to_i32() { foc } else { 0.0 }
+            draw_solid_capsule(tb, g1x, tb.y, g1w, tb.height, cap_rad, hov * 0.25, prs, tb.disabled, tokens, env)
+            vitro_solid.solid_material.push_solid_focus_ring_tinted(g1x, tb.y, g1w, tb.height, cap_rad, g1_foc, fr, fg, fb, false, env)
+
+            if non_search_lim > split_u {
+                let (g2x, g2w) = solid_cluster_end_x(tb, split_u, non_search_lim, vis_count)
+                let g2_foc: f32 = if tb.cfg.active_index >= split_u.to_i32() && tb.cfg.active_index < non_search_lim.to_i32() { foc } else { 0.0 }
+                draw_solid_capsule(tb, g2x, tb.y, g2w, tb.height, cap_rad, hov * 0.20, prs, tb.disabled, tokens, env)
+                vitro_solid.solid_material.push_solid_focus_ring_tinted(g2x, tb.y, g2w, tb.height, cap_rad, g2_foc, fr, fg, fb, false, env)
+            }
+        }
+
+        if det_search {
+            let s_idx = lim - 1
+            let (sx, sw) = solid_cluster_end_x(tb, s_idx, lim, vis_count)
+            let s_hov: f32 = if tb.hovered_index == s_idx.to_i32() { hov } else { 0.0 }
+            let s_prs: f32 = if tb.pressed_index == s_idx.to_i32() { prs } else { 0.0 }
+            let s_foc: f32 = if tb.cfg.active_index == s_idx.to_i32() { foc } else { 0.0 }
+            draw_solid_capsule(tb, sx, tb.y, sw, tb.height, cap_rad, s_hov * 0.30, s_prs, tb.disabled || tb.items[s_idx].disabled, tokens, env)
+            vitro_solid.solid_material.push_solid_focus_ring_tinted(sx, tb.y, sw, tb.height, cap_rad, s_foc, fr, fg, fb, false, env)
+        }
+    }
+
+    // 2. Smooth spring-sliding opaque Sequoia active tool pill inside Group 1 or Group 2
+    if tb.cfg.freedom_mode != 2 && tb.cfg.freedom_mode != 3 && non_search_lim > 0 {
+        let g1_end = if non_search_lim < split_u { non_search_lim } else { split_u }
+        let act_i = tb.cfg.active_index
+        let is_prom_act = act_i == tb.prominent_index
+        if act_i >= 0 && act_i < g1_end.to_i32() && !tb.items[act_i.to_u64()].is_search && !is_prom_act {
+            let af = clamp_stb_f32(tb.active_spring.value, 0.0, (g1_end - 1).to_f32())
+            let i0 = af.to_i64().to_u64()
+            let i1 = if i0 + 1 < g1_end { i0 + 1 } else { i0 }
+            let frac = af - i0.to_f32()
+            let (x0, y0, w0, h0) = solid_item_slot_rect_for_vis(tb, i0, vis_count)
+            let (x1, _, w1, _) = solid_item_slot_rect_for_vis(tb, i1, vis_count)
+            let sx = x0 + (x1 - x0) * frac
+            let sw = w0 + (w1 - w0) * frac
+            draw_solid_active_pill(tb, sx, y0, sw, h0, if tb.pressed_index == act_i { prs } else { 0.0 }, tb.disabled, tokens, env)
+        } else if act_i >= split_u.to_i32() && act_i < non_search_lim.to_i32() && !tb.items[act_i.to_u64()].is_search && !is_prom_act {
+            let af = clamp_stb_f32(tb.active_spring.value, split_u.to_f32(), (non_search_lim - 1).to_f32())
+            let i0 = af.to_i64().to_u64()
+            let i1 = if i0 + 1 < non_search_lim { i0 + 1 } else { i0 }
+            let frac = af - i0.to_f32()
+            let (x0, y0, w0, h0) = solid_item_slot_rect_for_vis(tb, i0, vis_count)
+            let (x1, _, w1, _) = solid_item_slot_rect_for_vis(tb, i1, vis_count)
+            let sx = x0 + (x1 - x0) * frac
+            let sw = w0 + (w1 - w0) * frac
+            draw_solid_active_pill(tb, sx, y0, sw, h0, if tb.pressed_index == act_i { prs } else { 0.0 }, tb.disabled, tokens, env)
+        }
+    }
+
+    // 3. Visible items with crisp SF-style vector icons, opaque hover/press washes, & tail truncation
+    let lbl_scale = clamp_stb_f32(tb.label_scale, 0.70, 1.8)
+    let cap = vitro_basic.text.text_cap_height_for(tb.font_family, lbl_scale)
+    let opt_y = vitro_basic.text.text_optical_y_offset_for(tb.font_family, lbl_scale)
+
+    for i in 0..lim {
+        let it = tb.items[i]
+        let (ix, iy, iw, ih) = solid_item_slot_rect_for_vis(tb, i, vis_count)
+        vitro_basic.hit_test.register_node(mut reg, "${tb.id}_${it.id}", "SolidToolbarItem", ix, iy, iw, ih)
+        let is_act = tb.cfg.active_index == i.to_i32()
+        let is_hov = tb.hovered_index == i.to_i32()
+        let is_prs = tb.pressed_index == i.to_i32()
+        let is_prom = tb.prominent_index == i.to_i32() && !it.is_search
+        let is_det_search_item = det_search && i == lim - 1 && it.is_search
+        let item_dis = tb.disabled || it.disabled
+
+        if is_prom {
+            draw_solid_prominent_pill(tb, ix, iy, iw, ih, if is_hov { hov } else { 0.0 }, if is_prs { prs } else { 0.0 }, item_dis, tokens, env)
+        } else if it.is_search && is_det_search_item {
+            if (is_hov || is_act) && !item_dis {
+                let wr = if is_prs { tokens.press_r } else { tokens.hover_r }
+                let wg = if is_prs { tokens.press_g } else { tokens.hover_g }
+                let wb = if is_prs { tokens.press_b } else { tokens.hover_b }
+                let wa = if is_prs { tokens.press_a * prs } else { tokens.hover_a * max_stb_f32(hov, if is_act { 0.65 } else { 0.0 }) }
+                push_stb_rect(ix, iy, iw, ih, ih * 0.5, wr, wg, wb, wa)
+            }
+        } else if it.is_search {
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: ix, y: iy, w: iw, h: ih, radius: ih * 0.5,
+                r: tokens.search_r, g: tokens.search_g, b: tokens.search_b, a: tokens.search_a,
+                border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+                br: tokens.search_border_r, bg: tokens.search_border_g, bb: tokens.search_border_b,
+                ba: if is_hov { min_stb_f32(tokens.search_border_a + 0.14, 1.0) } else { tokens.search_border_a },
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        } else if (tb.cfg.freedom_mode == 2 || tb.cfg.freedom_mode == 3) && is_act {
+            draw_solid_active_pill(tb, ix, iy, iw, ih, if is_prs { prs } else { 0.0 }, item_dis, tokens, env)
+        } else if is_hov && !is_act && !item_dis {
+            let wr = if is_prs { tokens.press_r } else { tokens.hover_r }
+            let wg = if is_prs { tokens.press_g } else { tokens.hover_g }
+            let wb = if is_prs { tokens.press_b } else { tokens.hover_b }
+            let wa = if is_prs { tokens.press_a * prs } else { tokens.hover_a * hov }
+            push_stb_rect(ix, iy, iw, ih, ih * 0.5, wr, wg, wb, wa)
+        }
+
+        let tr: f32 = if is_prom { tokens.prom_fg_r } else if is_act && !it.is_search { tokens.act_fg_r } else if it.is_search { tokens.sec_fg_r } else { tokens.item_fg_r }
+        let tg: f32 = if is_prom { tokens.prom_fg_g } else if is_act && !it.is_search { tokens.act_fg_g } else if it.is_search { tokens.sec_fg_g } else { tokens.item_fg_g }
+        let tb_c: f32 = if is_prom { tokens.prom_fg_b } else if is_act && !it.is_search { tokens.act_fg_b } else if it.is_search { tokens.sec_fg_b } else { tokens.item_fg_b }
+        let alpha: f32 = if item_dis { 0.36 } else if is_act || is_prom { 1.0 } else if it.is_search { 0.86 } else { 0.94 }
+        let cy = iy + ih * 0.5
+
+        if !tb.show_labels || it.label.len() == 0 {
+            draw_solid_toolbar_vector_icon(it.icon, it.is_search, ix + iw * 0.5, cy, tr, tg, tb_c, alpha)
+        } else {
+            let icon_span = clamp_stb_f32(tb.icon_span_px, 10.0, 24.0)
+            let max_lbl_w = max_stb_f32(iw - icon_span - 14.0, 16.0)
+            let drawn_lbl = vitro_basic.text.truncate_text_for(tb.font_family, lbl_scale, it.label, max_lbl_w)
+            let tw = vitro_basic.text.measure_text_width_for(tb.font_family, lbl_scale, drawn_lbl)
+            let content_w = icon_span + tw
+            let start_x = ix + (iw - content_w) * 0.5
+            if tb.rtl {
+                vitro_host.host.draw_text(start_x, cy - cap * 0.5 + opt_y, lbl_scale, drawn_lbl, tr, tg, tb_c, alpha)
+                draw_solid_toolbar_vector_icon(it.icon, it.is_search, start_x + tw + icon_span - 4.5, cy, tr, tg, tb_c, alpha)
+            } else {
+                draw_solid_toolbar_vector_icon(it.icon, it.is_search, start_x + 4.5, cy, tr, tg, tb_c, alpha)
+                vitro_host.host.draw_text(start_x + icon_span, cy - cap * 0.5 + opt_y, lbl_scale, drawn_lbl, tr, tg, tb_c, alpha)
+            }
+        }
+    }
+
+    // 4. Circular "..." SolidMenu Overflow when toolbar is narrow (inherits SolidAppearanceEnv, variant & RTL)
+    if has_overflow {
+        vitro_solid.solid_menu.draw_solid_menu_env(tb.overflow_menu, env, mut reg)
+    }
+}
+
+// --- Unity-style SolidToolbarEditorProps & JSON Bridges (61 properties across 10 groups) ---
+
+fn join_solid_tb_labels(items: Vec<SolidToolbarItem>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 {
+            out = "${out}|${items[i].label}"
+        } else {
+            out = items[i].label.clone()
+        }
+    }
+    out
+}
+
+fn join_solid_tb_icons(items: Vec<SolidToolbarItem>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 {
+            out = "${out}|${items[i].icon}"
+        } else {
+            out = items[i].icon.clone()
+        }
+    }
+    out
+}
+
+fn split_pipe_stb(raw: str, max_n: i32) -> Vec<str> {
+    let out: Vec<str> = []
+    if max_n <= 0 || raw.len() == 0 {
+        return out
+    }
+    let cur = ""
+    for i in 0..raw.len() {
+        let ch = raw[i..i + 1]
+        if ch == "|" {
+            if cur.len() > 0 && out.len().to_i32() < max_n {
+                out.push(cur.clone())
+            }
+            cur = ""
+        } else {
+            cur = "${cur}${ch}"
+        }
+    }
+    if cur.len() > 0 && out.len().to_i32() < max_n {
+        out.push(cur.clone())
+    }
+    out
+}
+
+fn rebuild_solid_tb_items(existing: Vec<SolidToolbarItem>, raw_labels: str, raw_icons: str) -> Vec<SolidToolbarItem> {
+    let labels = split_pipe_stb(raw_labels, 13)
+    let icons = split_pipe_stb(raw_icons, 13)
+    if labels.len() == 0 {
+        return existing.clone()
+    }
+    let out: Vec<SolidToolbarItem> = []
+    for i in 0..labels.len() {
+        let ic = if i < icons.len() { icons[i].clone() } else if i < existing.len() { existing[i].icon.clone() } else { "+" }
+        if i < existing.len() {
+            let e = existing[i]
+            out.push(solid_toolbar_item(e.id, labels[i], ic, e.shortcut, e.is_search, e.disabled))
+        } else {
+            let is_s = labels[i] == "Search" || ic == "?"
+            out.push(solid_toolbar_item("tb_${i}", labels[i], ic, "", is_s, false))
+        }
+    }
+    out
+}
+
+pub fn solid_toolbar_to_editor_props(tb: SolidToolbarState) -> vitro_basic.meta.SolidToolbarEditorProps {
+    vitro_basic.meta.SolidToolbarEditorProps {
+        width: tb.cfg.width,
+        height: tb.height,
+        cluster_gap_px: tb.cluster_gap_px,
+        icon_only_width_px: tb.icon_only_width_px,
+        min_item_width_px: tb.min_item_width_px,
+        max_item_width_px: tb.max_item_width_px,
+        search_min_width_px: tb.search_min_width_px,
+        search_max_width_px: tb.search_max_width_px,
+        min_hit_target_px: tb.min_hit_target_px,
+        freedom_mode: tb.cfg.freedom_mode,
+        active_index: tb.cfg.active_index,
+        group_split_index: tb.group_split_index,
+        prominent_index: tb.prominent_index,
+        detach_search_pill: tb.detach_search_pill,
+        overflow_popover_width: tb.overflow_popover_width,
+        rtl: tb.rtl,
+        allow_bare_shortcuts: tb.allow_bare_shortcuts,
+        item_labels: join_solid_tb_labels(tb.items),
+        item_icons: join_solid_tb_icons(tb.items),
+        solid_variant: tb.cfg.solid_variant,
+        solid_enabled: tb.solid_enabled,
+        border_width_px: tb.cfg.border_width_px,
+        border_opacity: tb.cfg.border_opacity,
+        top_highlight_alpha: tb.cfg.top_highlight_alpha,
+        use_custom_tint: tb.use_custom_tint,
+        custom_tint_r: tb.custom_tint_r,
+        custom_tint_g: tb.custom_tint_g,
+        custom_tint_b: tb.custom_tint_b,
+        font_family: tb.font_family,
+        label_scale: tb.label_scale,
+        icon_span_px: tb.icon_span_px,
+        show_labels: tb.show_labels,
+        disabled: tb.disabled,
+        focused: tb.focused,
+        overflow_open: tb.cfg.overflow_open,
+        hovered_index: tb.hovered_index,
+        pressed_index: tb.pressed_index,
+        use_custom_springs: tb.use_custom_springs,
+        active_duration: tb.active_duration,
+        active_bounce: tb.active_bounce,
+        width_duration: tb.width_duration,
+        width_bounce: tb.width_bounce,
+        hover_duration: tb.hover_duration,
+        hover_bounce: tb.hover_bounce,
+        press_duration: tb.press_duration,
+        press_bounce: tb.press_bounce,
+        focus_duration: tb.focus_duration,
+        focus_bounce: tb.focus_bounce,
+        shadow_enabled: tb.shadow_enabled,
+        shadow_ambient_opacity: tb.shadow_ambient_opacity,
+        shadow_ambient_spread_px: tb.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: tb.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: tb.shadow_contact_opacity,
+        shadow_contact_offset_y_px: tb.shadow_contact_offset_y_px,
+        backdrop_luma: tb.env.backdrop_luma,
+        reduce_transparency: tb.env.reduce_transparency,
+        increase_contrast: tb.env.increase_contrast,
+        reduce_motion: tb.env.reduce_motion,
+        x: tb.x,
+        y: tb.y,
+        damage_pad_px: tb.damage_pad_px,
+    }
+}
+
+pub fn solid_toolbar_apply_editor_props(
+    mut tb: SolidToolbarState,
+    p: vitro_basic.meta.SolidToolbarEditorProps,
+) {
+    tb.x = clamp_stb_f32(p.x, -4096.0, 4096.0)
+    tb.y = clamp_stb_f32(p.y, -4096.0, 4096.0)
+    tb.cfg.width = clamp_stb_f32(p.width, SOLID_TOOLBAR_MIN_WIDTH, SOLID_TOOLBAR_MAX_WIDTH)
+    tb.height = clamp_stb_f32(p.height, SOLID_TOOLBAR_MIN_HEIGHT, 60.0)
+    tb.cluster_gap_px = clamp_stb_f32(p.cluster_gap_px, 4.0, 28.0)
+    tb.icon_only_width_px = clamp_stb_f32(p.icon_only_width_px, 28.0, 52.0)
+    tb.min_item_width_px = clamp_stb_f32(p.min_item_width_px, 44.0, 100.0)
+    tb.max_item_width_px = clamp_stb_f32(p.max_item_width_px, 80.0, 200.0)
+    tb.search_min_width_px = clamp_stb_f32(p.search_min_width_px, 72.0, 140.0)
+    tb.search_max_width_px = clamp_stb_f32(p.search_max_width_px, 96.0, 220.0)
+    tb.min_hit_target_px = clamp_stb_f32(p.min_hit_target_px, 28.0, 88.0)
+
+    tb.items = rebuild_solid_tb_items(tb.items, p.item_labels.clone(), p.item_icons.clone())
+    tb.cfg.freedom_mode = clamp_stb_i32(p.freedom_mode, 0, 4)
+    tb.cfg.active_index = clamp_stb_i32(p.active_index, 0, max_stb_f32((tb.items.len().to_i32() - 1).to_f32(), 0.0).to_i64().to_i32())
+    tb.group_split_index = clamp_stb_i32(p.group_split_index, 1, 8)
+    tb.prominent_index = clamp_stb_i32(p.prominent_index, -1, 12)
+    tb.detach_search_pill = p.detach_search_pill
+    tb.overflow_popover_width = clamp_stb_f32(p.overflow_popover_width, 148.0, 320.0)
+    set_solid_toolbar_rtl(mut tb, p.rtl)
+    tb.allow_bare_shortcuts = p.allow_bare_shortcuts
+
+    set_solid_toolbar_variant(mut tb, p.solid_variant)
+    tb.solid_enabled = p.solid_enabled
+    tb.cfg.border_width_px = clamp_stb_f32(p.border_width_px, 0.0, 4.0)
+    tb.cfg.border_opacity = clamp_stb_f32(p.border_opacity, 0.0, 1.0)
+    tb.cfg.top_highlight_alpha = clamp_stb_f32(p.top_highlight_alpha, 0.0, 0.35)
+
+    set_solid_toolbar_tint(mut tb, p.use_custom_tint, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+
+    tb.font_family = clamp_stb_i32(p.font_family, 0, 1)
+    tb.label_scale = clamp_stb_f32(p.label_scale, 0.70, 1.8)
+    tb.icon_span_px = clamp_stb_f32(p.icon_span_px, 10.0, 24.0)
+    tb.show_labels = p.show_labels
+
+    tb.disabled = p.disabled
+    tb.focused = !p.disabled && p.focused
+    tb.cfg.overflow_open = !p.disabled && p.overflow_open
+    tb.overflow_menu.cfg.open = tb.cfg.overflow_open
+    tb.hovered_index = clamp_stb_i32(p.hovered_index, -1, tb.items.len().to_i32() - 1)
+    tb.pressed_index = clamp_stb_i32(p.pressed_index, -1, tb.items.len().to_i32() - 1)
+
+    tb.use_custom_springs = p.use_custom_springs
+    tb.active_duration = clamp_stb_f32(p.active_duration, 0.08, 0.60)
+    tb.active_bounce = clamp_stb_f32(p.active_bounce, -0.50, 0.60)
+    tb.width_duration = clamp_stb_f32(p.width_duration, 0.08, 0.60)
+    tb.width_bounce = clamp_stb_f32(p.width_bounce, -0.50, 0.60)
+    tb.hover_duration = clamp_stb_f32(p.hover_duration, 0.08, 0.60)
+    tb.hover_bounce = clamp_stb_f32(p.hover_bounce, -0.50, 0.60)
+    tb.press_duration = clamp_stb_f32(p.press_duration, 0.08, 0.50)
+    tb.press_bounce = clamp_stb_f32(p.press_bounce, -0.50, 0.60)
+    tb.focus_duration = clamp_stb_f32(p.focus_duration, 0.08, 0.50)
+    tb.focus_bounce = clamp_stb_f32(p.focus_bounce, -0.50, 0.40)
+
+    tb.shadow_enabled = p.shadow_enabled
+    tb.shadow_ambient_opacity = clamp_stb_f32(p.shadow_ambient_opacity, 0.0, 0.40)
+    tb.shadow_ambient_spread_px = clamp_stb_f32(p.shadow_ambient_spread_px, 0.0, 12.0)
+    tb.shadow_ambient_offset_y_px = clamp_stb_f32(p.shadow_ambient_offset_y_px, 0.0, 16.0)
+    tb.shadow_contact_opacity = clamp_stb_f32(p.shadow_contact_opacity, 0.0, 0.45)
+    tb.shadow_contact_offset_y_px = clamp_stb_f32(p.shadow_contact_offset_y_px, 0.0, 6.0)
+
+    let new_env = vitro_solid.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_stb_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    }
+    set_solid_toolbar_env(mut tb, new_env)
+    tb.damage_pad_px = clamp_stb_f32(p.damage_pad_px, 4.0, 32.0)
+
+    reposition_solid_toolbar(mut tb, tb.x, tb.y, tb.cfg.width, tb.height)
+    vitro_basic.spring.retarget(mut tb.active_spring, tb.cfg.active_index.to_f32())
+    vitro_basic.spring.retarget(mut tb.focus_spring, if tb.focused { 1.0 } else { 0.0 })
+}
+
+pub fn solid_toolbar_from_editor_props(
+    id: str,
+    p: vitro_basic.meta.SolidToolbarEditorProps,
+) -> SolidToolbarState {
+    let items = default_solid_toolbar_items()
+    let tb = solid_toolbar_new(id, p.x, p.y, p.width, p.height, p.solid_variant, move items)
+    solid_toolbar_apply_editor_props(mut tb, p)
+    tb
+}
+
+pub fn solid_toolbar_get_editor_prop(tb: SolidToolbarState, key: str) -> f32 {
+    let p = solid_toolbar_to_editor_props(tb)
+    vitro_basic.meta.get_solid_toolbar_editor_prop(p, key)
+}
+
+pub fn solid_toolbar_set_editor_prop(mut tb: SolidToolbarState, key: str, val: f32) -> bool {
+    let p = solid_toolbar_to_editor_props(tb)
+    if !vitro_basic.meta.set_solid_toolbar_editor_prop(mut p, key, val) {
+        return false
+    }
+    solid_toolbar_apply_editor_props(mut tb, p)
+    true
+}
+
+pub fn solid_toolbar_get_editor_str(tb: SolidToolbarState, key: str) -> str {
+    let p = solid_toolbar_to_editor_props(tb)
+    vitro_basic.meta.get_solid_toolbar_editor_str(p, key)
+}
+
+pub fn solid_toolbar_set_editor_str(mut tb: SolidToolbarState, key: str, val: str) -> bool {
+    let p = solid_toolbar_to_editor_props(tb)
+    if !vitro_basic.meta.set_solid_toolbar_editor_str(mut p, key, val) {
+        return false
+    }
+    solid_toolbar_apply_editor_props(mut tb, p)
+    true
+}
+
+pub fn solid_toolbar_editor_props_json(tb: SolidToolbarState) -> str {
+    vitro_basic.meta.dump_solid_toolbar_editor_props_json(solid_toolbar_to_editor_props(tb))
+}
+
+pub fn solid_toolbar_dump_meta_json() -> str {
+    vitro_basic.meta.dump_solid_toolbar_meta_json()
+}

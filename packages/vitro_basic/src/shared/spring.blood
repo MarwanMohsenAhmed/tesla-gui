@@ -1,0 +1,442 @@
+namespace vitro_basic.spring
+
+// Apple-calibrated response / damping_ratio and SwiftUI duration / bounce damped harmonic oscillator.
+// Zero linear easing anywhere. 120Hz/144Hz-ready via fixed 1/240s sub-stepping:
+//   omega = 2*pi / response
+//   stiffness (k) = omega * omega
+//   damping   (c) = 2 * damping_ratio * omega
+//
+// Ship Round 1 Stage 2 + Ship Round 2 Stage 2 + Ship Round 3 Stage 1 + Stage 2 + Ship Round 4 Stage 1 + Stage 2:
+// - SwiftUI Spring(duration:bounce:) parameterization & .smooth / .snappy / .bouncy presets
+// - Inverse damping_ratio_to_bounce() conversion for legacy MotionLensConfig compatibility
+// - Liquid Glass morph, interactive press, LiquidLens, Toggle, Slider, and Stepper duration/bounce presets
+// - Reduce Motion critical damping (retune_accessible, retune_2d_accessible)
+// - Aligned is_moving() and step() settle thresholds (SPRING_EPS_POS / SPRING_EPS_VEL) so idle
+//   GPU sleep (<1% Vega 11) never freezes a spring off-target.
+
+pub const SPRING_EPS_POS: f32 = 0.0015
+pub const SPRING_EPS_VEL: f32 = 0.025
+
+@derive(Copy, Eq)
+pub struct Spring1D {
+    pub value: f32,
+    pub velocity: f32,
+    pub target: f32,
+    pub stiffness: f32,
+    pub damping: f32,
+}
+
+fn clamp_sp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+// Convert SwiftUI bounce (-0.95..0.95) to physical damping ratio:
+//   bounce >= 0: damping_ratio = 1.0 - bounce (0.0 -> critically damped, 0.15 -> snappy, 0.30 -> bouncy)
+//   bounce <  0: damping_ratio = 1.0 / (1.0 + bounce) (overdamped)
+pub fn bounce_to_damping_ratio(bounce: f32) -> f32 {
+    let b = clamp_sp_f32(bounce, 0.0 - 0.95, 0.95)
+    if b >= 0.0 {
+        1.0 - b
+    } else {
+        1.0 / (1.0 + b)
+    }
+}
+
+// Inverse conversion from physical damping ratio to SwiftUI bounce (-0.95..0.95):
+//   damping_ratio <= 1.0: bounce = 1.0 - damping_ratio (underdamped / critically damped)
+//   damping_ratio >  1.0: bounce = (1.0 / damping_ratio) - 1.0 (overdamped)
+pub fn damping_ratio_to_bounce(damping_ratio: f32) -> f32 {
+    let dr = if damping_ratio < 0.05 { 0.05 } else { damping_ratio }
+    if dr <= 1.0 {
+        clamp_sp_f32(1.0 - dr, 0.0 - 0.95, 0.95)
+    } else {
+        clamp_sp_f32((1.0 / dr) - 1.0, 0.0 - 0.95, 0.0)
+    }
+}
+
+pub fn from_response(initial: f32, response_sec: f32, damping_ratio: f32) -> Spring1D {
+    let resp = if response_sec < 0.05 { 0.05 } else { response_sec }
+    let omega: f32 = 6.2831853 / resp
+    Spring1D {
+        value: initial,
+        velocity: 0.0,
+        target: initial,
+        stiffness: omega * omega,
+        damping: 2.0 * damping_ratio * omega,
+    }
+}
+
+// SwiftUI iOS 17–26 / macOS 14–26 Spring(duration:bounce:) initializer.
+pub fn from_duration_bounce(initial: f32, duration_sec: f32, bounce: f32) -> Spring1D {
+    let dr = bounce_to_damping_ratio(bounce)
+    from_response(initial, duration_sec, dr)
+}
+
+pub fn spring_new(initial: f32, stiffness: f32, damping: f32) -> Spring1D {
+    Spring1D {
+        value: initial,
+        velocity: 0.0,
+        target: initial,
+        stiffness: stiffness,
+        damping: damping,
+    }
+}
+
+// SwiftUI built-in named spring presets (.smooth, .snappy, .bouncy):
+pub fn preset_smooth(initial: f32, duration_sec: f32) -> Spring1D {
+    from_duration_bounce(initial, duration_sec, 0.0)
+}
+
+pub fn preset_snappy(initial: f32, duration_sec: f32) -> Spring1D {
+    from_duration_bounce(initial, duration_sec, 0.15)
+}
+
+pub fn preset_bouncy(initial: f32, duration_sec: f32) -> Spring1D {
+    from_duration_bounce(initial, duration_sec, 0.30)
+}
+
+// Liquid Glass Stage 2 presets:
+pub fn preset_glass_morph(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.20)
+}
+
+pub fn preset_glass_interactive_press(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.20, 0.28)
+}
+
+// Named Apple-tuned presets (preserved for all 12 components):
+pub fn preset_hover_lift(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.24, 0.18)
+}
+
+pub fn preset_press_squish(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.19, 0.32)
+}
+
+pub fn preset_drag_follow(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.28, 0.22)
+}
+
+pub fn preset_focus_ring(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.26, 0.0)
+}
+
+// LiquidLens & Toggle/Slider SwiftUI duration/bounce presets (Apple-calibrated, zero linear easing):
+// - lens_expand:      duration=0.22s, bounce=0.28 (dr=0.72, crisp organic lens pop)
+// - toggle_slide:     duration=0.26s, bounce=0.24 (dr=0.76, bouncy Tahoe/iOS switch snap)
+// - toggle_press_hold: duration=0.16s, bounce=0.15 (dr=0.85, .snappy tactile hold elongation)
+// - slider_thumb:     duration=0.14s, bounce=0.14 (dr=0.86, tight scrub tracking with slight cushion)
+// - slider_bubble:    duration=0.20s, bounce=0.20 (dr=0.80, floating value capsule reveal)
+// - slider_overdrag:  duration=0.18s, bounce=0.22 (dr=0.78, rubber-band edge recoil)
+// - stretch_decay:    duration=0.20s, bounce=0.30 (dr=0.70, .bouncy velocity squash/stretch decay)
+pub fn preset_lens_expand(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.22, 0.28)
+}
+
+pub fn preset_toggle_slide(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.26, 0.24)
+}
+
+pub fn preset_toggle_press_hold(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.16, 0.15)
+}
+
+pub fn preset_slider_thumb(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.14, 0.14)
+}
+
+pub fn preset_slider_bubble(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.20, 0.20)
+}
+
+pub fn preset_slider_overdrag(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.18, 0.22)
+}
+
+pub fn preset_stretch_decay(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.20, 0.30)
+}
+
+// Stepper SwiftUI duration/bounce presets (Ship Round 3 Stage 1 + Stage 2):
+// - stepper_roll:          duration=0.20s, bounce=0.22 (dr=0.78, crisp velocity-continuous value roll)
+// - stepper_press:         duration=0.16s, bounce=0.28 (dr=0.72, tactile +/- segment press cushion)
+// - stepper_segment_hover: duration=0.22s, bounce=0.15 (dr=0.85, .snappy per-segment hover glow)
+pub fn preset_stepper_roll(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.20, 0.22)
+}
+
+pub fn preset_stepper_press(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.16, 0.28)
+}
+
+pub fn preset_stepper_segment_hover(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.22, 0.15)
+}
+
+// SegmentedControl & GlassTabBar SwiftUI duration/bounce presets (Ship Round 4 Stage 1):
+// - segment_slide: duration=0.24s, bounce=0.18 (dr=0.82, crisp SwiftUI .snappy+ picker slide)
+// - segment_hover: duration=0.20s, bounce=0.15 (dr=0.85, .snappy per-segment hover highlight)
+// - tab_droplet:   duration=0.28s, bounce=0.20 (dr=0.80, fluid iOS 26 / Tahoe droplet glide)
+// - tab_neck:      duration=0.20s, bounce=0.18 (dr=0.82, clean smooth-min liquid neck snap)
+// - tab_hover:     duration=0.20s, bounce=0.15 (dr=0.85, .snappy per-tab hover highlight)
+pub fn preset_segment_slide(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.24, 0.18)
+}
+
+pub fn preset_segment_hover(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.20, 0.15)
+}
+
+pub fn preset_tab_droplet(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.28, 0.20)
+}
+
+pub fn preset_tab_neck(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.20, 0.18)
+}
+
+pub fn preset_tab_hover(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.20, 0.15)
+}
+
+// Ship Round 4 Stage 2: iOS 26 TabBar minimize-on-scroll & detached Search pill morph springs:
+// - tab_minimize:     duration=0.30s, bounce=0.16 (dr=0.84, fluid scroll-down capsule collapse/expand)
+// - tab_search_morph: duration=0.26s, bounce=0.18 (dr=0.82, crisp detached search pill activation)
+pub fn preset_tab_minimize(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.16)
+}
+
+pub fn preset_tab_search_morph(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.26, 0.18)
+}
+
+pub fn is_moving(s: Spring1D) -> bool {
+    let diff = if s.value > s.target { s.value - s.target } else { s.target - s.value }
+    let spd = if s.velocity > 0.0 { s.velocity } else { 0.0 - s.velocity }
+    diff > SPRING_EPS_POS || spd > SPRING_EPS_VEL
+}
+
+pub fn retarget(mut s: Spring1D, new_target: f32) {
+    s.target = new_target
+}
+
+pub fn retarget_with_velocity(mut s: Spring1D, new_target: f32, impulse_vel: f32) {
+    s.target = new_target
+    s.velocity = impulse_vel
+}
+
+pub fn step(mut s: Spring1D, dt_in: f32) {
+    let dt = if dt_in > 0.05 { 0.05 } else if dt_in < 0.0001 { 0.0001 } else { dt_in }
+    let max_sub: f32 = 0.004166667 // 1/240s fixed sub-step
+    let rem = dt
+    while rem > 0.00001 {
+        let h = if rem > max_sub { max_sub } else { rem }
+        let disp = s.value - s.target
+        let acc = (0.0 - s.stiffness) * disp - s.damping * s.velocity
+        s.velocity = s.velocity + acc * h
+        s.value = s.value + s.velocity * h
+        rem = rem - h
+    }
+    let diff = if s.value > s.target { s.value - s.target } else { s.target - s.value }
+    let spd = if s.velocity > 0.0 { s.velocity } else { 0.0 - s.velocity }
+    if diff <= SPRING_EPS_POS && spd <= SPRING_EPS_VEL {
+        s.value = s.target
+        s.velocity = 0.0
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Spring2D {
+    pub x: Spring1D,
+    pub y: Spring1D,
+}
+
+pub fn spring2d_from_response(ix: f32, iy: f32, response_sec: f32, damping_ratio: f32) -> Spring2D {
+    Spring2D {
+        x: from_response(ix, response_sec, damping_ratio),
+        y: from_response(iy, response_sec, damping_ratio),
+    }
+}
+
+pub fn spring2d_from_duration_bounce(ix: f32, iy: f32, duration_sec: f32, bounce: f32) -> Spring2D {
+    Spring2D {
+        x: from_duration_bounce(ix, duration_sec, bounce),
+        y: from_duration_bounce(iy, duration_sec, bounce),
+    }
+}
+
+pub fn step2d(mut s: Spring2D, dt: f32) {
+    step(mut s.x, dt)
+    step(mut s.y, dt)
+}
+
+pub fn retune_response(mut s: Spring1D, response_sec: f32, damping_ratio: f32) {
+    let resp = if response_sec < 0.05 { 0.05 } else { response_sec }
+    let omega: f32 = 6.2831853 / resp
+    s.stiffness = omega * omega
+    s.damping = 2.0 * damping_ratio * omega
+}
+
+pub fn retune_duration_bounce(mut s: Spring1D, duration_sec: f32, bounce: f32) {
+    let dr = bounce_to_damping_ratio(bounce)
+    retune_response(mut s, duration_sec, dr)
+}
+
+// Accessibility-aware retuning: under Reduce Motion, forces critical damping (zero bounce)
+// and caps duration to a calm, snappy cross-fade feel.
+pub fn retune_accessible(mut s: Spring1D, duration_sec: f32, bounce: f32, reduce_motion: bool) {
+    if reduce_motion {
+        let fast_dur = if duration_sec > 0.14 { 0.14 } else { duration_sec }
+        retune_response(mut s, fast_dur, 1.00)
+    } else {
+        retune_duration_bounce(mut s, duration_sec, bounce)
+    }
+}
+
+pub fn retune_2d_accessible(mut s: Spring2D, duration_sec: f32, bounce: f32, reduce_motion: bool) {
+    retune_accessible(mut s.x, duration_sec, bounce, reduce_motion)
+    retune_accessible(mut s.y, duration_sec, bounce, reduce_motion)
+}
+
+
+// Active component spring presets (in use by Phase 1 components; move per-component in Phases 2–5)
+pub fn preset_search_popover(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.18)
+}
+
+pub fn preset_caret_blink(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.54, 0.0)
+}
+
+pub fn preset_search_expand(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.32, 0.12)
+}
+
+pub fn preset_caret_slide(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.18, 0.05)
+}
+
+pub fn preset_field_clear(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.25, 0.10)
+}
+
+pub fn preset_field_error(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.25, 0.10)
+}
+
+pub fn preset_menu_chevron(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.25, 0.10)
+}
+
+pub fn preset_menu_highlight(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.25, 0.10)
+}
+
+pub fn preset_menu_open(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.25, 0.10)
+}
+
+pub fn preset_menu_submenu(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.25, 0.10)
+}
+
+pub fn preset_toolbar_active(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.25, 0.10)
+}
+
+pub fn preset_toolbar_hover(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.25, 0.10)
+}
+
+pub fn preset_toolbar_press(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.25, 0.10)
+}
+
+pub fn preset_toolbar_width(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.25, 0.10)
+}
+
+pub fn preset_sidebar_collapse(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_sidebar_hover(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_sidebar_press(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_sidebar_section(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_sidebar_selection(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_sidebar_width(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_badge_pop(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_badge_pulse(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_list_hover(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_list_press(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_list_scroll(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_list_section(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_list_selection(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_list_swipe(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.30, 0.12)
+}
+
+pub fn preset_inspector_hover(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.32, 0.14)
+}
+
+pub fn preset_inspector_present(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.32, 0.14)
+}
+
+pub fn preset_inspector_press(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.32, 0.14)
+}
+
+pub fn preset_inspector_scroll(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.32, 0.14)
+}
+
+pub fn preset_inspector_section(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.32, 0.14)
+}
+
+pub fn preset_inspector_tab(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.32, 0.14)
+}
+
+pub fn preset_inspector_width(initial: f32) -> Spring1D {
+    from_duration_bounce(initial, 0.32, 0.14)
+}
+

@@ -1,0 +1,1766 @@
+namespace vitro_basic_glass.textfield
+
+// Component #7: TextField (Pure GPU SDF Liquid Glass Rework)
+// - HIG proportions & geometry floors (min 88x28, optical font centering, unified update/draw bounds — 0px drift)
+// - Pure GPU SDF Liquid Glass shell (no fake 2D shadows, veils, specular rims, or pointer shimmer)
+// - Rich TextFieldStyleProps controls for glass_enabled, custom well RGB/opacity, and pill shape
+// - Full selection, clipboard sanitization, coalesced Undo/Redo, SecureField bullets + reveal eye
+// - SwiftUI duration/bounce springs with Reduce Motion critical damping
+// - Full GlassAppearanceEnv A11y: Light/Dark backdrop, Reduce Transparency, Increase Contrast 1.5px, RTL
+
+@derive(std.Json, Copy)
+pub struct TextFieldStyleProps {
+    pub glass_enabled: bool,
+    pub use_custom_well_color: bool,
+    pub well_r: f32,
+    pub well_g: f32,
+    pub well_b: f32,
+    pub well_alpha: f32,
+}
+
+pub fn default_textfield_style_props() -> TextFieldStyleProps {
+    TextFieldStyleProps {
+        glass_enabled: true,
+        use_custom_well_color: false,
+        well_r: 0.08,
+        well_g: 0.10,
+        well_b: 0.16,
+        well_alpha: 0.38,
+    }
+}
+
+pub const TEXTFIELD_MIN_WIDTH: f32 = 88.0
+pub const TEXTFIELD_MIN_HEIGHT: f32 = 28.0
+pub const TEXTFIELD_DEFAULT_HEIGHT: f32 = 36.0
+pub const TEXTFIELD_UNDO_CAP: i32 = 64
+pub const TEXTFIELD_UNDO_COALESCE_SEC: f32 = 0.60
+pub const TEXTFIELD_DBLCLICK_SEC: f32 = 0.38
+pub const TEXTFIELD_BLINK_PERIOD_SEC: f32 = 0.54
+pub const TEXTFIELD_SIZE_SMALL: i32 = 0
+pub const TEXTFIELD_SIZE_REGULAR: i32 = 1
+pub const TEXTFIELD_SIZE_LARGE: i32 = 2
+
+pub struct TextFieldState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub cfg: vitro_basic.meta.TextFieldConfig,
+    pub focused: bool,
+    pub hovered: bool,
+    pub selecting: bool,
+    pub caret: i32,
+    pub sel_anchor: i32,
+    pub scroll_x: f32,
+    pub blink_timer: f32,
+    pub blink_on: bool,
+    pub left_pad_extra: f32,
+    pub group_id_override: i32,
+    pub smooth_min_k_override: f32,
+    pub font_family: i32,
+    pub skip_register_node: bool,
+    pub is_pill: bool,
+    pub local_clipboard: str,
+    pub undo_texts: Vec<str>,
+    pub undo_carets: Vec<i32>,
+    pub undo_anchors: Vec<i32>,
+    pub redo_texts: Vec<str>,
+    pub redo_carets: Vec<i32>,
+    pub redo_anchors: Vec<i32>,
+    pub undo_last_op: i32,       // 0=none, 1=insert, 2=delete
+    pub undo_coalesce_timer: f32,
+    pub secure_revealed: bool,
+    pub reveal_hovered: bool,
+    pub clear_hovered: bool,
+    pub just_submitted: bool,
+    pub click_count: i32,
+    pub click_timer: f32,
+    pub last_click_x: f32,
+    pub group_id: i32,
+    pub smooth_min_k: f32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub material_preset: i32,
+    pub custom_tint_enabled: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub caret_blink_spring: vitro_basic.spring.Spring1D,
+    pub caret_x_spring: vitro_basic.spring.Spring1D,
+    pub focus_spring: vitro_basic.spring.Spring1D,
+    pub hover_spring: vitro_basic.spring.Spring1D,
+    pub error_spring: vitro_basic.spring.Spring1D,
+    pub clear_spring: vitro_basic.spring.Spring1D,
+    pub reveal_spring: vitro_basic.spring.Spring1D,
+    pub merge_spring: vitro_basic.spring.Spring1D,
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn min_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+pub fn effective_textfield_size(width: f32, height: f32) -> (f32, f32) {
+    let w = if width < TEXTFIELD_MIN_WIDTH { TEXTFIELD_MIN_WIDTH } else { width }
+    let h = if height < TEXTFIELD_MIN_HEIGHT { TEXTFIELD_MIN_HEIGHT } else { height }
+    (w, h)
+}
+
+pub fn textfield_preset_height(size_preset: i32) -> f32 {
+    if size_preset == TEXTFIELD_SIZE_SMALL {
+        28.0
+    } else if size_preset == TEXTFIELD_SIZE_LARGE {
+        42.0
+    } else {
+        TEXTFIELD_DEFAULT_HEIGHT
+    }
+}
+
+pub fn sanitize_textfield_material(preset: i32) -> i32 {
+    if preset == vitro_basic_glass.material.MATERIAL_REGULAR ||
+       preset == vitro_basic_glass.material.MATERIAL_CLEAR ||
+       preset == vitro_basic_glass.material.MATERIAL_CHROME {
+        preset
+    } else {
+        vitro_basic_glass.material.MATERIAL_CHROME
+    }
+}
+
+pub fn textfield_text_scale(height: f32) -> f32 {
+    let h = if height < TEXTFIELD_MIN_HEIGHT { TEXTFIELD_MIN_HEIGHT } else { height }
+    if h >= 32.0 {
+        1.35
+    } else {
+        // Smooth optical scale for compact 28..32px fields
+        1.08 + ((h - 28.0) / 4.0) * 0.27
+    }
+}
+
+pub fn textfield_corner_radius(height: f32, is_pill: bool) -> f32 {
+    let h = if height < TEXTFIELD_MIN_HEIGHT { TEXTFIELD_MIN_HEIGHT } else { height }
+    if is_pill {
+        h * 0.5
+    } else {
+        min_f32(clamp_f32(h * 0.28, 8.0, 12.0), h * 0.5)
+    }
+}
+
+pub fn textfield_bullet_step(scale: f32) -> f32 {
+    9.6 * (scale / 1.35)
+}
+
+pub fn textfield_bullet_diameter(scale: f32) -> f32 {
+    5.6 * (scale / 1.35)
+}
+
+pub fn is_masked(tf: TextFieldState) -> bool {
+    tf.cfg.secure_mode && !tf.secure_revealed
+}
+
+pub fn ascii_codepoint_to_str(cp: i32) -> str {
+    if cp < 32 || cp > 126 { return "" }
+    let table: str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    let idx = (cp - 32).to_u64()
+    table[idx..idx + 1].clone()
+}
+
+// Single-line clipboard sanitizer: converts tabs to spaces and strips CR/LF/control chars.
+pub fn sanitize_single_line_text(raw: str) -> str {
+    let n = raw.len()
+    if n == 0 { return "" }
+    let out: str = ""
+    let prev_space = false
+    for i in 0..n {
+        let b = raw.byte(i).to_i32()
+        if b == 9 || b == 10 || b == 13 {
+            if !prev_space && out.len() > 0 {
+                out = "${out} "
+                prev_space = true
+            }
+        } else if b >= 32 && b <= 126 {
+            let ch = ascii_codepoint_to_str(b)
+            out = "${out}${ch}"
+            prev_space = (b == 32)
+        }
+    }
+    out
+}
+
+fn is_word_byte(b: i32) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+pub fn find_prev_word_boundary(text: str, pos: i32) -> i32 {
+    let n = text.len().to_i32()
+    let i = clamp_i32(pos, 0, n)
+    if i <= 0 { return 0 }
+    // Skip non-word characters (spaces/punctuation)
+    while i > 0 && !is_word_byte(text.byte((i - 1).to_u64()).to_i32()) {
+        i -= 1
+    }
+    // Skip word characters
+    while i > 0 && is_word_byte(text.byte((i - 1).to_u64()).to_i32()) {
+        i -= 1
+    }
+    i
+}
+
+pub fn find_next_word_boundary(text: str, pos: i32) -> i32 {
+    let n = text.len().to_i32()
+    let i = clamp_i32(pos, 0, n)
+    if i >= n { return n }
+    // Skip word characters
+    while i < n && is_word_byte(text.byte(i.to_u64()).to_i32()) {
+        i += 1
+    }
+    // Skip non-word characters
+    while i < n && !is_word_byte(text.byte(i.to_u64()).to_i32()) {
+        i += 1
+    }
+    i
+}
+
+pub fn word_bounds_at(text: str, pos: i32) -> (i32, i32) {
+    let n = text.len().to_i32()
+    if n <= 0 { return (0, 0) }
+    let p = clamp_i32(pos, 0, n)
+    let probe = if p == n { n - 1 } else { p }
+    let target_word = is_word_byte(text.byte(probe.to_u64()).to_i32())
+    let lo = probe
+    while lo > 0 && is_word_byte(text.byte((lo - 1).to_u64()).to_i32()) == target_word {
+        lo -= 1
+    }
+    let hi = probe + 1
+    while hi < n && is_word_byte(text.byte(hi.to_u64()).to_i32()) == target_word {
+        hi += 1
+    }
+    (lo, hi)
+}
+
+fn measure_display_prefix_px(tf: TextFieldState, scale: f32, index: i32) -> f32 {
+    let n = tf.cfg.text.len().to_i32()
+    let idx = clamp_i32(index, 0, n)
+    if idx <= 0 { return 0.0 }
+    if is_masked(tf) {
+        idx.to_f32() * textfield_bullet_step(scale)
+    } else {
+        let sub = tf.cfg.text[0..idx.to_u64()]
+        vitro_basic.text.measure_text_width_for(tf.font_family, scale, sub)
+    }
+}
+
+fn measure_display_total_px(tf: TextFieldState, scale: f32) -> f32 {
+    measure_display_prefix_px(tf, scale, tf.cfg.text.len().to_i32())
+}
+
+// Unified geometry helpers shared by BOTH update (hit-testing) and draw (rendering) -> 0.0px drift.
+pub fn textfield_clear_center(tf: TextFieldState) -> (f32, f32) {
+    let (ew, eh) = effective_textfield_size(tf.width, tf.height)
+    let cx = if tf.cfg.text_dir == 1 { tf.x + 18.0 } else { tf.x + ew - 18.0 }
+    let cy = tf.y + eh * 0.5
+    (cx, cy)
+}
+
+pub fn textfield_reveal_center(tf: TextFieldState) -> (f32, f32) {
+    let (ew, eh) = effective_textfield_size(tf.width, tf.height)
+    let show_clear = tf.cfg.text.len() > 0 && !tf.cfg.disabled
+    let offset: f32 = if show_clear { 40.0 } else { 18.0 }
+    let cx = if tf.cfg.text_dir == 1 { tf.x + offset } else { tf.x + ew - offset }
+    let cy = tf.y + eh * 0.5
+    (cx, cy)
+}
+
+pub fn textfield_content_bounds(tf: TextFieldState) -> (f32, f32) {
+    let (ew, _) = effective_textfield_size(tf.width, tf.height)
+    let show_clear = tf.cfg.text.len() > 0 && !tf.cfg.disabled
+    let show_reveal = tf.cfg.secure_mode && !tf.cfg.disabled
+    let trailing_reserve: f32 = if show_clear && show_reveal {
+        54.0
+    } else if show_clear || show_reveal {
+        32.0
+    } else {
+        14.0
+    }
+    let leading_reserve: f32 = 14.0 + tf.left_pad_extra
+    if tf.cfg.text_dir == 1 {
+        let content_left = tf.x + trailing_reserve
+        let content_w = max_f32(20.0, ew - trailing_reserve - leading_reserve)
+        (content_left, content_w)
+    } else {
+        let content_left = tf.x + leading_reserve
+        let content_w = max_f32(20.0, ew - leading_reserve - trailing_reserve)
+        (content_left, content_w)
+    }
+}
+
+pub fn textfield_text_origin_x(tf: TextFieldState, total_px: f32) -> f32 {
+    let (content_left, content_w) = textfield_content_bounds(tf)
+    if tf.cfg.text_dir == 1 && total_px < content_w {
+        content_left + (content_w - total_px)
+    } else {
+        content_left - tf.scroll_x
+    }
+}
+
+pub fn textfield_damage_rect(tf: TextFieldState) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_textfield_size(tf.width, tf.height)
+    let pad: f32 = 10.0 // covers two-layer Liquid Glass shadow + outer focus ring + specular rim
+    (tf.x - pad, tf.y - pad, ew + pad * 2.0, eh + pad * 2.0)
+}
+
+fn inline_rect_edge_distance(ax: f32, ay: f32, ahw: f32, ahh: f32, bx: f32, by: f32, bhw: f32, bhh: f32) -> f32 {
+    let dx = abs_f32(ax - bx) - (ahw + bhw)
+    let dy = abs_f32(ay - by) - (ahh + bhh)
+    let ex = if dx > 0.0 { dx } else { 0.0 }
+    let ey = if dy > 0.0 { dy } else { 0.0 }
+    let sq = ex * ex + ey * ey
+    if sq <= 0.0001 { return 0.0 }
+    let g = ex + ey
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
+}
+
+pub fn textfield_edge_distance(a: TextFieldState, b: TextFieldState) -> f32 {
+    let (aw, ah) = effective_textfield_size(a.width, a.height)
+    let (bw, bh) = effective_textfield_size(b.width, b.height)
+    inline_rect_edge_distance(
+        a.x + aw * 0.5, a.y + ah * 0.5, aw * 0.5, ah * 0.5,
+        b.x + bw * 0.5, b.y + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
+}
+
+pub fn textfield_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    initial_text: str,
+    placeholder: str,
+    disabled: bool,
+    error: bool,
+) -> TextFieldState {
+    let (ew, eh) = effective_textfield_size(width, height)
+    let cfg = vitro_basic.meta.default_text_field_config()
+    let clean = sanitize_single_line_text(initial_text)
+    cfg.text = clean.clone()
+    cfg.placeholder = placeholder.clone()
+    cfg.disabled = disabled
+    cfg.error = error
+    let len_i = clean.len().to_i32()
+    let scale = textfield_text_scale(eh)
+    let init_cx = vitro_basic.text.measure_text_width_for(0, scale, clean)
+    let ut: Vec<str> = []
+    let uc: Vec<i32> = []
+    let ua: Vec<i32> = []
+    let rt: Vec<str> = []
+    let rc: Vec<i32> = []
+    let ra: Vec<i32> = []
+    TextFieldState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: ew,
+        height: eh,
+        cfg: cfg,
+        focused: false,
+        hovered: false,
+        selecting: false,
+        caret: len_i,
+        sel_anchor: len_i,
+        scroll_x: 0.0,
+        blink_timer: 0.0,
+        blink_on: true,
+        left_pad_extra: 0.0,
+        group_id_override: 0,
+        smooth_min_k_override: 0.0,
+        font_family: 0,
+        skip_register_node: false,
+        is_pill: false,
+        local_clipboard: "",
+        undo_texts: move ut,
+        undo_carets: move uc,
+        undo_anchors: move ua,
+        redo_texts: move rt,
+        redo_carets: move rc,
+        redo_anchors: move ra,
+        undo_last_op: 0,
+        undo_coalesce_timer: 0.0,
+        secure_revealed: false,
+        reveal_hovered: false,
+        clear_hovered: false,
+        just_submitted: false,
+        click_count: 0,
+        click_timer: 0.0,
+        last_click_x: 0.0,
+        group_id: 0,
+        smooth_min_k: 0.0,
+        union_id: 0,
+        in_group: false,
+        material_preset: vitro_basic_glass.material.MATERIAL_CHROME,
+        custom_tint_enabled: false,
+        tint_r: 0.16,
+        tint_g: 0.52,
+        tint_b: 1.00,
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        caret_blink_spring: vitro_basic.spring.preset_caret_blink(0.0),
+        caret_x_spring: vitro_basic.spring.preset_caret_slide(init_cx),
+        focus_spring: vitro_basic.spring.preset_focus_ring(0.0),
+        hover_spring: vitro_basic.spring.preset_hover_lift(0.0),
+        error_spring: vitro_basic.spring.preset_field_error(if error { 1.0 } else { 0.0 }),
+        clear_spring: vitro_basic.spring.preset_field_clear(if len_i > 0 && !disabled { 1.0 } else { 0.0 }),
+        reveal_spring: vitro_basic.spring.preset_field_clear(0.0),
+        merge_spring: vitro_basic.spring.preset_glass_morph(0.0),
+    }
+}
+
+// Preserves all editor state (text, caret, selection, scroll_x, focus, undo/redo) across window resizes.
+pub fn reposition_textfield(mut tf: TextFieldState, x: f32, y: f32, width: f32, height: f32) {
+    let (ew, eh) = effective_textfield_size(width, height)
+    tf.x = x
+    tf.y = y
+    tf.width = ew
+    tf.height = eh
+}
+
+pub fn set_textfield_material(mut tf: TextFieldState, preset: i32) {
+    tf.material_preset = sanitize_textfield_material(preset)
+}
+
+pub fn set_textfield_tint(mut tf: TextFieldState, enabled: bool, r: f32, g: f32, b: f32) {
+    tf.custom_tint_enabled = enabled
+    tf.tint_r = clamp_f32(r, 0.0, 1.0)
+    tf.tint_g = clamp_f32(g, 0.0, 1.0)
+    tf.tint_b = clamp_f32(b, 0.0, 1.0)
+}
+
+pub fn set_textfield_size_preset(mut tf: TextFieldState, size_preset: i32) {
+    tf.height = textfield_preset_height(size_preset)
+}
+
+pub fn has_selection(tf: TextFieldState) -> bool {
+    tf.caret != tf.sel_anchor
+}
+
+pub fn selection_bounds(tf: TextFieldState) -> (i32, i32) {
+    let n = tf.cfg.text.len().to_i32()
+    let a = clamp_i32(tf.sel_anchor, 0, n)
+    let b = clamp_i32(tf.caret, 0, n)
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+pub fn selected_text(tf: TextFieldState) -> str {
+    let (lo, hi) = selection_bounds(tf)
+    if lo == hi { return "" }
+    tf.cfg.text[lo.to_u64()..hi.to_u64()].clone()
+}
+
+fn clear_undo_history(mut tf: TextFieldState) {
+    let empty_ut: Vec<str> = []
+    let empty_uc: Vec<i32> = []
+    let empty_ua: Vec<i32> = []
+    let empty_rt: Vec<str> = []
+    let empty_rc: Vec<i32> = []
+    let empty_ra: Vec<i32> = []
+    tf.undo_texts = move empty_ut
+    tf.undo_carets = move empty_uc
+    tf.undo_anchors = move empty_ua
+    tf.redo_texts = move empty_rt
+    tf.redo_carets = move empty_rc
+    tf.redo_anchors = move empty_ra
+    tf.undo_last_op = 0
+    tf.undo_coalesce_timer = 0.0
+}
+
+pub fn commit_undo_boundary(mut tf: TextFieldState) {
+    tf.undo_last_op = 0
+    tf.undo_coalesce_timer = 0.0
+}
+
+pub fn set_secure_mode(mut tf: TextFieldState, secure: bool) {
+    tf.cfg.secure_mode = secure
+    tf.secure_revealed = false
+    if secure {
+        clear_undo_history(mut tf)
+    }
+    let scale = textfield_text_scale(tf.height)
+    let cx = measure_display_prefix_px(tf, scale, tf.caret)
+    tf.caret_x_spring.value = cx
+    tf.caret_x_spring.target = cx
+    tf.caret_x_spring.velocity = 0.0
+}
+
+pub fn toggle_secure_reveal(mut tf: TextFieldState) -> bool {
+    if !tf.cfg.secure_mode || tf.cfg.disabled {
+        return false
+    }
+    tf.secure_revealed = !tf.secure_revealed
+    let scale = textfield_text_scale(tf.height)
+    let cx = measure_display_prefix_px(tf, scale, tf.caret)
+    tf.caret_x_spring.value = cx
+    tf.caret_x_spring.target = cx
+    tf.caret_x_spring.velocity = 0.0
+    true
+}
+
+fn reset_blink(mut tf: TextFieldState) {
+    tf.blink_timer = 0.0
+    tf.blink_on = true
+    vitro_basic.spring.retarget(mut tf.caret_blink_spring, 1.0)
+}
+
+fn push_undo_snapshot_op(mut tf: TextFieldState, op_kind: i32, allow_coalesce: bool) {
+    // Apple HIG SecureField: never retain sensitive password history in undo buffers.
+    if tf.cfg.secure_mode {
+        clear_undo_history(mut tf)
+        return
+    }
+    if allow_coalesce && op_kind != 0 && tf.undo_last_op == op_kind && tf.undo_coalesce_timer <= TEXTFIELD_UNDO_COALESCE_SEC && tf.undo_texts.len() > 0 {
+        tf.undo_coalesce_timer = 0.0
+        return
+    }
+    let un = tf.undo_texts.len()
+    if un > 0 && tf.undo_texts[un - 1] == tf.cfg.text && tf.undo_carets[un - 1] == tf.caret && tf.undo_anchors[un - 1] == tf.sel_anchor {
+        tf.undo_last_op = op_kind
+        tf.undo_coalesce_timer = 0.0
+        return
+    }
+    if un >= TEXTFIELD_UNDO_CAP.to_u64() {
+        let next_t: Vec<str> = []
+        let next_c: Vec<i32> = []
+        let next_a: Vec<i32> = []
+        for i in 1..un {
+            next_t.push(tf.undo_texts[i].clone())
+            next_c.push(tf.undo_carets[i])
+            next_a.push(tf.undo_anchors[i])
+        }
+        tf.undo_texts = move next_t
+        tf.undo_carets = move next_c
+        tf.undo_anchors = move next_a
+    }
+    tf.undo_texts.push(tf.cfg.text.clone())
+    tf.undo_carets.push(tf.caret)
+    tf.undo_anchors.push(tf.sel_anchor)
+    tf.undo_last_op = op_kind
+    tf.undo_coalesce_timer = 0.0
+    // New edit clears redo history
+    let empty_rt: Vec<str> = []
+    let empty_rc: Vec<i32> = []
+    let empty_ra: Vec<i32> = []
+    tf.redo_texts = move empty_rt
+    tf.redo_carets = move empty_rc
+    tf.redo_anchors = move empty_ra
+}
+
+pub fn undo(mut tf: TextFieldState) -> bool {
+    if tf.cfg.disabled || tf.cfg.secure_mode || tf.undo_texts.len() == 0 { return false }
+    let last = tf.undo_texts.len() - 1
+    if tf.redo_texts.len() >= TEXTFIELD_UNDO_CAP.to_u64() {
+        let rn = tf.redo_texts.len()
+        let next_rt: Vec<str> = []
+        let next_rc: Vec<i32> = []
+        let next_ra: Vec<i32> = []
+        for i in 1..rn {
+            next_rt.push(tf.redo_texts[i].clone())
+            next_rc.push(tf.redo_carets[i])
+            next_ra.push(tf.redo_anchors[i])
+        }
+        tf.redo_texts = move next_rt
+        tf.redo_carets = move next_rc
+        tf.redo_anchors = move next_ra
+    }
+    tf.redo_texts.push(tf.cfg.text.clone())
+    tf.redo_carets.push(tf.caret)
+    tf.redo_anchors.push(tf.sel_anchor)
+
+    tf.cfg.text = tf.undo_texts[last].clone()
+    let max_n = tf.cfg.text.len().to_i32()
+    tf.caret = clamp_i32(tf.undo_carets[last], 0, max_n)
+    tf.sel_anchor = clamp_i32(tf.undo_anchors[last], 0, max_n)
+
+    let next_t: Vec<str> = []
+    let next_c: Vec<i32> = []
+    let next_a: Vec<i32> = []
+    for i in 0..last {
+        next_t.push(tf.undo_texts[i].clone())
+        next_c.push(tf.undo_carets[i])
+        next_a.push(tf.undo_anchors[i])
+    }
+    tf.undo_texts = move next_t
+    tf.undo_carets = move next_c
+    tf.undo_anchors = move next_a
+    tf.undo_last_op = 0
+    tf.undo_coalesce_timer = 0.0
+    reset_blink(mut tf)
+    true
+}
+
+pub fn redo(mut tf: TextFieldState) -> bool {
+    if tf.cfg.disabled || tf.cfg.secure_mode || tf.redo_texts.len() == 0 { return false }
+    let last = tf.redo_texts.len() - 1
+    if tf.undo_texts.len() >= TEXTFIELD_UNDO_CAP.to_u64() {
+        let un = tf.undo_texts.len()
+        let next_ut: Vec<str> = []
+        let next_uc: Vec<i32> = []
+        let next_ua: Vec<i32> = []
+        for i in 1..un {
+            next_ut.push(tf.undo_texts[i].clone())
+            next_uc.push(tf.undo_carets[i])
+            next_ua.push(tf.undo_anchors[i])
+        }
+        tf.undo_texts = move next_ut
+        tf.undo_carets = move next_uc
+        tf.undo_anchors = move next_ua
+    }
+    tf.undo_texts.push(tf.cfg.text.clone())
+    tf.undo_carets.push(tf.caret)
+    tf.undo_anchors.push(tf.sel_anchor)
+
+    tf.cfg.text = tf.redo_texts[last].clone()
+    let max_n = tf.cfg.text.len().to_i32()
+    tf.caret = clamp_i32(tf.redo_carets[last], 0, max_n)
+    tf.sel_anchor = clamp_i32(tf.redo_anchors[last], 0, max_n)
+
+    let next_t: Vec<str> = []
+    let next_c: Vec<i32> = []
+    let next_a: Vec<i32> = []
+    for i in 0..last {
+        next_t.push(tf.redo_texts[i].clone())
+        next_c.push(tf.redo_carets[i])
+        next_a.push(tf.redo_anchors[i])
+    }
+    tf.redo_texts = move next_t
+    tf.redo_carets = move next_c
+    tf.redo_anchors = move next_a
+    tf.undo_last_op = 0
+    tf.undo_coalesce_timer = 0.0
+    reset_blink(mut tf)
+    true
+}
+
+pub fn set_text(mut tf: TextFieldState, new_text: str) {
+    let clean = sanitize_single_line_text(new_text)
+    let max_l = if tf.cfg.max_length > 0 { tf.cfg.max_length } else { 120 }
+    if clean.len().to_i32() > max_l {
+        let cut = max_l.to_u64()
+        tf.cfg.text = clean[0..cut].clone()
+    } else {
+        tf.cfg.text = clean
+    }
+    let n = tf.cfg.text.len().to_i32()
+    tf.caret = n
+    tf.sel_anchor = n
+    tf.scroll_x = 0.0
+    tf.undo_last_op = 0
+    let scale = textfield_text_scale(tf.height)
+    let cx = measure_display_prefix_px(tf, scale, n)
+    tf.caret_x_spring.value = cx
+    tf.caret_x_spring.target = cx
+    tf.caret_x_spring.velocity = 0.0
+}
+
+pub fn delete_selection(mut tf: TextFieldState) -> bool {
+    let (lo, hi) = selection_bounds(tf)
+    if lo == hi { return false }
+    let n = tf.cfg.text.len()
+    let lo_u = lo.to_u64()
+    let hi_u = hi.to_u64()
+    let left = tf.cfg.text[0..lo_u]
+    let right = tf.cfg.text[hi_u..n]
+    tf.cfg.text = "${left}${right}"
+    tf.caret = lo
+    tf.sel_anchor = lo
+    true
+}
+
+pub fn insert_str(mut tf: TextFieldState, s: str) -> bool {
+    if tf.cfg.disabled || s.len() == 0 { return false }
+    let clean = sanitize_single_line_text(s)
+    if clean.len() == 0 { return false }
+    let max_l = if tf.cfg.max_length > 0 { tf.cfg.max_length } else { 120 }
+    let (lo, hi) = selection_bounds(tf)
+    let after_del_len = tf.cfg.text.len().to_i32() - (hi - lo)
+    if after_del_len >= max_l { return false }
+    let avail = (max_l - after_del_len).to_u64()
+    let ins = if clean.len() > avail { clean[0..avail].clone() } else { clean }
+    if ins.len() == 0 { return false }
+
+    // Coalesce contiguous non-space single-char typing; break boundary on whitespace, selection replacement, or multi-char paste.
+    let is_single_non_space = ins.len() == 1 && ins.byte(0).to_i32() != 32 && !has_selection(tf)
+    push_undo_snapshot_op(mut tf, 1, is_single_non_space)
+    let _ = delete_selection(mut tf)
+    let cur_len = tf.cfg.text.len().to_i32()
+    let n = tf.cfg.text.len()
+    let pos = clamp_i32(tf.caret, 0, cur_len).to_u64()
+    let left = tf.cfg.text[0..pos]
+    let right = tf.cfg.text[pos..n]
+    tf.cfg.text = "${left}${ins}${right}"
+    tf.caret = (pos + ins.len()).to_i32()
+    tf.sel_anchor = tf.caret
+    if !is_single_non_space {
+        tf.undo_last_op = 0
+    }
+    reset_blink(mut tf)
+    true
+}
+
+pub fn cut_selection(mut tf: TextFieldState) -> str {
+    // Apple HIG SecureField: block cutting masked text to clipboard.
+    if tf.cfg.disabled || !has_selection(tf) || is_masked(tf) { return "" }
+    let sel = selected_text(tf)
+    push_undo_snapshot_op(mut tf, 0, false)
+    let _ = delete_selection(mut tf)
+    tf.local_clipboard = sel.clone()
+    reset_blink(mut tf)
+    sel
+}
+
+pub fn paste_text(mut tf: TextFieldState, clip: str) -> bool {
+    if tf.cfg.disabled || clip.len() == 0 { return false }
+    let clean = sanitize_single_line_text(clip)
+    if clean.len() == 0 { return false }
+    // Paste always starts a distinct undo checkpoint
+    commit_undo_boundary(mut tf)
+    let ok = insert_str(mut tf, clean)
+    commit_undo_boundary(mut tf)
+    ok
+}
+
+pub fn backspace(mut tf: TextFieldState) -> bool {
+    if tf.cfg.disabled { return false }
+    if has_selection(tf) {
+        push_undo_snapshot_op(mut tf, 0, false)
+        let _ = delete_selection(mut tf)
+        reset_blink(mut tf)
+        return true
+    }
+    if tf.caret <= 0 { return false }
+    push_undo_snapshot_op(mut tf, 2, true)
+    let n = tf.cfg.text.len()
+    let pos = clamp_i32(tf.caret, 0, n.to_i32()).to_u64()
+    let left = tf.cfg.text[0..pos - 1]
+    let right = tf.cfg.text[pos..n]
+    tf.cfg.text = "${left}${right}"
+    tf.caret = (pos - 1).to_i32()
+    tf.sel_anchor = tf.caret
+    reset_blink(mut tf)
+    true
+}
+
+pub fn delete_forward(mut tf: TextFieldState) -> bool {
+    if tf.cfg.disabled { return false }
+    if has_selection(tf) {
+        push_undo_snapshot_op(mut tf, 0, false)
+        let _ = delete_selection(mut tf)
+        reset_blink(mut tf)
+        return true
+    }
+    let n = tf.cfg.text.len().to_i32()
+    if tf.caret >= n { return false }
+    push_undo_snapshot_op(mut tf, 2, true)
+    let pos = clamp_i32(tf.caret, 0, n).to_u64()
+    let left = tf.cfg.text[0..pos]
+    let right = tf.cfg.text[pos + 1..tf.cfg.text.len()]
+    tf.cfg.text = "${left}${right}"
+    tf.sel_anchor = tf.caret
+    reset_blink(mut tf)
+    true
+}
+
+pub fn delete_word_backward(mut tf: TextFieldState) -> bool {
+    if tf.cfg.disabled { return false }
+    if has_selection(tf) {
+        push_undo_snapshot_op(mut tf, 0, false)
+        let _ = delete_selection(mut tf)
+        reset_blink(mut tf)
+        return true
+    }
+    if tf.caret <= 0 { return false }
+    // In masked SecureField, never leak word boundaries: delete to start of field.
+    let target = if is_masked(tf) { 0 } else { find_prev_word_boundary(tf.cfg.text, tf.caret) }
+    if target == tf.caret { return false }
+    push_undo_snapshot_op(mut tf, 0, false)
+    tf.sel_anchor = target
+    let _ = delete_selection(mut tf)
+    reset_blink(mut tf)
+    true
+}
+
+pub fn delete_word_forward(mut tf: TextFieldState) -> bool {
+    if tf.cfg.disabled { return false }
+    if has_selection(tf) {
+        push_undo_snapshot_op(mut tf, 0, false)
+        let _ = delete_selection(mut tf)
+        reset_blink(mut tf)
+        return true
+    }
+    let n = tf.cfg.text.len().to_i32()
+    if tf.caret >= n { return false }
+    let target = if is_masked(tf) { n } else { find_next_word_boundary(tf.cfg.text, tf.caret) }
+    if target == tf.caret { return false }
+    push_undo_snapshot_op(mut tf, 0, false)
+    tf.sel_anchor = target
+    let _ = delete_selection(mut tf)
+    reset_blink(mut tf)
+    true
+}
+
+pub fn select_all(mut tf: TextFieldState) {
+    tf.sel_anchor = 0
+    tf.caret = tf.cfg.text.len().to_i32()
+    commit_undo_boundary(mut tf)
+    reset_blink(mut tf)
+}
+
+pub fn clear_text(mut tf: TextFieldState) -> bool {
+    if tf.cfg.disabled || tf.cfg.text.len() == 0 { return false }
+    push_undo_snapshot_op(mut tf, 0, false)
+    tf.cfg.text = ""
+    tf.caret = 0
+    tf.sel_anchor = 0
+    tf.scroll_x = 0.0
+    tf.caret_x_spring.value = 0.0
+    tf.caret_x_spring.target = 0.0
+    tf.caret_x_spring.velocity = 0.0
+    reset_blink(mut tf)
+    true
+}
+
+fn caret_index_from_local_x_display(tf: TextFieldState, local_x: f32, scale: f32) -> i32 {
+    let n = tf.cfg.text.len().to_i32()
+    if n == 0 || local_x <= 0.0 { return 0 }
+    if is_masked(tf) {
+        let step = textfield_bullet_step(scale)
+        let idx = ((local_x + step * 0.5) / step).to_i64().to_i32()
+        return clamp_i32(idx, 0, n)
+    }
+    let best_i: i32 = 0
+    let best_d: f32 = abs_f32(local_x)
+    let nu = tf.cfg.text.len()
+    for i in 1..nu + 1 {
+        let sub = tf.cfg.text[0..i]
+        let w = vitro_basic.text.measure_text_width_for(tf.font_family, scale, sub)
+        let d = abs_f32(local_x - w)
+        if d < best_d {
+            best_d = d
+            best_i = i.to_i32()
+        }
+    }
+    best_i
+}
+
+pub fn is_textfield_animating(tf: TextFieldState) -> bool {
+    if (tf.focused && !tf.cfg.disabled) || tf.selecting { return true }
+    vitro_basic.spring.is_moving(tf.caret_blink_spring) ||
+    vitro_basic.spring.is_moving(tf.caret_x_spring) ||
+    vitro_basic.spring.is_moving(tf.focus_spring) ||
+    vitro_basic.spring.is_moving(tf.hover_spring) ||
+    vitro_basic.spring.is_moving(tf.error_spring) ||
+    vitro_basic.spring.is_moving(tf.clear_spring) ||
+    vitro_basic.spring.is_moving(tf.reveal_spring) ||
+    vitro_basic.spring.is_moving(tf.merge_spring)
+}
+
+// Accessibility semantics (never exposes masked password plaintext to screen readers).
+pub fn textfield_a11y_role(tf: TextFieldState) -> str {
+    if tf.cfg.secure_mode { "SecureTextField" } else { "TextField" }
+}
+
+pub fn textfield_a11y_value(tf: TextFieldState) -> str {
+    if is_masked(tf) {
+        let n = tf.cfg.text.len()
+        let out: str = ""
+        for i in 0..n {
+            let _ = i
+            out = "${out}*"
+        }
+        out
+    } else {
+        tf.cfg.text.clone()
+    }
+}
+
+pub fn update_textfield_env(
+    mut tf: TextFieldState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    clip_in: str,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) -> (bool, bool, str) {
+    // Returns (text_changed, consumed_pointer_or_key, new_clipboard_out)
+    tf.just_submitted = false
+    let (ew, eh) = effective_textfield_size(tf.width, tf.height)
+    tf.width = ew
+    tf.height = eh
+    let scale = textfield_text_scale(eh)
+
+    let dt = if inp.dt_sec > 0.0 { inp.dt_sec } else { 0.016 }
+    if tf.undo_last_op != 0 {
+        tf.undo_coalesce_timer = tf.undo_coalesce_timer + dt
+    }
+    if tf.click_count > 0 {
+        tf.click_timer = tf.click_timer + dt
+        if tf.click_timer > TEXTFIELD_DBLCLICK_SEC {
+            tf.click_count = 0
+            tf.click_timer = 0.0
+        }
+    }
+
+    let inside = !ui_consumed &&
+        inp.mouse_x >= tf.x && inp.mouse_x <= tf.x + ew &&
+        inp.mouse_y >= tf.y && inp.mouse_y <= tf.y + eh
+
+    let show_clear = tf.cfg.text.len() > 0 && !tf.cfg.disabled
+    let show_reveal = tf.cfg.secure_mode && !tf.cfg.disabled
+    let (clear_cx, clear_cy) = textfield_clear_center(tf)
+    let (rev_cx, rev_cy) = textfield_reveal_center(tf)
+    let btn_hit_r: f32 = 11.0
+    let over_clear = show_clear && inside &&
+        abs_f32(inp.mouse_x - clear_cx) <= btn_hit_r &&
+        abs_f32(inp.mouse_y - clear_cy) <= btn_hit_r
+    let over_reveal = show_reveal && inside && !over_clear &&
+        abs_f32(inp.mouse_x - rev_cx) <= btn_hit_r &&
+        abs_f32(inp.mouse_y - rev_cy) <= btn_hit_r
+
+    tf.clear_hovered = over_clear
+    tf.reveal_hovered = over_reveal
+
+    let total_px_before = measure_display_total_px(tf, scale)
+    let origin_x = textfield_text_origin_x(tf, total_px_before)
+    let changed = false
+    let consumed = false
+    let clip_out: str = ""
+
+    if tf.cfg.disabled {
+        tf.focused = false
+        tf.hovered = false
+        tf.selecting = false
+        tf.secure_revealed = false
+        tf.clear_hovered = false
+        tf.reveal_hovered = false
+    } else {
+        tf.hovered = inside
+
+        if inp.mouse_just_pressed != 0 {
+            if over_clear {
+                if clear_text(mut tf) {
+                    changed = true
+                }
+                tf.focused = true
+                tf.selecting = false
+                consumed = true
+            } else if over_reveal {
+                let _ = toggle_secure_reveal(mut tf)
+                tf.focused = true
+                tf.selecting = false
+                reset_blink(mut tf)
+                consumed = true
+            } else if inside {
+                tf.focused = true
+                commit_undo_boundary(mut tf)
+                let local_x = inp.mouse_x - origin_x
+                let idx = caret_index_from_local_x_display(tf, local_x, scale)
+
+                let same_spot = abs_f32(inp.mouse_x - tf.last_click_x) <= 8.0
+                if tf.click_count > 0 && tf.click_timer <= TEXTFIELD_DBLCLICK_SEC && same_spot {
+                    tf.click_count = if tf.click_count >= 3 { 1 } else { tf.click_count + 1 }
+                } else {
+                    tf.click_count = 1
+                }
+                tf.click_timer = 0.0
+                tf.last_click_x = inp.mouse_x
+
+                if tf.click_count == 3 {
+                    select_all(mut tf)
+                    tf.selecting = false
+                } else if tf.click_count == 2 {
+                    if is_masked(tf) {
+                        select_all(mut tf)
+                    } else {
+                        let (wlo, whi) = word_bounds_at(tf.cfg.text, idx)
+                        tf.sel_anchor = wlo
+                        tf.caret = whi
+                    }
+                    tf.selecting = false
+                    reset_blink(mut tf)
+                } else {
+                    tf.selecting = true
+                    tf.caret = idx
+                    if inp.key_shift == 0 {
+                        tf.sel_anchor = idx
+                    }
+                    reset_blink(mut tf)
+                }
+                consumed = true
+            } else if !ui_consumed {
+                tf.focused = false
+                tf.selecting = false
+                tf.secure_revealed = false
+                commit_undo_boundary(mut tf)
+            }
+        }
+
+        if tf.selecting && inp.mouse_down != 0 {
+            consumed = true
+            let cur_tot = measure_display_total_px(tf, scale)
+            let cur_org = textfield_text_origin_x(tf, cur_tot)
+            let local_x = inp.mouse_x - cur_org
+            tf.caret = caret_index_from_local_x_display(tf, local_x, scale)
+            reset_blink(mut tf)
+        }
+        if tf.selecting && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+            tf.selecting = false
+        }
+
+        if tf.focused {
+            // Clipboard & Undo/Redo shortcuts
+            if inp.key_undo != 0 {
+                if undo(mut tf) { changed = true }
+                consumed = true
+            }
+            if inp.key_redo != 0 {
+                if redo(mut tf) { changed = true }
+                consumed = true
+            }
+            if inp.key_copy != 0 {
+                // Apple HIG SecureField: block copying masked text to clipboard.
+                if has_selection(tf) && !is_masked(tf) {
+                    let s = selected_text(tf)
+                    tf.local_clipboard = s.clone()
+                    clip_out = s
+                }
+                consumed = true
+            }
+            if inp.key_cut != 0 {
+                let s = cut_selection(mut tf)
+                if s.len() > 0 {
+                    clip_out = s
+                    changed = true
+                }
+                consumed = true
+            }
+            if inp.key_paste != 0 {
+                let src = if clip_in.len() > 0 { clip_in } else { tf.local_clipboard.clone() }
+                if paste_text(mut tf, src) {
+                    changed = true
+                }
+                consumed = true
+            }
+
+            // Typed Unicode/ASCII codepoints from WM_CHAR or headless input
+            let cc = clamp_i32(inp.char_count, 0, 4)
+            for k in 0..cc {
+                let cp = match k {
+                    0 => inp.char_0,
+                    1 => inp.char_1,
+                    2 => inp.char_2,
+                    _ => inp.char_3,
+                }
+                let s = ascii_codepoint_to_str(cp)
+                if s.len() > 0 {
+                    if insert_str(mut tf, s) {
+                        changed = true
+                    }
+                    consumed = true
+                }
+            }
+
+            if inp.key_select_all != 0 {
+                select_all(mut tf)
+                consumed = true
+            }
+            if inp.key_backspace != 0 {
+                if inp.key_ctrl != 0 {
+                    if delete_word_backward(mut tf) { changed = true }
+                } else {
+                    if backspace(mut tf) { changed = true }
+                }
+                consumed = true
+            }
+            if inp.key_delete != 0 {
+                if inp.key_ctrl != 0 {
+                    if delete_word_forward(mut tf) { changed = true }
+                } else {
+                    if delete_forward(mut tf) { changed = true }
+                }
+                consumed = true
+            }
+            let n = tf.cfg.text.len().to_i32()
+            if inp.key_left != 0 {
+                commit_undo_boundary(mut tf)
+                if inp.key_ctrl != 0 {
+                    let target = if is_masked(tf) { 0 } else { find_prev_word_boundary(tf.cfg.text, tf.caret) }
+                    tf.caret = target
+                    if inp.key_shift == 0 { tf.sel_anchor = target }
+                } else if inp.key_shift != 0 {
+                    tf.caret = clamp_i32(tf.caret - 1, 0, n)
+                } else if has_selection(tf) {
+                    let (lo, _) = selection_bounds(tf)
+                    tf.caret = lo
+                    tf.sel_anchor = lo
+                } else {
+                    tf.caret = clamp_i32(tf.caret - 1, 0, n)
+                    tf.sel_anchor = tf.caret
+                }
+                reset_blink(mut tf)
+                consumed = true
+            }
+            if inp.key_right != 0 {
+                commit_undo_boundary(mut tf)
+                if inp.key_ctrl != 0 {
+                    let target = if is_masked(tf) { n } else { find_next_word_boundary(tf.cfg.text, tf.caret) }
+                    tf.caret = target
+                    if inp.key_shift == 0 { tf.sel_anchor = target }
+                } else if inp.key_shift != 0 {
+                    tf.caret = clamp_i32(tf.caret + 1, 0, n)
+                } else if has_selection(tf) {
+                    let (_, hi) = selection_bounds(tf)
+                    tf.caret = hi
+                    tf.sel_anchor = hi
+                } else {
+                    tf.caret = clamp_i32(tf.caret + 1, 0, n)
+                    tf.sel_anchor = tf.caret
+                }
+                reset_blink(mut tf)
+                consumed = true
+            }
+            if inp.key_home != 0 {
+                commit_undo_boundary(mut tf)
+                tf.caret = 0
+                if inp.key_shift == 0 { tf.sel_anchor = 0 }
+                reset_blink(mut tf)
+                consumed = true
+            }
+            if inp.key_end != 0 {
+                commit_undo_boundary(mut tf)
+                tf.caret = n
+                if inp.key_shift == 0 { tf.sel_anchor = n }
+                reset_blink(mut tf)
+                consumed = true
+            }
+            if inp.key_enter != 0 {
+                tf.just_submitted = true
+                commit_undo_boundary(mut tf)
+                consumed = true
+            }
+            // Esc single-action guard: never double-fire if already consumed in this frame
+            if !consumed && !ui_consumed && inp.key_escape != 0 {
+                tf.focused = false
+                tf.selecting = false
+                tf.secure_revealed = false
+                commit_undo_boundary(mut tf)
+                consumed = true
+            }
+        }
+    }
+
+    // Clamp caret & update pixel-exact sub-character horizontal scroll
+    let cur_n = tf.cfg.text.len().to_i32()
+    tf.caret = clamp_i32(tf.caret, 0, cur_n)
+    tf.sel_anchor = clamp_i32(tf.sel_anchor, 0, cur_n)
+    let caret_px = measure_display_prefix_px(tf, scale, tf.caret)
+    let total_px = measure_display_total_px(tf, scale)
+    let (_, safe_vis) = textfield_content_bounds(tf)
+    if caret_px - tf.scroll_x > safe_vis - 2.0 {
+        tf.scroll_x = caret_px - (safe_vis - 2.0)
+    } else if caret_px - tf.scroll_x < 0.0 {
+        tf.scroll_x = caret_px
+    }
+    let max_scroll = if total_px > safe_vis - 2.0 { total_px - (safe_vis - 2.0) } else { 0.0 }
+    tf.scroll_x = clamp_f32(tf.scroll_x, 0.0, max_scroll)
+
+    // Accessibility-aware spring retuning (Reduce Motion forces critical damping, zero bounce)
+    vitro_basic.spring.retune_accessible(mut tf.caret_blink_spring, 0.14, 0.0, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tf.caret_x_spring, 0.10, 0.0, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tf.focus_spring, 0.26, 0.0, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tf.hover_spring, 0.24, 0.18, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tf.error_spring, 0.22, 0.18, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tf.clear_spring, 0.18, 0.15, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut tf.reveal_spring, 0.18, 0.15, env.reduce_motion)
+
+    // Spring-driven caret blink while focused (hidden when selection is active)
+    if tf.focused && !tf.cfg.disabled && !has_selection(tf) {
+        tf.blink_timer = tf.blink_timer + dt
+        if tf.blink_timer >= TEXTFIELD_BLINK_PERIOD_SEC {
+            tf.blink_timer = tf.blink_timer - TEXTFIELD_BLINK_PERIOD_SEC
+            tf.blink_on = !tf.blink_on
+        }
+        vitro_basic.spring.retarget(mut tf.caret_blink_spring, if tf.blink_on { 1.0 } else { 0.0 })
+    } else {
+        tf.blink_timer = 0.0
+        tf.blink_on = false
+        vitro_basic.spring.retarget(mut tf.caret_blink_spring, 0.0)
+    }
+
+    if env.reduce_motion {
+        tf.caret_x_spring.value = caret_px
+        tf.caret_x_spring.target = caret_px
+        tf.caret_x_spring.velocity = 0.0
+    } else {
+        vitro_basic.spring.retarget(mut tf.caret_x_spring, caret_px)
+    }
+
+    let post_show_clear = tf.cfg.text.len() > 0 && !tf.cfg.disabled
+    let post_show_reveal = tf.cfg.secure_mode && !tf.cfg.disabled
+    vitro_basic.spring.retarget(mut tf.focus_spring, if tf.focused { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut tf.hover_spring, if tf.hovered { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut tf.error_spring, if tf.cfg.error { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut tf.clear_spring, if post_show_clear { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut tf.reveal_spring, if post_show_reveal { 1.0 } else { 0.0 })
+
+    vitro_basic.spring.step(mut tf.caret_blink_spring, dt)
+    vitro_basic.spring.step(mut tf.caret_x_spring, dt)
+    vitro_basic.spring.step(mut tf.focus_spring, dt)
+    vitro_basic.spring.step(mut tf.hover_spring, dt)
+    vitro_basic.spring.step(mut tf.error_spring, dt)
+    vitro_basic.spring.step(mut tf.clear_spring, dt)
+    vitro_basic.spring.step(mut tf.reveal_spring, dt)
+    vitro_basic.spring.step(mut tf.merge_spring, dt)
+
+    (changed, consumed, clip_out)
+}
+
+pub fn update_textfield_with_clipboard(
+    mut tf: TextFieldState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    clip_in: str,
+) -> (bool, bool, str) {
+    update_textfield_env(mut tf, inp, ui_consumed, clip_in, vitro_basic_glass.material.default_glass_env())
+}
+
+pub fn update_textfield(
+    mut tf: TextFieldState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+) -> (bool, bool) {
+    let clip_in = tf.local_clipboard.clone()
+    let (ch, cons, _) = update_textfield_env(mut tf, inp, ui_consumed, clip_in, vitro_basic_glass.material.default_glass_env())
+    (ch, cons)
+}
+
+// Host-integrated update that syncs OS clipboard via VitroHost.clipboard_set / get_clipboard_text.
+pub fn update_textfield_host(
+    mut tf: TextFieldState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) -> (bool, bool) needs { vitro_host.host.VitroHost } {
+    let clip_in = if tf.focused && inp.key_paste != 0 {
+        vitro_host.host.get_clipboard_text()
+    } else {
+        ""
+    }
+    let (ch, cons, clip_out) = update_textfield_env(mut tf, inp, ui_consumed, clip_in, env)
+    if clip_out.len() > 0 && !is_masked(tf) {
+        vitro_host.host.set_clipboard_text(clip_out)
+    }
+    (ch, cons)
+}
+
+pub fn draw_textfield_styled(
+    tf: TextFieldState,
+    st: TextFieldStyleProps,
+    glass_cfg: vitro_basic.meta.GlassSurfaceConfig,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    let (ew, eh) = effective_textfield_size(tf.width, tf.height)
+    if !tf.skip_register_node {
+        let role = textfield_a11y_role(tf)
+        vitro_basic.hit_test.register_node(mut reg, tf.id, role, tf.x, tf.y, ew, eh)
+    }
+
+    let foc = clamp_f32(tf.focus_spring.value, 0.0, 1.0)
+    let err = clamp_f32(tf.error_spring.value, 0.0, 1.0)
+    let hov = clamp_f32(tf.hover_spring.value, 0.0, 1.0)
+    let light_bg = vitro_basic_glass.material.is_light_backdrop(env)
+    let corner_r = textfield_corner_radius(eh, tf.is_pill)
+    let scale = textfield_text_scale(eh)
+
+    let mat_preset = sanitize_textfield_material(tf.material_preset)
+    let is_clear = mat_preset == vitro_basic_glass.material.MATERIAL_CLEAR
+
+    // 1. Pure GPU SDF Liquid Glass shell (hover_amount=0 so well, text, and caret stay aligned)
+    if st.glass_enabled {
+        let mat = vitro_basic_glass.material.resolve_adaptive_material(
+            mat_preset,
+            glass_cfg,
+            1.0,
+            0.0,
+            hov,
+            foc,
+            env,
+        )
+        if err > 0.25 {
+            mat.shader_variant = 2
+            mat = vitro_basic_glass.material.with_tint(mat, 0.98, 0.34, 0.38)
+        } else if tf.custom_tint_enabled {
+            mat.shader_variant = 2
+            mat = vitro_basic_glass.material.with_tint(mat, tf.tint_r, tf.tint_g, tf.tint_b)
+        }
+        let use_override = tf.group_id_override > 0 && tf.smooth_min_k_override > 0.5
+        let eff_k: f32 = if use_override {
+            tf.smooth_min_k_override
+        } else if tf.in_group || tf.merge_spring.value > 0.5 {
+            tf.merge_spring.value
+        } else {
+            0.0
+        }
+        let eff_group: i32 = if use_override {
+            tf.group_id_override
+        } else if tf.group_id > 0 && eff_k > 0.5 {
+            tf.group_id
+        } else {
+            0
+        }
+        let pill = vitro_basic_glass.material.build_pill(
+            mat,
+            tf.x + ew * 0.5,
+            tf.y + eh * 0.5,
+            ew * 0.5,
+            eh * 0.5,
+            corner_r,
+            0.0,
+            0.0,
+            foc,
+            eff_k,
+            if reg.selected_id == tf.id { 1 } else { 0 },
+            if tf.cfg.disabled { 1 } else { 0 },
+        )
+        pill.group_id = eff_group
+        vitro_host.host.VitroHost.push_pill(pill)
+    }
+
+    // Resolve contrast-safe accent RGB (custom tint or canonical Apple system blue)
+    let base_acc_r: f32 = if tf.custom_tint_enabled { tf.tint_r } else if light_bg { 0.10 } else { 0.26 }
+    let base_acc_g: f32 = if tf.custom_tint_enabled { tf.tint_g } else if light_bg { 0.44 } else { 0.64 }
+    let base_acc_b: f32 = if tf.custom_tint_enabled { tf.tint_b } else if light_bg { 0.94 } else { 1.00 }
+
+    // 2. Adaptive Tahoe recessed input well (Light/Dark + Reduce Transparency + Increase Contrast)
+    let well_r: f32 = if st.use_custom_well_color { clamp_f32(st.well_r, 0.0, 1.0) } else if light_bg { 0.96 - 0.04 * err } else { 0.08 + 0.14 * err }
+    let well_g: f32 = if st.use_custom_well_color { clamp_f32(st.well_g, 0.0, 1.0) } else if light_bg { 0.97 - 0.10 * err } else { 0.10 }
+    let well_b: f32 = if st.use_custom_well_color { clamp_f32(st.well_b, 0.0, 1.0) } else if light_bg { 0.99 - 0.10 * err } else { 0.16 }
+    let base_well_a: f32 = if st.use_custom_well_color {
+        clamp_f32(st.well_alpha, 0.0, 1.0)
+    } else if !st.glass_enabled {
+        if light_bg { 0.90 } else { 0.72 }
+    } else if is_clear {
+        if light_bg {
+            if env.reduce_transparency { 0.80 } else { 0.36 }
+        } else {
+            if env.reduce_transparency { 0.74 } else { 0.26 }
+        }
+    } else if light_bg {
+        if env.reduce_transparency { 0.84 } else { 0.52 }
+    } else {
+        if env.reduce_transparency { 0.78 } else { 0.38 }
+    }
+    let well_a: f32 = if env.increase_contrast {
+        max_f32(base_well_a, 0.86)
+    } else {
+        base_well_a
+    }
+    let well_a_eff = if tf.cfg.disabled { well_a * 0.65 } else { well_a }
+
+    let br: f32 = if err > 0.25 {
+        if light_bg { 0.84 } else { 0.98 }
+    } else if foc > 0.15 {
+        base_acc_r
+    } else if light_bg {
+        0.10
+    } else {
+        1.0
+    }
+    let bg: f32 = if err > 0.25 {
+        if light_bg { 0.16 } else { 0.30 }
+    } else if foc > 0.15 {
+        base_acc_g
+    } else if light_bg {
+        0.12
+    } else {
+        1.0
+    }
+    let bb: f32 = if err > 0.25 {
+        if light_bg { 0.20 } else { 0.34 }
+    } else if foc > 0.15 {
+        base_acc_b
+    } else if light_bg {
+        0.18
+    } else {
+        1.0
+    }
+    let ba: f32 = if env.increase_contrast {
+        0.88
+    } else if err > 0.25 {
+        0.72 + 0.22 * foc
+    } else if light_bg {
+        0.24 + 0.52 * foc
+    } else {
+        0.22 + 0.58 * foc
+    }
+    let border_w: f32 = if env.increase_contrast { 1.5 } else { 1.0 + 0.6 * foc }
+    let inner_r = if corner_r > 1.0 { corner_r - 1.0 } else { corner_r }
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: tf.x + 1.0,
+        y: tf.y + 1.0,
+        w: ew - 2.0,
+        h: eh - 2.0,
+        radius: inner_r,
+        r: well_r, g: well_g, b: well_b, a: well_a_eff,
+        border_px: border_w,
+        br: br, bg: bg, bb: bb, ba: ba,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    // 2c. Apple HIG contrast-safe concentric outer focus ring (0 rects unfocused)
+    if foc > 0.01 && !tf.cfg.disabled {
+        if err > 0.25 {
+            if env.increase_contrast {
+                let sep_out: f32 = 1.0
+                vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                    x: tf.x - sep_out,
+                    y: tf.y - sep_out,
+                    w: ew + sep_out * 2.0,
+                    h: eh + sep_out * 2.0,
+                    radius: corner_r + sep_out,
+                    r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                    border_px: 1.2,
+                    br: 1.0, bg: 1.0, bb: 1.0, ba: 0.85 * foc,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+            let outset: f32 = if env.increase_contrast { 2.6 } else { 2.0 }
+            let stroke: f32 = if env.increase_contrast { 3.0 } else { 2.4 }
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: tf.x - outset,
+                y: tf.y - outset,
+                w: ew + outset * 2.0,
+                h: eh + outset * 2.0,
+                radius: corner_r + outset,
+                r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                border_px: stroke,
+                br: 0.96, bg: 0.26, bb: 0.30, ba: (if env.increase_contrast { 0.98 } else { 0.88 }) * foc,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        } else if tf.custom_tint_enabled {
+            if env.increase_contrast {
+                let sep_out: f32 = 1.0
+                vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                    x: tf.x - sep_out,
+                    y: tf.y - sep_out,
+                    w: ew + sep_out * 2.0,
+                    h: eh + sep_out * 2.0,
+                    radius: corner_r + sep_out,
+                    r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                    border_px: 1.2,
+                    br: 1.0, bg: 1.0, bb: 1.0, ba: 0.85 * foc,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+            let outset: f32 = if env.increase_contrast { 2.6 } else { 2.0 }
+            let stroke: f32 = if env.increase_contrast { 3.0 } else { 2.5 }
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: tf.x - outset,
+                y: tf.y - outset,
+                w: ew + outset * 2.0,
+                h: eh + outset * 2.0,
+                radius: corner_r + outset,
+                r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                border_px: stroke,
+                br: tf.tint_r, bg: tf.tint_g, bb: tf.tint_b, ba: (if env.increase_contrast { 0.98 } else { 0.88 }) * foc,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        } else {
+            vitro_basic_glass.focus.push_focus_ring(tf.x, tf.y, ew, eh, corner_r, foc, false, env)
+        }
+    }
+
+    let (content_left, vis_w) = textfield_content_bounds(tf)
+    let total_px = measure_display_total_px(tf, scale)
+    let origin_x = textfield_text_origin_x(tf, total_px)
+    let cap_h = vitro_basic.text.text_cap_height_for(tf.font_family, scale)
+    let opt_y = vitro_basic.text.text_optical_y_offset_for(tf.font_family, scale)
+    let text_y = tf.y + (eh - cap_h) * 0.5 + opt_y
+    let line_h = clamp_f32(cap_h * 1.48, 12.0, eh - 10.0)
+    let line_y = tf.y + (eh - line_h) * 0.5
+    let alpha_mul: f32 = if tf.cfg.disabled { 0.42 } else { 1.0 }
+
+    let (fg_r, fg_g, fg_b) = vitro_basic_glass.material.adaptive_foreground_rgb(false, env)
+    let (sec_r, sec_g, sec_b) = vitro_basic_glass.material.adaptive_secondary_foreground_rgb(false, env)
+
+    vitro_host.host.VitroHost.set_ui_clip(content_left, tf.y + 3.0, vis_w, eh - 6.0)
+
+    // 3. Selection highlight bar (line-height proportional, Light/Dark + Increase Contrast adaptive)
+    if tf.focused && has_selection(tf) {
+        let (lo, hi) = selection_bounds(tf)
+        let x0 = measure_display_prefix_px(tf, scale, lo)
+        let x1 = measure_display_prefix_px(tf, scale, hi)
+        if x1 - x0 > 1.0 {
+            let sel_r: f32 = if err > 0.25 { 0.96 } else if tf.custom_tint_enabled { tf.tint_r } else if light_bg { 0.10 } else { 0.20 }
+            let sel_g: f32 = if err > 0.25 { 0.28 } else if tf.custom_tint_enabled { tf.tint_g } else if light_bg { 0.48 } else { 0.56 }
+            let sel_b: f32 = if err > 0.25 { 0.34 } else if tf.custom_tint_enabled { tf.tint_b } else if light_bg { 1.00 } else { 1.00 }
+            let sel_a: f32 = if env.increase_contrast { 0.52 } else if light_bg { 0.28 } else { 0.42 }
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: origin_x + x0,
+                y: line_y,
+                w: x1 - x0,
+                h: line_h,
+                radius: 4.0,
+                r: sel_r, g: sel_g, b: sel_b, a: sel_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // 4. Placeholder, Masked Vector Bullets (SecureField), or Plaintext
+    if tf.cfg.text.len() == 0 {
+        let ph_a: f32 = if env.increase_contrast { 0.80 } else if light_bg { 0.56 } else { 0.58 }
+        let ph_w = vitro_basic.text.measure_text_width_for(tf.font_family, scale, tf.cfg.placeholder)
+        let ph_x = if tf.cfg.text_dir == 1 && ph_w < vis_w {
+            content_left + (vis_w - ph_w)
+        } else {
+            content_left
+        }
+        vitro_host.host.draw_text(ph_x, text_y, scale, tf.cfg.placeholder, sec_r, sec_g, sec_b, ph_a * alpha_mul)
+    } else if is_masked(tf) {
+        // Crisp Apple HIG vector circular bullets (zero missing-glyph boxes, pixel-exact caret alignment)
+        let step = textfield_bullet_step(scale)
+        let diam = textfield_bullet_diameter(scale)
+        let rad = diam * 0.5
+        let by = tf.y + (eh - diam) * 0.5
+        let br_c = if err > 0.25 { if light_bg { 0.78 } else { 1.00 } } else { fg_r }
+        let bg_c = if err > 0.25 { if light_bg { 0.14 } else { 0.84 } } else { fg_g }
+        let bb_c = if err > 0.25 { if light_bg { 0.18 } else { 0.86 } } else { fg_b }
+        let n = tf.cfg.text.len()
+        for i in 0..n {
+            let bx = origin_x + i.to_f32() * step + (step - diam) * 0.5
+            if bx + diam >= content_left - 2.0 && bx <= content_left + vis_w + 2.0 {
+                vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                    x: bx, y: by, w: diam, h: diam, radius: rad,
+                    r: br_c, g: bg_c, b: bb_c, a: 0.96 * alpha_mul,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+    } else {
+        let tr = if err > 0.25 { if light_bg { 0.78 } else { 1.00 } } else { fg_r }
+        let tg = if err > 0.25 { if light_bg { 0.14 } else { 0.84 } } else { fg_g }
+        let tb = if err > 0.25 { if light_bg { 0.18 } else { 0.86 } } else { fg_b }
+        vitro_host.host.draw_text(origin_x, text_y, scale, tf.cfg.text, tr, tg, tb, 0.96 * alpha_mul)
+    }
+
+    // 5. Spring-blinking caret (Apple HIG: hidden while selection is non-empty, 2px rounded bar tracking line_h)
+    let blink_a = clamp_f32(tf.caret_blink_spring.value * foc, 0.0, 1.0)
+    if blink_a > 0.03 && !tf.cfg.disabled && !has_selection(tf) {
+        let caret_r: f32 = if err > 0.25 { 0.98 } else if tf.custom_tint_enabled { tf.tint_r } else if light_bg { 0.04 } else { 0.30 }
+        let caret_g: f32 = if err > 0.25 { 0.28 } else if tf.custom_tint_enabled { tf.tint_g } else if light_bg { 0.44 } else { 0.72 }
+        let caret_b: f32 = if err > 0.25 { 0.34 } else if tf.custom_tint_enabled { tf.tint_b } else if light_bg { 0.98 } else { 1.00 }
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: origin_x + tf.caret_x_spring.value,
+            y: line_y,
+            w: 2.0,
+            h: line_h,
+            radius: 1.0,
+            r: caret_r, g: caret_g, b: caret_b, a: blink_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    vitro_host.host.VitroHost.clear_ui_clip()
+
+    // 6. Optional SecureField Reveal Eye toggle button (crisp vector eye, auto-remasks on blur)
+    let rev_a = clamp_f32(tf.reveal_spring.value, 0.0, 1.0)
+    if rev_a > 0.05 {
+        let (rx, ry) = textfield_reveal_center(tf)
+        vitro_basic.hit_test.register_node(mut reg, "${tf.id}_reveal", "RevealButton", rx - 9.0, ry - 9.0, 18.0, 18.0)
+        let bg_a: f32 = (if tf.reveal_hovered { 0.30 } else { 0.16 }) * rev_a
+        let bg_c: f32 = if light_bg { 0.08 } else { 1.0 }
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: rx - 8.0, y: ry - 8.0, w: 16.0, h: 16.0, radius: 8.0,
+            r: bg_c, g: bg_c, b: bg_c, a: bg_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        // Outer eye almond outline + iris dot
+        let ic_a = (if tf.secure_revealed { 1.0 } else { 0.84 }) * rev_a
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: rx - 5.2, y: ry - 3.2, w: 10.4, h: 6.4, radius: 3.2,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: fg_r, bg: fg_g, bb: fg_b, ba: ic_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: rx - 1.6, y: ry - 1.6, w: 3.2, h: 3.2, radius: 1.6,
+            r: fg_r, g: fg_g, b: fg_b, a: ic_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        // Diagonal slash when currently revealed (indicates clicking hides password again)
+        if tf.secure_revealed {
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect { x: rx - 3.8, y: ry - 3.8, w: 1.6, h: 1.6, radius: 0.6, r: fg_r, g: fg_g, b: fg_b, a: ic_a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect { x: rx + 2.2, y: ry + 2.2, w: 1.6, h: 1.6, radius: 0.6, r: fg_r, g: fg_g, b: fg_b, a: ic_a, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        }
+    }
+
+    // 7. Crisp circular vector clear button (shared textfield_clear_center -> 0px hit-vs-draw drift)
+    let clr_a = clamp_f32(tf.clear_spring.value, 0.0, 1.0)
+    if clr_a > 0.05 {
+        let (cx, cy) = textfield_clear_center(tf)
+        vitro_basic.hit_test.register_node(mut reg, "${tf.id}_clear", "ClearButton", cx - 8.5, cy - 8.5, 17.0, 17.0)
+        let cbg_c: f32 = if light_bg { 0.12 } else { 0.96 }
+        let cbg_a: f32 = (if env.increase_contrast {
+            if tf.clear_hovered { 0.86 } else { 0.74 }
+        } else if light_bg {
+            if tf.clear_hovered { 0.44 } else { 0.30 }
+        } else {
+            if tf.clear_hovered { 0.38 } else { 0.26 }
+        }) * clr_a
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 7.5, y: cy - 7.5, w: 15.0, h: 15.0, radius: 7.5,
+            r: cbg_c, g: cbg_c, b: cbg_c, a: cbg_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        // Inverted high-contrast X ink so clear badge stays legible on Light, Dark, and Increase Contrast
+        let x_r: f32 = if light_bg { 0.99 } else if env.increase_contrast { 0.06 } else { 0.98 }
+        let x_g: f32 = if light_bg { 0.99 } else if env.increase_contrast { 0.08 } else { 0.99 }
+        let x_b: f32 = if light_bg { 1.00 } else if env.increase_contrast { 0.12 } else { 1.00 }
+        let ca = 0.96 * clr_a
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect { x: cx - 2.8, y: cy - 2.8, w: 1.8, h: 1.8, radius: 0.7, r: x_r, g: x_g, b: x_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect { x: cx + 1.0, y: cy - 2.8, w: 1.8, h: 1.8, radius: 0.7, r: x_r, g: x_g, b: x_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect { x: cx - 1.0, y: cy - 1.0, w: 2.0, h: 2.0, radius: 0.8, r: x_r, g: x_g, b: x_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect { x: cx - 2.8, y: cy + 1.0, w: 1.8, h: 1.8, radius: 0.7, r: x_r, g: x_g, b: x_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect { x: cx + 1.0, y: cy + 1.0, w: 1.8, h: 1.8, radius: 0.7, r: x_r, g: x_g, b: x_b, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+    }
+}
+
+pub fn draw_textfield_env(
+    tf: TextFieldState,
+    glass_cfg: vitro_basic.meta.GlassSurfaceConfig,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_textfield_styled(tf, default_textfield_style_props(), glass_cfg, env, mut reg)
+}
+
+pub fn draw_textfield(
+    tf: TextFieldState,
+    glass_cfg: vitro_basic.meta.GlassSurfaceConfig,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_textfield_styled(tf, default_textfield_style_props(), glass_cfg, vitro_basic_glass.material.default_glass_env(), mut reg)
+}
+
+// --- Ship Round 5 Stage 3: Full Unity-Style EditorProps Bridge ---
+
+pub fn apply_textfield_editor_props(
+    mut tf: TextFieldState,
+    p: vitro_basic.meta.TextFieldEditorProps,
+) {
+    let (ew, eh) = effective_textfield_size(p.width, p.height)
+    tf.x = p.x
+    tf.y = p.y
+    tf.width = ew
+    tf.height = eh
+    tf.is_pill = p.is_pill
+    tf.left_pad_extra = clamp_f32(p.left_pad_extra, 0.0, 64.0)
+    tf.cfg.max_length = clamp_i32(p.max_length, 1, 512)
+    tf.cfg.text_dir = clamp_i32(p.text_dir, 0, 1)
+    set_secure_mode(mut tf, p.secure_mode)
+    tf.secure_revealed = p.secure_mode && !p.disabled && p.secure_revealed
+    tf.cfg.placeholder = p.placeholder.clone()
+    tf.cfg.disabled = p.disabled
+    tf.cfg.error = p.error
+    tf.font_family = clamp_i32(p.font_family, 0, 1)
+    set_textfield_material(mut tf, p.glass_variant)
+    set_textfield_tint(mut tf, p.use_custom_tint, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+    if p.text != tf.cfg.text {
+        set_text(mut tf, p.text.clone())
+    }
+    let cur_n = tf.cfg.text.len().to_i32()
+    tf.caret = clamp_i32(p.caret_index, 0, cur_n)
+    tf.sel_anchor = clamp_i32(p.sel_anchor, 0, cur_n)
+    tf.focused = !p.disabled && p.focused
+    tf.hovered = !p.disabled && p.hovered
+    tf.selecting = !p.disabled && p.selecting
+    tf.clear_hovered = !p.disabled && p.clear_hovered
+    tf.reveal_hovered = !p.disabled && p.secure_mode && p.reveal_hovered
+    tf.group_id = clamp_i32(p.group_id, 0, 64)
+    tf.union_id = clamp_i32(p.union_id, 0, 64)
+    tf.in_group = p.in_group
+    tf.smooth_min_k = clamp_f32(p.smooth_min_k, 0.0, 48.0)
+    if p.use_custom_springs {
+        vitro_basic.spring.retune_accessible(mut tf.caret_blink_spring, p.caret_blink_duration, p.caret_blink_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.caret_x_spring, p.caret_slide_duration, p.caret_slide_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.focus_spring, p.focus_duration, p.focus_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.hover_spring, p.hover_duration, p.hover_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.error_spring, p.error_duration, p.error_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.clear_spring, p.clear_duration, p.clear_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.reveal_spring, p.reveal_duration, p.reveal_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.merge_spring, p.merge_duration, 0.20, p.reduce_motion)
+    }
+}
+
+pub fn snapshot_textfield_editor_props(tf: TextFieldState) -> vitro_basic.meta.TextFieldEditorProps {
+    let p = vitro_basic.meta.default_textfield_editor_props()
+    let (ew, eh) = effective_textfield_size(tf.width, tf.height)
+    p.size_preset = if eh <= 30.0 { TEXTFIELD_SIZE_SMALL } else if eh >= 40.0 { TEXTFIELD_SIZE_LARGE } else { TEXTFIELD_SIZE_REGULAR }
+    p.width = ew
+    p.height = eh
+    p.corner_radius = textfield_corner_radius(eh, tf.is_pill)
+    p.is_pill = tf.is_pill
+    p.left_pad_extra = tf.left_pad_extra
+    p.max_length = tf.cfg.max_length
+    p.text_dir = tf.cfg.text_dir
+    p.secure_mode = tf.cfg.secure_mode
+    p.secure_revealed = tf.secure_revealed
+    p.glass_variant = sanitize_textfield_material(tf.material_preset)
+    p.use_custom_tint = tf.custom_tint_enabled
+    p.custom_tint_r = tf.tint_r
+    p.custom_tint_g = tf.tint_g
+    p.custom_tint_b = tf.tint_b
+    p.text = tf.cfg.text.clone()
+    p.placeholder = tf.cfg.placeholder.clone()
+    p.font_family = tf.font_family
+    p.text_scale = textfield_text_scale(eh)
+    p.disabled = tf.cfg.disabled
+    p.error = tf.cfg.error
+    p.focused = tf.focused
+    p.hovered = tf.hovered
+    p.selecting = tf.selecting
+    p.clear_hovered = tf.clear_hovered
+    p.reveal_hovered = tf.reveal_hovered
+    p.caret_index = tf.caret
+    p.sel_anchor = tf.sel_anchor
+    p.x = tf.x
+    p.y = tf.y
+    p.group_id = tf.group_id
+    p.union_id = tf.union_id
+    p.in_group = tf.in_group
+    p.smooth_min_k = tf.smooth_min_k
+    p
+}

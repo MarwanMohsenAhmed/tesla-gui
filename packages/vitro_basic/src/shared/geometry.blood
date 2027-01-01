@@ -1,0 +1,64 @@
+namespace vitro_basic.geometry
+
+// Material-agnostic 2D geometry, edge distance, rubber-banding, concentric radius, and damage expansion.
+
+// Exact 3-iteration Newton-Raphson Euclidean distance between two axis-aligned boxes
+// given by centers (ax, ay), (bx, by) and half-extents (ahw, ahh), (bhw, bhh).
+pub fn rect_edge_distance(
+    ax: f32, ay: f32, ahw: f32, ahh: f32,
+    bx: f32, by: f32, bhw: f32, bhh: f32,
+) -> f32 {
+    let dx = vitro_basic.math.abs_f32(ax - bx) - (ahw + bhw)
+    let dy = vitro_basic.math.abs_f32(ay - by) - (ahh + bhh)
+    let ex = if dx > 0.0 { dx } else { 0.0 }
+    let ey = if dy > 0.0 { dy } else { 0.0 }
+    let sq = ex * ex + ey * ey
+    if sq <= 0.0001 {
+        return 0.0
+    }
+    let g = ex + ey
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
+}
+
+// Asymptotic rubber-band curve for non-negative excess past a bound.
+pub fn rubber_band_excess(excess: f32, max_over: f32) -> f32 {
+    if excess <= 0.0 || max_over <= 0.0 {
+        return 0.0
+    }
+    (max_over * excess) / (excess + max_over * 2.5)
+}
+
+// Normalized [0, 1] rubber-band clamp matching Toggle / Slider overdrag physics.
+pub fn rubber_band_norm(raw: f32, max_over: f32) -> f32 {
+    if raw < 0.0 {
+        0.0 - rubber_band_excess(0.0 - raw, max_over)
+    } else if raw > 1.0 {
+        1.0 + rubber_band_excess(raw - 1.0, max_over)
+    } else {
+        raw
+    }
+}
+
+// General [lo, hi] rubber-band clamp for Segmented / TabBar slot drag.
+pub fn rubber_band_range(raw: f32, lo: f32, hi: f32, max_over: f32) -> f32 {
+    if raw < lo {
+        lo - rubber_band_excess(lo - raw, max_over)
+    } else if raw > hi {
+        hi + rubber_band_excess(raw - hi, max_over)
+    } else {
+        raw
+    }
+}
+
+// Concentric inner corner radius (Apple HIG: inner_r = max(min_radius, outer_r - inset_px)).
+pub fn concentric_inner_radius(outer_radius: f32, inset_px: f32, min_radius: f32) -> f32 {
+    let r = outer_radius - inset_px
+    if r < min_radius { min_radius } else { r }
+}
+
+// Expand a bounding box (x, y, w, h) symmetrically by pad pixels for damage-rect dirty regions.
+pub fn damage_rect_expand(x: f32, y: f32, w: f32, h: f32, pad: f32) -> (f32, f32, f32, f32) {
+    (x - pad, y - pad, w + pad * 2.0, h + pad * 2.0)
+}

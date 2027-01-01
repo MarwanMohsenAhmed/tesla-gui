@@ -1,0 +1,84 @@
+namespace vitro_basic.text_edit
+
+// Shared single-line text editing primitives (ASCII decode, clipboard sanitizer, word-boundary navigation).
+// Extracted from textfield.blood in Phase 1.
+
+pub fn ascii_codepoint_to_str(cp: i32) -> str {
+    if cp < 32 || cp > 126 { return "" }
+    let table: str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    let idx = (cp - 32).to_u64()
+    table[idx..idx + 1].clone()
+}
+
+// Single-line clipboard sanitizer: converts tabs to spaces and strips CR/LF/control chars.
+pub fn sanitize_single_line_text(raw: str) -> str {
+    let n = raw.len()
+    if n == 0 { return "" }
+    let out: str = ""
+    let prev_space = false
+    for i in 0..n {
+        let b = raw.byte(i).to_i32()
+        if b == 9 || b == 10 || b == 13 {
+            if !prev_space && out.len() > 0 {
+                out = "${out} "
+                prev_space = true
+            }
+        } else if b >= 32 && b <= 126 {
+            let ch = ascii_codepoint_to_str(b)
+            out = "${out}${ch}"
+            prev_space = (b == 32)
+        }
+    }
+    out
+}
+
+pub fn is_word_byte(b: i32) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+pub fn find_prev_word_boundary(text: str, pos: i32) -> i32 {
+    let n = text.len().to_i32()
+    let i = vitro_basic.math.clamp_i32(pos, 0, n)
+    if i <= 0 { return 0 }
+    // Skip non-word characters (spaces/punctuation)
+    while i > 0 && !is_word_byte(text.byte((i - 1).to_u64()).to_i32()) {
+        i -= 1
+    }
+    // Skip word characters
+    while i > 0 && is_word_byte(text.byte((i - 1).to_u64()).to_i32()) {
+        i -= 1
+    }
+    i
+}
+
+pub fn find_next_word_boundary(text: str, pos: i32) -> i32 {
+    let n = text.len().to_i32()
+    let i = vitro_basic.math.clamp_i32(pos, 0, n)
+    if i >= n { return n }
+    // Skip word characters
+    while i < n && is_word_byte(text.byte(i.to_u64()).to_i32()) {
+        i += 1
+    }
+    // Skip non-word characters
+    while i < n && !is_word_byte(text.byte(i.to_u64()).to_i32()) {
+        i += 1
+    }
+    i
+}
+
+pub fn word_bounds_at(text: str, pos: i32) -> (i32, i32) {
+    let n = text.len().to_i32()
+    if n <= 0 { return (0, 0) }
+    let p = vitro_basic.math.clamp_i32(pos, 0, n)
+    let probe = if p == n { n - 1 } else { p }
+    let target_word = is_word_byte(text.byte(probe.to_u64()).to_i32())
+    let lo = probe
+    while lo > 0 && is_word_byte(text.byte((lo - 1).to_u64()).to_i32()) == target_word {
+        lo -= 1
+    }
+    let hi = probe + 1
+    while hi < n && is_word_byte(text.byte(hi.to_u64()).to_i32()) == target_word {
+        hi += 1
+    }
+    (lo, hi)
+}

@@ -1,0 +1,1825 @@
+namespace vitro_solid.solid_menu
+
+// TEMP STUDIO CHROME PLACEHOLDER (Owner Correction #1):
+// Replaced and deleted as each finished Solid twin lands in vitro_solid.
+
+// Component #22: SolidMenu (Ship Round 6, Stage 4 -- Separate macOS Sequoia Solid Twin)
+// Separate macOS Sequoia (macOS 15) / iOS 18 opaque menu trigger, floating popover & cascading submenu:
+// - 100% opaque Sequoia / iOS 18 style across 4 semantic variants:
+//   Default (#E8E8ED/#2C2C2E opaque trigger + #FFFFFF/#2A2A2D floating popover),
+//   Elevated (#FFFFFF/#323236 elevated trigger + shadow + elevated popover),
+//   Prominent (Apple System Blue #007AFF/#0A84FF trigger + white ink + accent-bordered popover),
+//   Plain (borderless inline trigger with subtle hover/open fill + crisp solid popover).
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO backdrop blur/refraction/dispersion,
+//   ZERO GlassEffectContainer smooth-min liquid necking.
+// - Origin-anchored SwiftUI Spring(duration:bounce:) popover with viewport clamping, bottom auto-flip,
+//   and RTL right-edge anchoring + left-opening submenu flip.
+// - Authentic Sequoia 26px HIG rows, 5px concentric highlight inset, dual checkmark + SF icon gutter,
+//   crisp 1px hairline dividers, grounded two-layer Sequoia elevation + contact shadow.
+// - Full 13-glyph SF-style vector icon set (1:1 parity with SolidToolbar overflow).
+// - Live keyboard shortcuts (Cmd/Ctrl+key), Home/End, type-ahead jump, Tab-to-dismiss, submenu
+//   0.16s diagonal hover-intent grace, and Enter/Space activation across trigger, menu, and submenu.
+// - Destructive item semantics (System Red #FF3B30/#FF453A ink & highlight), disabled states.
+// - Full SolidAppearanceEnv A11y: Dark/Light backdrop_luma (>0.56 flips Light), Reduce Transparency,
+//   Increase Contrast (1.5px crisp borders, high-contrast row highlight & dual focus ring), Reduce Motion.
+// - Complete Unity-style SolidMenuEditorProps & JSON bridges (70 properties across 10 groups).
+
+pub const SOLID_MENU_MIN_POPOVER_W: f32 = 148.0
+pub const SOLID_MENU_MAX_POPOVER_W: f32 = 360.0
+pub const SOLID_MENU_DEFAULT_ROW_H: f32 = 26.0
+pub const SOLID_MENU_DEFAULT_SEP_H: f32 = 9.0
+pub const SOLID_MENU_DEFAULT_PAD_Y: f32 = 5.0
+pub const SOLID_MENU_DEFAULT_RADIUS: f32 = 12.0
+pub const SOLID_MENU_DEFAULT_HIGHLIGHT_INSET: f32 = 5.0
+
+pub struct SolidMenuItem {
+    pub id: str,
+    pub label: str,
+    pub icon: str,
+    pub shortcut: str,
+    pub checked: bool,
+    pub has_submenu: bool,
+    pub separator_before: bool,
+    pub disabled: bool,
+}
+
+pub struct SolidMenuState {
+    pub id: str,
+    pub trigger_label: str,
+    pub trigger_x: f32,
+    pub trigger_y: f32,
+    pub trigger_w: f32,
+    pub trigger_h: f32,
+    pub cfg: vitro_basic.meta.SolidMenuConfig,
+    pub items: Vec<SolidMenuItem>,
+    pub submenu_items: Vec<SolidMenuItem>,
+    pub submenu_open: bool,
+    pub submenu_parent_idx: i32,
+    pub submenu_highlighted: i32,
+    pub highlighted_index: i32,
+    pub activated_index: i32,
+    pub activated_id: str,
+    pub just_activated: bool,
+    pub just_dismissed: bool,
+    pub focused: bool,
+    pub is_dot_trigger: bool,
+    pub font_family: i32,
+    // SwiftUI duration/bounce springs (no GlassEffectContainer merge_spring)
+    pub open_spring: vitro_basic.spring.Spring1D,
+    pub highlight_spring: vitro_basic.spring.Spring1D,
+    pub submenu_spring: vitro_basic.spring.Spring1D,
+    pub submenu_highlight_spring: vitro_basic.spring.Spring1D,
+    pub trigger_press_spring: vitro_basic.spring.Spring1D,
+    pub trigger_hover_spring: vitro_basic.spring.Spring1D,
+    pub chevron_spring: vitro_basic.spring.Spring1D,
+    pub item_press_spring: vitro_basic.spring.Spring1D,
+    pub focus_spring: vitro_basic.spring.Spring1D,
+    // Interaction & viewport state
+    pub disabled: bool,
+    pub trigger_hovered: bool,
+    pub last_win_w: f32,
+    pub last_win_h: f32,
+    pub submenu_grace_sec: f32,
+    pub submenu_grace_limit_sec: f32,
+    pub viewport_margin_px: f32,
+    pub rtl: bool,
+    pub auto_fit_width: bool,
+    pub dual_gutter_pref: bool,
+    // Geometry & typography overrides
+    pub row_height_px: f32,
+    pub separator_height_px: f32,
+    pub popover_pad_y_px: f32,
+    pub outer_radius_px: f32,
+    pub highlight_inset_px: f32,
+    pub min_hit_target_px: f32,
+    pub trigger_label_scale: f32,
+    pub item_label_scale: f32,
+    pub shortcut_scale: f32,
+    pub show_shortcuts: bool,
+    // Sequoia solid surface, tint & shadow
+    pub solid_enabled: bool,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub use_custom_springs: bool,
+    pub open_duration: f32,
+    pub open_bounce: f32,
+    pub highlight_duration: f32,
+    pub highlight_bounce: f32,
+    pub submenu_duration: f32,
+    pub submenu_bounce: f32,
+    pub trigger_press_duration: f32,
+    pub trigger_press_bounce: f32,
+    pub trigger_hover_duration: f32,
+    pub chevron_duration: f32,
+    pub chevron_bounce: f32,
+    pub item_press_duration: f32,
+    pub focus_duration: f32,
+    pub focus_bounce: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    // SolidAppearanceEnv & damage rect
+    pub env: vitro_solid.solid_material.SolidAppearanceEnv,
+    pub damage_pad_px: f32,
+}
+
+fn clamp_sm_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn clamp_sm_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_sm_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_sm_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn ascii_upper_sm(b: i32) -> i32 {
+    if b >= 97 && b <= 122 { b - 32 } else { b }
+}
+
+fn str_starts_with_ci_sm(s: str, prefix: str) -> bool {
+    if s.len() < prefix.len() {
+        return false
+    }
+    for i in 0..prefix.len() {
+        if ascii_upper_sm(s.byte(i).to_i32()) != ascii_upper_sm(prefix.byte(i).to_i32()) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn is_destructive_solid_menu_item(it: SolidMenuItem) -> bool {
+    if it.icon == "!" || it.icon == "X" || it.icon == "trash" {
+        return true
+    }
+    str_starts_with_ci_sm(it.id, "del") ||
+    str_starts_with_ci_sm(it.id, "remove") ||
+    str_starts_with_ci_sm(it.id, "trash") ||
+    str_starts_with_ci_sm(it.id, "destructive")
+}
+
+fn input_has_char_upper_sm(inp: vitro_host.host.VitroInput, target_upper: i32) -> bool {
+    if inp.char_count <= 0 {
+        return false
+    }
+    let c0 = inp.char_0
+    if ascii_upper_sm(c0) == target_upper || (c0 >= 1 && c0 <= 26 && c0 + 64 == target_upper) {
+        return true
+    }
+    if inp.char_count > 1 {
+        let c1 = inp.char_1
+        if ascii_upper_sm(c1) == target_upper || (c1 >= 1 && c1 <= 26 && c1 + 64 == target_upper) {
+            return true
+        }
+    }
+    if inp.char_count > 2 {
+        let c2 = inp.char_2
+        if ascii_upper_sm(c2) == target_upper || (c2 >= 1 && c2 <= 26 && c2 + 64 == target_upper) {
+            return true
+        }
+    }
+    if inp.char_count > 3 {
+        let c3 = inp.char_3
+        if ascii_upper_sm(c3) == target_upper || (c3 >= 1 && c3 <= 26 && c3 + 64 == target_upper) {
+            return true
+        }
+    }
+    false
+}
+
+// Matches macOS/cross-platform shortcut strings (e.g. "Cmd+C", "Cmd+Shift+Z", "Ctrl+S") against VitroInput.
+pub fn solid_menu_shortcut_matches(shortcut: str, inp: vitro_host.host.VitroInput) -> bool {
+    let n = shortcut.len()
+    if n == 0 {
+        return false
+    }
+    let has_plus = false
+    let last_plus: u64 = 0
+    let needs_shift = false
+    for i in 0..n {
+        let b = shortcut.byte(i).to_i32()
+        if b == 43 {
+            has_plus = true
+            last_plus = i
+        }
+        if i + 5 < n {
+            if ascii_upper_sm(b) == 83 &&
+               ascii_upper_sm(shortcut.byte(i + 1).to_i32()) == 72 &&
+               ascii_upper_sm(shortcut.byte(i + 2).to_i32()) == 73 &&
+               ascii_upper_sm(shortcut.byte(i + 3).to_i32()) == 70 &&
+               ascii_upper_sm(shortcut.byte(i + 4).to_i32()) == 84 &&
+               shortcut.byte(i + 5).to_i32() == 43 {
+                needs_shift = true
+            }
+        }
+    }
+    if !has_plus || last_plus + 1 >= n {
+        return false
+    }
+    let key_b = ascii_upper_sm(shortcut.byte(last_plus + 1).to_i32())
+    if needs_shift {
+        if key_b == 90 && inp.key_redo != 0 { return true }
+        return inp.key_ctrl != 0 && inp.key_shift != 0 && input_has_char_upper_sm(inp, key_b)
+    }
+    if key_b == 65 && inp.key_select_all != 0 { return true }
+    if key_b == 67 && inp.key_copy != 0 { return true }
+    if key_b == 86 && inp.key_paste != 0 { return true }
+    if key_b == 88 && inp.key_cut != 0 { return true }
+    if key_b == 90 && inp.key_undo != 0 { return true }
+    if key_b == 68 && inp.key_duplicate != 0 { return true }
+    if key_b == 83 && inp.key_save != 0 { return true }
+    inp.key_ctrl != 0 && inp.key_shift == 0 && input_has_char_upper_sm(inp, key_b)
+}
+
+pub fn solid_menu_item(
+    id: str,
+    label: str,
+    icon: str,
+    shortcut: str,
+    checked: bool,
+    has_submenu: bool,
+    separator_before: bool,
+    disabled: bool,
+) -> SolidMenuItem {
+    SolidMenuItem {
+        id: id.clone(),
+        label: label.clone(),
+        icon: icon.clone(),
+        shortcut: shortcut.clone(),
+        checked: checked,
+        has_submenu: has_submenu,
+        separator_before: separator_before,
+        disabled: disabled,
+    }
+}
+
+fn default_solid_export_submenu() -> Vec<SolidMenuItem> {
+    let sub: Vec<SolidMenuItem> = []
+    sub.push(solid_menu_item("sub_png2x", "PNG (2x Retina)", "+", "", false, false, false, false))
+    sub.push(solid_menu_item("sub_svg",   "SVG Vector",      "#", "", false, false, false, false))
+    sub.push(solid_menu_item("sub_copy",  "Copy Snapshot",   "C", "Cmd+C", false, false, true, false))
+    sub
+}
+
+fn default_solid_menu_items() -> Vec<SolidMenuItem> {
+    let items: Vec<SolidMenuItem> = []
+    items.push(solid_menu_item("dup", "Duplicate", "D", "Cmd+D", true, false, false, false))
+    items.push(solid_menu_item("ren", "Rename", "*", "", false, false, false, false))
+    items.push(solid_menu_item("exp", "Export...", "^", "", false, true, false, false))
+    items.push(solid_menu_item("info", "Show Info", "O", "Cmd+I", false, false, false, false))
+    items.push(solid_menu_item("del", "Delete", "!", "", false, false, true, false))
+    items
+}
+
+pub fn solid_menu_new(
+    id: str,
+    trigger_label: str,
+    trigger_x: f32,
+    trigger_y: f32,
+    trigger_w: f32,
+    trigger_h: f32,
+    popover_w: f32,
+    solid_variant: i32,
+    move items: Vec<SolidMenuItem>,
+) -> SolidMenuState {
+    let cfg = vitro_basic.meta.default_solid_menu_config()
+    cfg.item_count = items.len().to_i32()
+    cfg.popover_width = clamp_sm_f32(popover_w, SOLID_MENU_MIN_POPOVER_W, SOLID_MENU_MAX_POPOVER_W)
+    cfg.solid_variant = clamp_sm_i32(solid_variant, 0, 3)
+    let is_dots = trigger_label == "..."
+    SolidMenuState {
+        id: id.clone(),
+        trigger_label: trigger_label.clone(),
+        trigger_x: trigger_x,
+        trigger_y: trigger_y,
+        trigger_w: max_sm_f32(trigger_w, 28.0),
+        trigger_h: max_sm_f32(trigger_h, 24.0),
+        cfg: cfg,
+        items: move items,
+        submenu_items: default_solid_export_submenu(),
+        submenu_open: false,
+        submenu_parent_idx: -1,
+        submenu_highlighted: 0,
+        highlighted_index: -1,
+        activated_index: -1,
+        activated_id: "",
+        just_activated: false,
+        just_dismissed: false,
+        focused: false,
+        is_dot_trigger: is_dots,
+        font_family: 0,
+        open_spring: vitro_basic.spring.preset_menu_open(0.0),
+        highlight_spring: vitro_basic.spring.preset_menu_highlight(0.0),
+        submenu_spring: vitro_basic.spring.preset_menu_submenu(0.0),
+        submenu_highlight_spring: vitro_basic.spring.preset_menu_highlight(0.0),
+        trigger_press_spring: vitro_basic.spring.preset_press_squish(0.0),
+        trigger_hover_spring: vitro_basic.spring.preset_hover_lift(0.0),
+        chevron_spring: vitro_basic.spring.preset_menu_chevron(0.0),
+        item_press_spring: vitro_basic.spring.preset_press_squish(0.0),
+        focus_spring: vitro_basic.spring.preset_focus_ring(0.0),
+        disabled: false,
+        trigger_hovered: false,
+        last_win_w: 1280.0,
+        last_win_h: 720.0,
+        submenu_grace_sec: 0.0,
+        submenu_grace_limit_sec: 0.16,
+        viewport_margin_px: 8.0,
+        rtl: false,
+        auto_fit_width: false,
+        dual_gutter_pref: true,
+        row_height_px: SOLID_MENU_DEFAULT_ROW_H,
+        separator_height_px: SOLID_MENU_DEFAULT_SEP_H,
+        popover_pad_y_px: SOLID_MENU_DEFAULT_PAD_Y,
+        outer_radius_px: SOLID_MENU_DEFAULT_RADIUS,
+        highlight_inset_px: SOLID_MENU_DEFAULT_HIGHLIGHT_INSET,
+        min_hit_target_px: 44.0,
+        trigger_label_scale: 1.15,
+        item_label_scale: 1.12,
+        shortcut_scale: 0.96,
+        show_shortcuts: true,
+        solid_enabled: true,
+        use_custom_tint: false,
+        custom_tint_r: vitro_solid.solid_material.ACCENT_DARK_R,
+        custom_tint_g: vitro_solid.solid_material.ACCENT_DARK_G,
+        custom_tint_b: vitro_solid.solid_material.ACCENT_DARK_B,
+        use_custom_springs: false,
+        open_duration: 0.24,
+        open_bounce: 0.16,
+        highlight_duration: 0.15,
+        highlight_bounce: 0.14,
+        submenu_duration: 0.20,
+        submenu_bounce: 0.14,
+        trigger_press_duration: 0.18,
+        trigger_press_bounce: 0.22,
+        trigger_hover_duration: 0.20,
+        chevron_duration: 0.22,
+        chevron_bounce: 0.14,
+        item_press_duration: 0.16,
+        focus_duration: 0.26,
+        focus_bounce: 0.0,
+        shadow_enabled: true,
+        shadow_ambient_opacity: vitro_solid.solid_material.SOLID_SHADOW_AMB_OPACITY,
+        shadow_ambient_spread_px: vitro_solid.solid_material.SOLID_SHADOW_AMB_SPREAD_PX,
+        shadow_ambient_offset_y_px: vitro_solid.solid_material.SOLID_SHADOW_AMB_OFFSET_Y_PX,
+        shadow_contact_opacity: vitro_solid.solid_material.SOLID_SHADOW_CON_OPACITY,
+        shadow_contact_offset_y_px: vitro_solid.solid_material.SOLID_SHADOW_CON_OFFSET_Y_PX,
+        env: vitro_solid.solid_material.default_solid_env(),
+        damage_pad_px: 12.0,
+    }
+}
+
+pub fn set_solid_menu_env(mut m: SolidMenuState, env: vitro_solid.solid_material.SolidAppearanceEnv) {
+    m.env = env
+}
+
+pub fn set_solid_menu_variant(mut m: SolidMenuState, variant: i32) {
+    m.cfg.solid_variant = clamp_sm_i32(variant, 0, 3)
+}
+
+pub fn set_solid_menu_tint(mut m: SolidMenuState, use_custom: bool, r: f32, g: f32, b: f32) {
+    m.use_custom_tint = use_custom
+    m.custom_tint_r = clamp_sm_f32(r, 0.0, 1.0)
+    m.custom_tint_g = clamp_sm_f32(g, 0.0, 1.0)
+    m.custom_tint_b = clamp_sm_f32(b, 0.0, 1.0)
+}
+
+pub fn set_solid_menu_rtl(mut m: SolidMenuState, rtl: bool) {
+    m.rtl = rtl
+}
+
+pub fn set_solid_menu_auto_fit(mut m: SolidMenuState, auto_fit: bool) {
+    m.auto_fit_width = auto_fit
+}
+
+pub fn reposition_solid_menu(mut m: SolidMenuState, tx: f32, ty: f32, tw: f32, th: f32) {
+    m.trigger_x = tx
+    m.trigger_y = ty
+    m.trigger_w = max_sm_f32(tw, 28.0)
+    m.trigger_h = max_sm_f32(th, 24.0)
+}
+
+pub fn is_solid_menu_animating(m: SolidMenuState) -> bool {
+    vitro_basic.spring.is_moving(m.open_spring) ||
+    vitro_basic.spring.is_moving(m.highlight_spring) ||
+    vitro_basic.spring.is_moving(m.submenu_spring) ||
+    vitro_basic.spring.is_moving(m.submenu_highlight_spring) ||
+    vitro_basic.spring.is_moving(m.trigger_press_spring) ||
+    vitro_basic.spring.is_moving(m.trigger_hover_spring) ||
+    vitro_basic.spring.is_moving(m.chevron_spring) ||
+    vitro_basic.spring.is_moving(m.item_press_spring) ||
+    vitro_basic.spring.is_moving(m.focus_spring) ||
+    m.submenu_grace_sec > 0.0
+}
+
+pub fn solid_menu_a11y_role(m: SolidMenuState) -> str {
+    if m.is_dot_trigger { "overflow_menu" } else { "menu_button" }
+}
+
+pub fn solid_menu_a11y_label(m: SolidMenuState) -> str {
+    if m.is_dot_trigger { "More options" } else if m.trigger_label.len() > 0 { m.trigger_label.clone() } else { "Menu" }
+}
+
+fn solid_menu_has_left_gutter(items: Vec<SolidMenuItem>) -> bool {
+    for i in 0..items.len() {
+        if items[i].checked || items[i].icon.len() > 0 {
+            return true
+        }
+    }
+    false
+}
+
+fn solid_menu_has_dual_gutter(items: Vec<SolidMenuItem>, dual_pref: bool) -> bool {
+    if !dual_pref {
+        return false
+    }
+    for i in 0..items.len() {
+        if items[i].checked && items[i].icon.len() > 0 {
+            return true
+        }
+    }
+    false
+}
+
+fn solid_menu_leading_label_offset(items: Vec<SolidMenuItem>, dual_pref: bool) -> f32 {
+    if solid_menu_has_dual_gutter(items, dual_pref) {
+        44.0
+    } else if solid_menu_has_left_gutter(items) {
+        30.0
+    } else {
+        12.0
+    }
+}
+
+fn solid_item_row_y(items: Vec<SolidMenuItem>, idx: u64, pop_y: f32, pad_y: f32, row_h: f32, sep_h: f32) -> f32 {
+    let y = pop_y + pad_y
+    for i in 0..idx {
+        y = y + row_h
+        if i + 1 < items.len() && items[i + 1].separator_before {
+            y = y + sep_h
+        }
+    }
+    y
+}
+
+fn solid_total_items_height(items: Vec<SolidMenuItem>, pad_y: f32, row_h: f32, sep_h: f32) -> f32 {
+    let full_h: f32 = pad_y * 2.0
+    for i in 0..items.len() {
+        if i > 0 && items[i].separator_before {
+            full_h = full_h + sep_h
+        }
+        full_h = full_h + row_h
+    }
+    full_h
+}
+
+pub fn compute_solid_menu_width(items: Vec<SolidMenuItem>, font_family: i32) -> f32 {
+    let lead_pad: f32 = solid_menu_leading_label_offset(items, true)
+    let max_w: f32 = 168.0
+    for i in 0..items.len() {
+        let lw = vitro_basic.text.measure_text_width_for(font_family, 1.12, items[i].label)
+        let rw: f32 = if items[i].has_submenu {
+            26.0
+        } else if items[i].shortcut.len() > 0 {
+            vitro_basic.text.measure_text_width_for(font_family, 0.96, items[i].shortcut) + 22.0
+        } else {
+            14.0
+        }
+        let row_w = lead_pad + lw + rw
+        if row_w > max_w {
+            max_w = row_w
+        }
+    }
+    clamp_sm_f32(max_w, 168.0, 340.0)
+}
+
+fn compute_solid_submenu_width(items: Vec<SolidMenuItem>, font_family: i32) -> f32 {
+    clamp_sm_f32(compute_solid_menu_width(items, font_family), 168.0, 280.0)
+}
+
+// Unified popover geometry shared between hit-testing & drawing (0px drift).
+pub fn solid_menu_popover_rect(m: SolidMenuState) -> (f32, f32, f32, f32) {
+    let t = clamp_sm_f32(m.open_spring.value, 0.0, 1.0)
+    let full_h = solid_total_items_height(m.items, m.popover_pad_y_px, m.row_height_px, m.separator_height_px)
+    let start_h = if m.trigger_h > 14.0 { m.trigger_h } else { 20.0 }
+    let h = start_h + (full_h - start_h) * t
+    let cfg_w = clamp_sm_f32(m.cfg.popover_width, SOLID_MENU_MIN_POPOVER_W, SOLID_MENU_MAX_POPOVER_W)
+    let target_w = if m.auto_fit_width {
+        max_sm_f32(cfg_w, compute_solid_menu_width(m.items, m.font_family))
+    } else {
+        cfg_w
+    }
+    let start_w = if m.trigger_w > target_w * 0.86 { m.trigger_w } else { target_w * 0.86 }
+    let w = start_w + (target_w - start_w) * t
+
+    let win_w = if m.last_win_w > 100.0 { m.last_win_w } else { 1280.0 }
+    let win_h = if m.last_win_h > 100.0 { m.last_win_h } else { 720.0 }
+    let margin = clamp_sm_f32(m.viewport_margin_px, 4.0, 24.0)
+
+    let anchor_right = if m.is_dot_trigger { !m.rtl } else { m.rtl }
+    let base_x = if anchor_right {
+        m.trigger_x + m.trigger_w - target_w
+    } else {
+        m.trigger_x
+    }
+    let clamped_x = clamp_sm_f32(base_x, margin, max_sm_f32(margin, win_w - target_w - margin))
+    let x = if anchor_right {
+        clamped_x + (target_w - w)
+    } else {
+        clamped_x
+    }
+
+    let below_bottom = m.trigger_y + m.trigger_h + 4.0 + full_h
+    let open_above = below_bottom > win_h - margin && (m.trigger_y - 4.0 - full_h) >= margin
+    let y = if open_above {
+        m.trigger_y + 4.0 - 8.0 * t - h
+    } else {
+        m.trigger_y + m.trigger_h - 4.0 + 8.0 * t
+    }
+    (x, y, w, h)
+}
+
+pub fn solid_submenu_popover_rect(m: SolidMenuState) -> (f32, f32, f32, f32) {
+    let (px, py, pw, _) = solid_menu_popover_rect(m)
+    let st = clamp_sm_f32(m.submenu_spring.value, 0.0, 1.0)
+    let p_idx = if m.submenu_parent_idx >= 0 && m.submenu_parent_idx < m.items.len().to_i32() { m.submenu_parent_idx.to_u64() } else { 0 }
+    let full_h = solid_total_items_height(m.submenu_items, m.popover_pad_y_px, m.row_height_px, m.separator_height_px)
+    let full_w = compute_solid_submenu_width(m.submenu_items, m.font_family)
+    let w = full_w * (0.86 + 0.14 * st)
+    let h = 24.0 + (full_h - 24.0) * st
+
+    let win_w = if m.last_win_w > 100.0 { m.last_win_w } else { 1280.0 }
+    let win_h = if m.last_win_h > 100.0 { m.last_win_h } else { 720.0 }
+    let margin = clamp_sm_f32(m.viewport_margin_px, 4.0, 24.0)
+
+    let open_left = if m.rtl {
+        (px - 2.0 - full_w) >= margin || (px + pw + 2.0 + full_w) > (win_w - margin)
+    } else {
+        (px + pw + 2.0 + full_w) > (win_w - margin) && (px - 2.0 - full_w) >= margin
+    }
+    let x = if open_left {
+        px - w + 2.0 - 4.0 * st
+    } else {
+        px + pw - 2.0 + 4.0 * st
+    }
+    let raw_y = solid_item_row_y(m.items, p_idx, py, m.popover_pad_y_px, m.row_height_px, m.separator_height_px) - m.popover_pad_y_px
+    let anchor_y = clamp_sm_f32(raw_y, margin, max_sm_f32(margin, win_h - full_h - margin))
+    (x, anchor_y, w, h)
+}
+
+pub fn solid_menu_damage_rect(m: SolidMenuState) -> (f32, f32, f32, f32) {
+    let focus_pad: f32 = if m.focus_spring.value > 0.01 { 4.0 } else { 0.0 }
+    let pad = clamp_sm_f32(m.damage_pad_px, 4.0, 32.0) + focus_pad
+    let min_x = m.trigger_x - pad
+    let min_y = m.trigger_y - pad
+    let max_x = m.trigger_x + m.trigger_w + pad
+    let max_y = m.trigger_y + m.trigger_h + pad
+    if m.open_spring.value > 0.02 {
+        let (px, py, pw, ph) = solid_menu_popover_rect(m)
+        min_x = min_sm_f32(min_x, px - pad)
+        min_y = min_sm_f32(min_y, py - pad)
+        max_x = max_sm_f32(max_x, px + pw + pad)
+        max_y = max_sm_f32(max_y, py + ph + pad)
+        if m.submenu_spring.value > 0.02 {
+            let (sx, sy, sw, sh) = solid_submenu_popover_rect(m)
+            min_x = min_sm_f32(min_x, sx - pad)
+            min_y = min_sm_f32(min_y, sy - pad)
+            max_x = max_sm_f32(max_x, sx + sw + pad)
+            max_y = max_sm_f32(max_y, sy + sh + pad)
+        }
+    }
+    (min_x, min_y, max_x - min_x, max_y - min_y)
+}
+
+fn next_enabled_solid_index(items: Vec<SolidMenuItem>, cur: i32, dir: i32) -> i32 {
+    let n = items.len().to_i32()
+    if n <= 0 { return -1 }
+    let idx = if cur < 0 { if dir > 0 { 0 } else { n - 1 } } else { (cur + dir + n) % n }
+    for _ in 0..n {
+        if !items[idx.to_u64()].disabled {
+            return idx
+        }
+        idx = (idx + dir + n) % n
+    }
+    -1
+}
+
+fn first_enabled_solid_index(items: Vec<SolidMenuItem>) -> i32 {
+    next_enabled_solid_index(items, -1, 1)
+}
+
+fn last_enabled_solid_index(items: Vec<SolidMenuItem>) -> i32 {
+    next_enabled_solid_index(items, -1, -1)
+}
+
+fn typeahead_enabled_solid_index(items: Vec<SolidMenuItem>, cur: i32, target_upper: i32) -> i32 {
+    let n = items.len().to_i32()
+    if n <= 0 { return -1 }
+    let start = if cur < 0 { 0 } else { (cur + 1) % n }
+    for step in 0..n {
+        let idx = (start + step) % n
+        let it = items[idx.to_u64()]
+        if !it.disabled && it.label.len() > 0 {
+            if ascii_upper_sm(it.label.byte(0).to_i32()) == target_upper {
+                return idx
+            }
+        }
+    }
+    -1
+}
+
+pub fn open_solid_menu(mut m: SolidMenuState) {
+    if m.disabled {
+        return
+    }
+    m.cfg.open = true
+    m.submenu_open = false
+    m.submenu_parent_idx = -1
+    m.submenu_grace_sec = 0.0
+    m.highlighted_index = first_enabled_solid_index(m.items)
+    if m.highlighted_index >= 0 {
+        m.highlight_spring.value = m.highlighted_index.to_f32()
+        m.highlight_spring.velocity = 0.0
+        vitro_basic.spring.retarget(mut m.highlight_spring, m.highlighted_index.to_f32())
+    }
+}
+
+pub fn dismiss_solid_menu(mut m: SolidMenuState) {
+    if m.cfg.open {
+        m.cfg.open = false
+        m.submenu_open = false
+        m.submenu_parent_idx = -1
+        m.submenu_grace_sec = 0.0
+        m.just_dismissed = true
+    }
+}
+
+fn open_solid_submenu_for(mut m: SolidMenuState, parent_idx: i32) {
+    m.submenu_open = true
+    m.submenu_parent_idx = parent_idx
+    m.submenu_grace_sec = 0.0
+    m.submenu_highlighted = first_enabled_solid_index(m.submenu_items)
+    if m.submenu_highlighted >= 0 {
+        m.submenu_highlight_spring.value = m.submenu_highlighted.to_f32()
+        m.submenu_highlight_spring.velocity = 0.0
+        vitro_basic.spring.retarget(mut m.submenu_highlight_spring, m.submenu_highlighted.to_f32())
+    }
+}
+
+pub fn update_solid_menu(
+    mut m: SolidMenuState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+) -> (bool, bool) {
+    let env_c = m.env
+    update_solid_menu_env(mut m, inp, ui_consumed, env_c)
+}
+
+pub fn update_solid_menu_env(
+    mut m: SolidMenuState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) -> (bool, bool) {
+    m.env = env
+    m.just_activated = false
+    m.just_dismissed = false
+    m.activated_index = -1
+    m.activated_id = ""
+    let changed = false
+    let consumed = false
+
+    if inp.window_width > 100 { m.last_win_w = inp.window_width.to_f32() }
+    if inp.window_height > 100 { m.last_win_h = inp.window_height.to_f32() }
+
+    // Accessibility-aware spring retuning (Reduce Motion -> critical damping, zero bounce)
+    let od = if m.use_custom_springs { m.open_duration } else { 0.24 }
+    let ob = if m.use_custom_springs { m.open_bounce } else { 0.16 }
+    let hd = if m.use_custom_springs { m.highlight_duration } else { 0.15 }
+    let hb = if m.use_custom_springs { m.highlight_bounce } else { 0.14 }
+    let sd = if m.use_custom_springs { m.submenu_duration } else { 0.20 }
+    let sb = if m.use_custom_springs { m.submenu_bounce } else { 0.14 }
+    let tpd = if m.use_custom_springs { m.trigger_press_duration } else { 0.18 }
+    let tpb = if m.use_custom_springs { m.trigger_press_bounce } else { 0.22 }
+    let thd = if m.use_custom_springs { m.trigger_hover_duration } else { 0.20 }
+    let cd = if m.use_custom_springs { m.chevron_duration } else { 0.22 }
+    let cb = if m.use_custom_springs { m.chevron_bounce } else { 0.14 }
+    let ipd = if m.use_custom_springs { m.item_press_duration } else { 0.16 }
+    let fd = if m.use_custom_springs { m.focus_duration } else { 0.26 }
+    let fb = if m.use_custom_springs { m.focus_bounce } else { 0.0 }
+
+    vitro_basic.spring.retune_accessible(mut m.open_spring, od, ob, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut m.highlight_spring, hd, hb, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut m.submenu_spring, sd, sb, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut m.submenu_highlight_spring, hd, hb, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut m.trigger_press_spring, tpd, tpb, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut m.trigger_hover_spring, thd, 0.12, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut m.chevron_spring, cd, cb, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut m.item_press_spring, ipd, 0.20, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut m.focus_spring, fd, fb, env.reduce_motion)
+
+    let in_trigger = !ui_consumed && !m.disabled &&
+        inp.mouse_x >= m.trigger_x && inp.mouse_x <= m.trigger_x + m.trigger_w &&
+        inp.mouse_y >= m.trigger_y && inp.mouse_y <= m.trigger_y + m.trigger_h
+    m.trigger_hovered = in_trigger
+
+    if m.disabled {
+        if m.cfg.open {
+            dismiss_solid_menu(mut m)
+            changed = true
+        }
+    }
+
+    // 1. Trigger click toggles menu open/close
+    if in_trigger && inp.mouse_just_pressed != 0 {
+        m.focused = true
+        if m.cfg.open {
+            dismiss_solid_menu(mut m)
+        } else {
+            open_solid_menu(mut m)
+        }
+        changed = true
+        consumed = true
+    }
+
+    // 1b. Keyboard open when trigger is Tab-focused and closed
+    if !m.disabled && !m.cfg.open && m.focused && !consumed && !ui_consumed {
+        if inp.key_enter != 0 || inp.key_activate != 0 || inp.key_down != 0 {
+            open_solid_menu(mut m)
+            changed = true
+            consumed = true
+        }
+    }
+
+    // 2. Popover + cascading submenu interaction when open
+    let item_pressed = false
+    if m.cfg.open && !consumed {
+        // 2a. Check live keyboard shortcuts for submenu items first, then main menu items
+        let sc_hit = false
+        if m.submenu_open {
+            for j in 0..m.submenu_items.len() {
+                if !m.submenu_items[j].disabled && solid_menu_shortcut_matches(m.submenu_items[j].shortcut, inp) {
+                    m.activated_index = m.submenu_parent_idx
+                    m.activated_id = m.submenu_items[j].id.clone()
+                    m.just_activated = true
+                    m.cfg.open = false
+                    m.submenu_open = false
+                    m.submenu_grace_sec = 0.0
+                    changed = true
+                    consumed = true
+                    sc_hit = true
+                    break
+                }
+            }
+        }
+        if !sc_hit {
+            for i in 0..m.items.len() {
+                if !m.items[i].disabled && !m.items[i].has_submenu && solid_menu_shortcut_matches(m.items[i].shortcut, inp) {
+                    m.cfg.selected_index = i.to_i32()
+                    m.activated_index = i.to_i32()
+                    m.activated_id = m.items[i].id.clone()
+                    m.just_activated = true
+                    m.cfg.open = false
+                    m.submenu_open = false
+                    m.submenu_grace_sec = 0.0
+                    changed = true
+                    consumed = true
+                    sc_hit = true
+                    break
+                }
+            }
+        }
+
+        let key_open_sub = if m.rtl { inp.key_left != 0 } else { inp.key_right != 0 }
+        let key_close_sub = if m.rtl { inp.key_right != 0 } else { inp.key_left != 0 }
+
+        // 2b. Tab dismisses open popover cleanly without trapping focus traversal
+        if !sc_hit && inp.key_tab != 0 {
+            dismiss_solid_menu(mut m)
+            changed = true
+        } else if !sc_hit && inp.key_escape != 0 {
+            if m.submenu_open {
+                m.submenu_open = false
+                m.submenu_parent_idx = -1
+                m.submenu_grace_sec = 0.0
+            } else {
+                dismiss_solid_menu(mut m)
+            }
+            changed = true
+            consumed = true
+        } else if !sc_hit && m.submenu_open && key_close_sub {
+            m.submenu_open = false
+            m.submenu_parent_idx = -1
+            m.submenu_grace_sec = 0.0
+            consumed = true
+        } else if !sc_hit && key_open_sub && !m.submenu_open {
+            if m.highlighted_index >= 0 && m.highlighted_index < m.items.len().to_i32() {
+                let hi = m.highlighted_index.to_u64()
+                if m.items[hi].has_submenu && !m.items[hi].disabled && m.submenu_items.len() > 0 {
+                    open_solid_submenu_for(mut m, m.highlighted_index)
+                    consumed = true
+                }
+            }
+        } else if !sc_hit && inp.key_home != 0 {
+            if m.submenu_open {
+                let first = first_enabled_solid_index(m.submenu_items)
+                if first >= 0 {
+                    m.submenu_highlighted = first
+                    vitro_basic.spring.retarget(mut m.submenu_highlight_spring, first.to_f32())
+                }
+            } else {
+                let first = first_enabled_solid_index(m.items)
+                if first >= 0 {
+                    m.highlighted_index = first
+                    vitro_basic.spring.retarget(mut m.highlight_spring, first.to_f32())
+                }
+            }
+            consumed = true
+        } else if !sc_hit && inp.key_end != 0 {
+            if m.submenu_open {
+                let last = last_enabled_solid_index(m.submenu_items)
+                if last >= 0 {
+                    m.submenu_highlighted = last
+                    vitro_basic.spring.retarget(mut m.submenu_highlight_spring, last.to_f32())
+                }
+            } else {
+                let last = last_enabled_solid_index(m.items)
+                if last >= 0 {
+                    m.highlighted_index = last
+                    vitro_basic.spring.retarget(mut m.highlight_spring, last.to_f32())
+                }
+            }
+            consumed = true
+        } else if !sc_hit && inp.key_down != 0 {
+            if m.submenu_open {
+                let nxt = next_enabled_solid_index(m.submenu_items, m.submenu_highlighted, 1)
+                if nxt >= 0 {
+                    m.submenu_highlighted = nxt
+                    vitro_basic.spring.retarget(mut m.submenu_highlight_spring, nxt.to_f32())
+                }
+            } else {
+                let nxt = next_enabled_solid_index(m.items, m.highlighted_index, 1)
+                if nxt >= 0 {
+                    m.highlighted_index = nxt
+                    vitro_basic.spring.retarget(mut m.highlight_spring, nxt.to_f32())
+                }
+            }
+            consumed = true
+        } else if !sc_hit && inp.key_up != 0 {
+            if m.submenu_open {
+                let nxt = next_enabled_solid_index(m.submenu_items, m.submenu_highlighted, -1)
+                if nxt >= 0 {
+                    m.submenu_highlighted = nxt
+                    vitro_basic.spring.retarget(mut m.submenu_highlight_spring, nxt.to_f32())
+                }
+            } else {
+                let nxt = next_enabled_solid_index(m.items, m.highlighted_index, -1)
+                if nxt >= 0 {
+                    m.highlighted_index = nxt
+                    vitro_basic.spring.retarget(mut m.highlight_spring, nxt.to_f32())
+                }
+            }
+            consumed = true
+        } else if !sc_hit && (inp.key_enter != 0 || inp.key_activate != 0) {
+            if m.submenu_open && m.submenu_highlighted >= 0 && m.submenu_highlighted < m.submenu_items.len().to_i32() {
+                let si = m.submenu_highlighted.to_u64()
+                if !m.submenu_items[si].disabled {
+                    m.activated_index = m.submenu_parent_idx
+                    m.activated_id = m.submenu_items[si].id.clone()
+                    m.just_activated = true
+                    m.cfg.open = false
+                    m.submenu_open = false
+                    m.submenu_grace_sec = 0.0
+                    changed = true
+                    consumed = true
+                }
+            } else if m.highlighted_index >= 0 && m.highlighted_index < m.items.len().to_i32() {
+                let hi = m.highlighted_index.to_u64()
+                if !m.items[hi].disabled {
+                    if m.items[hi].has_submenu && m.submenu_items.len() > 0 {
+                        open_solid_submenu_for(mut m, m.highlighted_index)
+                        consumed = true
+                    } else {
+                        m.cfg.selected_index = m.highlighted_index
+                        m.activated_index = m.highlighted_index
+                        m.activated_id = m.items[hi].id.clone()
+                        m.just_activated = true
+                        m.cfg.open = false
+                        m.submenu_open = false
+                        m.submenu_grace_sec = 0.0
+                        changed = true
+                        consumed = true
+                    }
+                }
+            }
+        } else if !sc_hit && inp.key_ctrl == 0 && inp.char_count > 0 {
+            let ch_u = ascii_upper_sm(inp.char_0)
+            if ch_u >= 48 && ch_u <= 90 {
+                if m.submenu_open {
+                    let hit = typeahead_enabled_solid_index(m.submenu_items, m.submenu_highlighted, ch_u)
+                    if hit >= 0 {
+                        m.submenu_highlighted = hit
+                        vitro_basic.spring.retarget(mut m.submenu_highlight_spring, hit.to_f32())
+                        consumed = true
+                    }
+                } else {
+                    let hit = typeahead_enabled_solid_index(m.items, m.highlighted_index, ch_u)
+                    if hit >= 0 {
+                        m.highlighted_index = hit
+                        vitro_basic.spring.retarget(mut m.highlight_spring, hit.to_f32())
+                        consumed = true
+                    }
+                }
+            }
+        }
+
+        // 2c. Pointer hover & click inside popover / submenu
+        if !consumed && m.cfg.open {
+            let (px, py, pw, ph) = solid_menu_popover_rect(m)
+            let in_pop = !ui_consumed &&
+                inp.mouse_x >= px && inp.mouse_x <= px + pw &&
+                inp.mouse_y >= py && inp.mouse_y <= py + ph
+
+            let in_sub = false
+            if m.submenu_open {
+                let (sx, sy, sw, sh) = solid_submenu_popover_rect(m)
+                in_sub = !ui_consumed &&
+                    inp.mouse_x >= sx && inp.mouse_x <= sx + sw &&
+                    inp.mouse_y >= sy && inp.mouse_y <= sy + sh
+                if in_sub {
+                    m.submenu_grace_sec = 0.0
+                    for j in 0..m.submenu_items.len() {
+                        let sry = solid_item_row_y(m.submenu_items, j, sy, m.popover_pad_y_px, m.row_height_px, m.separator_height_px)
+                        if inp.mouse_y >= sry && inp.mouse_y < sry + m.row_height_px && !m.submenu_items[j].disabled {
+                            m.submenu_highlighted = j.to_i32()
+                            vitro_basic.spring.retarget(mut m.submenu_highlight_spring, j.to_f32())
+                            if inp.mouse_down != 0 { item_pressed = true }
+                            if inp.mouse_just_pressed != 0 {
+                                m.activated_index = m.submenu_parent_idx
+                                m.activated_id = m.submenu_items[j].id.clone()
+                                m.just_activated = true
+                                m.cfg.open = false
+                                m.submenu_open = false
+                                m.submenu_grace_sec = 0.0
+                                changed = true
+                                consumed = true
+                            }
+                        }
+                    }
+                    if inp.mouse_just_pressed != 0 { consumed = true }
+                }
+            }
+
+            if !in_sub && in_pop {
+                let hovered_submenu_parent = false
+                for i in 0..m.items.len() {
+                    let ry = solid_item_row_y(m.items, i, py, m.popover_pad_y_px, m.row_height_px, m.separator_height_px)
+                    if inp.mouse_y >= ry && inp.mouse_y < ry + m.row_height_px && !m.items[i].disabled {
+                        m.highlighted_index = i.to_i32()
+                        vitro_basic.spring.retarget(mut m.highlight_spring, i.to_f32())
+                        if inp.mouse_down != 0 { item_pressed = true }
+                        if m.items[i].has_submenu && m.submenu_items.len() > 0 {
+                            hovered_submenu_parent = true
+                            m.submenu_grace_sec = 0.0
+                            if !m.submenu_open || m.submenu_parent_idx != i.to_i32() {
+                                open_solid_submenu_for(mut m, i.to_i32())
+                            }
+                        } else if m.submenu_open {
+                            if m.submenu_grace_sec <= 0.0 {
+                                m.submenu_grace_sec = clamp_sm_f32(m.submenu_grace_limit_sec, 0.05, 0.50)
+                            } else {
+                                m.submenu_grace_sec = m.submenu_grace_sec - inp.dt_sec
+                                if m.submenu_grace_sec <= 0.0 {
+                                    m.submenu_open = false
+                                    m.submenu_parent_idx = -1
+                                    m.submenu_grace_sec = 0.0
+                                }
+                            }
+                        }
+                        if inp.mouse_just_pressed != 0 {
+                            if m.items[i].has_submenu && m.submenu_items.len() > 0 {
+                                open_solid_submenu_for(mut m, i.to_i32())
+                                consumed = true
+                            } else {
+                                m.cfg.selected_index = i.to_i32()
+                                m.activated_index = i.to_i32()
+                                m.activated_id = m.items[i].id.clone()
+                                m.just_activated = true
+                                m.cfg.open = false
+                                m.submenu_open = false
+                                m.submenu_grace_sec = 0.0
+                                changed = true
+                                consumed = true
+                            }
+                        }
+                    }
+                }
+                if hovered_submenu_parent {
+                    m.submenu_grace_sec = 0.0
+                }
+                if inp.mouse_just_pressed != 0 { consumed = true }
+            } else if !in_sub && inp.mouse_just_pressed != 0 && !in_trigger {
+                dismiss_solid_menu(mut m)
+                changed = true
+            }
+        }
+    }
+
+    vitro_basic.spring.retarget(mut m.open_spring, if m.cfg.open { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut m.submenu_spring, if m.cfg.open && m.submenu_open { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut m.trigger_press_spring, if in_trigger && inp.mouse_down != 0 { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut m.trigger_hover_spring, if in_trigger { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut m.chevron_spring, if m.cfg.open { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut m.item_press_spring, if item_pressed { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut m.focus_spring, if m.focused && !m.disabled { 1.0 } else { 0.0 })
+
+    vitro_basic.spring.step(mut m.open_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut m.highlight_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut m.submenu_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut m.submenu_highlight_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut m.trigger_press_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut m.trigger_hover_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut m.chevron_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut m.item_press_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut m.focus_spring, inp.dt_sec)
+
+    (changed, consumed)
+}
+
+fn push_solid_menu_bar(x: f32, y: f32, w: f32, h: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: x, y: y, w: w, h: h, radius: if w < h { w * 0.5 } else { h * 0.5 },
+        r: r, g: g, b: b, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+fn draw_solid_checkmark(cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    push_solid_menu_bar(cx - 4.0, cy + 0.0, 1.5, 1.5, r, g, b, a)
+    push_solid_menu_bar(cx - 3.0, cy + 1.0, 1.5, 1.5, r, g, b, a)
+    push_solid_menu_bar(cx - 2.0, cy + 2.0, 1.6, 1.6, r, g, b, a)
+    push_solid_menu_bar(cx - 0.9, cy + 0.9, 1.5, 1.5, r, g, b, a)
+    push_solid_menu_bar(cx + 0.2, cy - 0.2, 1.5, 1.5, r, g, b, a)
+    push_solid_menu_bar(cx + 1.3, cy - 1.3, 1.5, 1.5, r, g, b, a)
+    push_solid_menu_bar(cx + 2.4, cy - 2.4, 1.5, 1.5, r, g, b, a)
+    push_solid_menu_bar(cx + 3.4, cy - 3.4, 1.5, 1.5, r, g, b, a)
+}
+
+fn draw_solid_chevron_down(cx: f32, cy: f32, flip_t: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    let dir: f32 = 1.0 - 2.0 * clamp_sm_f32(flip_t, 0.0, 1.0)
+    push_solid_menu_bar(cx - 3.6, cy - 1.4 * dir, 1.5, 1.5, r, g, b, a)
+    push_solid_menu_bar(cx - 2.6, cy - 0.4 * dir, 1.5, 1.5, r, g, b, a)
+    push_solid_menu_bar(cx - 1.6, cy + 0.5 * dir, 1.5, 1.5, r, g, b, a)
+    push_solid_menu_bar(cx - 0.7, cy + 1.3 * dir, 1.5, 1.5, r, g, b, a)
+    push_solid_menu_bar(cx + 0.2, cy + 0.5 * dir, 1.5, 1.5, r, g, b, a)
+    push_solid_menu_bar(cx + 1.2, cy - 0.4 * dir, 1.5, 1.5, r, g, b, a)
+    push_solid_menu_bar(cx + 2.2, cy - 1.4 * dir, 1.5, 1.5, r, g, b, a)
+}
+
+fn draw_solid_chevron_right(cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    push_solid_menu_bar(cx - 1.8, cy - 3.4, 1.4, 1.4, r, g, b, a)
+    push_solid_menu_bar(cx - 0.9, cy - 2.4, 1.4, 1.4, r, g, b, a)
+    push_solid_menu_bar(cx + 0.0, cy - 1.5, 1.4, 1.4, r, g, b, a)
+    push_solid_menu_bar(cx + 0.9, cy - 0.7, 1.4, 1.4, r, g, b, a)
+    push_solid_menu_bar(cx + 0.0, cy + 0.2, 1.4, 1.4, r, g, b, a)
+    push_solid_menu_bar(cx - 0.9, cy + 1.1, 1.4, 1.4, r, g, b, a)
+    push_solid_menu_bar(cx - 1.8, cy + 2.0, 1.4, 1.4, r, g, b, a)
+}
+
+fn draw_solid_chevron_left(cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    push_solid_menu_bar(cx + 1.4, cy - 3.4, 1.4, 1.4, r, g, b, a)
+    push_solid_menu_bar(cx + 0.5, cy - 2.4, 1.4, 1.4, r, g, b, a)
+    push_solid_menu_bar(cx - 0.4, cy - 1.5, 1.4, 1.4, r, g, b, a)
+    push_solid_menu_bar(cx - 1.3, cy - 0.7, 1.4, 1.4, r, g, b, a)
+    push_solid_menu_bar(cx - 0.4, cy + 0.2, 1.4, 1.4, r, g, b, a)
+    push_solid_menu_bar(cx + 0.5, cy + 1.1, 1.4, 1.4, r, g, b, a)
+    push_solid_menu_bar(cx + 1.4, cy + 2.0, 1.4, 1.4, r, g, b, a)
+}
+
+// Shared 13-glyph SF-style vector icon set (1:1 parity with SolidToolbar overflow items)
+fn draw_solid_menu_vector_icon(tag: str, cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    if tag == "+" {
+        push_solid_menu_bar(cx - 4.2, cy - 0.75, 8.4, 1.5, r, g, b, a)
+        push_solid_menu_bar(cx - 0.75, cy - 4.2, 1.5, 8.4, r, g, b, a)
+    } else if tag == "#" {
+        push_solid_menu_bar(cx - 4.0, cy - 4.0, 3.3, 3.3, r, g, b, a)
+        push_solid_menu_bar(cx + 0.7, cy - 4.0, 3.3, 3.3, r, g, b, a)
+        push_solid_menu_bar(cx - 4.0, cy + 0.7, 3.3, 3.3, r, g, b, a)
+        push_solid_menu_bar(cx + 0.7, cy + 0.7, 3.3, 3.3, r, g, b, a)
+    } else if tag == ">" || tag == "^" || tag == "S" || tag == "E" {
+        push_solid_menu_bar(cx - 4.2, cy - 0.4, 1.4, 4.8, r, g, b, a)
+        push_solid_menu_bar(cx + 2.8, cy - 0.4, 1.4, 4.8, r, g, b, a)
+        push_solid_menu_bar(cx - 4.2, cy + 3.0, 8.4, 1.4, r, g, b, a)
+        push_solid_menu_bar(cx - 0.7, cy - 4.4, 1.4, 5.4, r, g, b, a)
+        push_solid_menu_bar(cx - 2.3, cy - 3.0, 1.4, 1.4, r, g, b, a)
+        push_solid_menu_bar(cx - 1.5, cy - 3.8, 1.4, 1.4, r, g, b, a)
+        push_solid_menu_bar(cx + 0.1, cy - 3.8, 1.4, 1.4, r, g, b, a)
+        push_solid_menu_bar(cx + 0.9, cy - 3.0, 1.4, 1.4, r, g, b, a)
+    } else if tag == "0" || tag == "R" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.0, y: cy - 4.0, w: 8.0, h: 8.0, radius: 4.0,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.4, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_solid_menu_bar(cx + 1.5, cy - 4.4, 2.8, 1.4, r, g, b, a)
+        push_solid_menu_bar(cx + 2.9, cy - 4.4, 1.4, 2.8, r, g, b, a)
+    } else if tag == "?" || tag == "Q" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.4, y: cy - 4.4, w: 6.4, h: 6.4, radius: 3.2,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.4, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_solid_menu_bar(cx + 1.1, cy + 1.1, 1.5, 1.5, r, g, b, a)
+        push_solid_menu_bar(cx + 2.0, cy + 2.0, 1.5, 1.5, r, g, b, a)
+        push_solid_menu_bar(cx + 2.9, cy + 2.9, 1.5, 1.5, r, g, b, a)
+    } else if tag == "-" || tag == "A" {
+        push_solid_menu_bar(cx - 4.5, cy - 4.0, 9.0, 1.8, r, g, b, a)
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 3.8, y: cy - 1.6, w: 7.6, h: 5.6, radius: 1.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_solid_menu_bar(cx - 1.6, cy + 0.4, 3.2, 1.2, r, g, b, a * 0.85)
+    } else if tag == "V" {
+        push_solid_menu_bar(cx - 3.2, cy - 4.2, 1.8, 8.4, r, g, b, a)
+        push_solid_menu_bar(cx - 1.6, cy - 2.8, 1.8, 6.0, r, g, b, a)
+        push_solid_menu_bar(cx + 0.0, cy - 1.4, 1.8, 4.0, r, g, b, a)
+        push_solid_menu_bar(cx + 1.5, cy + 0.0, 1.6, 2.2, r, g, b, a)
+        push_solid_menu_bar(cx - 0.6, cy + 2.4, 1.5, 2.2, r, g, b, a)
+    } else if tag == "G" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.4, y: cy - 4.2, w: 6.2, h: 6.2, radius: 1.8,
+            r: r, g: g, b: b, a: a * 0.28,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 1.4, y: cy - 1.4, w: 6.0, h: 6.0, radius: 1.8,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if tag == "O" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.4, y: cy - 4.4, w: 8.8, h: 8.8, radius: 4.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.4, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_solid_menu_bar(cx - 1.6, cy - 1.6, 3.2, 3.2, r, g, b, a * 0.88)
+    } else if tag == "!" || tag == "X" || tag == "trash" {
+        push_solid_menu_bar(cx - 1.5, cy - 4.5, 3.0, 1.2, r, g, b, a)
+        push_solid_menu_bar(cx - 4.2, cy - 3.0, 8.4, 1.3, r, g, b, a)
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 3.4, y: cy - 1.4, w: 6.8, h: 5.8, radius: 1.2,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_solid_menu_bar(cx - 1.3, cy + 0.0, 1.0, 3.0, r, g, b, a * 0.85)
+        push_solid_menu_bar(cx + 0.4, cy + 0.0, 1.0, 3.0, r, g, b, a * 0.85)
+    } else if tag == "C" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.2, y: cy - 4.2, w: 5.4, h: 6.6, radius: 1.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.25, br: r, bg: g, bb: b, ba: a * 0.78, _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 1.4, y: cy - 2.0, w: 5.4, h: 6.6, radius: 1.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if tag == "D" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 3.6, y: cy - 4.4, w: 7.2, h: 8.8, radius: 1.6,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_solid_menu_bar(cx - 1.8, cy - 1.2, 3.6, 1.2, r, g, b, a * 0.85)
+        push_solid_menu_bar(cx - 1.8, cy + 1.0, 2.6, 1.2, r, g, b, a * 0.85)
+    } else if tag == "*" {
+        push_solid_menu_bar(cx - 4.2, cy - 3.0, 8.4, 1.2, r, g, b, a * 0.85)
+        push_solid_menu_bar(cx - 2.2, cy - 3.8, 2.4, 2.8, r, g, b, a)
+        push_solid_menu_bar(cx - 4.2, cy - 0.6, 8.4, 1.2, r, g, b, a * 0.85)
+        push_solid_menu_bar(cx + 0.6, cy - 1.4, 2.4, 2.8, r, g, b, a)
+        push_solid_menu_bar(cx - 4.2, cy + 1.8, 8.4, 1.2, r, g, b, a * 0.85)
+        push_solid_menu_bar(cx - 1.2, cy + 1.0, 2.4, 2.8, r, g, b, a)
+    } else {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 3.5, y: cy - 3.5, w: 7.0, h: 7.0, radius: 3.5,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.4, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+fn draw_solid_menu_panel(
+    m: SolidMenuState,
+    items: Vec<SolidMenuItem>,
+    px: f32,
+    py: f32,
+    pw: f32,
+    ph: f32,
+    open_t: f32,
+    highlighted_index: i32,
+    highlight_spring_val: f32,
+    item_press_v: f32,
+    tokens: vitro_solid.solid_tokens_active.SolidMenuTokens,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    let rad = clamp_sm_f32(m.outer_radius_px, 6.0, 24.0)
+    let inset = clamp_sm_f32(m.highlight_inset_px, 2.0, 10.0)
+    let hi_rad = max_sm_f32(rad - inset, 4.0)
+
+    // 1. Two-layer Sequoia floating elevation + contact shadow
+    if m.solid_enabled && m.shadow_enabled {
+        vitro_solid.solid_material.push_solid_shadow_tuned(
+            px, py, pw, ph, rad,
+            0.35 * open_t, 0.0, false, env,
+            true,
+            m.shadow_ambient_opacity * 1.45 * open_t,
+            m.shadow_ambient_spread_px * 1.5,
+            m.shadow_ambient_offset_y_px * 1.6,
+            m.shadow_contact_opacity * 1.2 * open_t,
+            m.shadow_contact_offset_y_px * 1.1,
+        )
+    }
+
+    // 2. 100% Opaque macOS Sequoia menu popover shell + hairline border + subtle top inner highlight
+    if m.solid_enabled {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: px, y: py, w: pw, h: ph, radius: rad,
+            r: tokens.pop_r, g: tokens.pop_g, b: tokens.pop_b, a: tokens.pop_a * open_t,
+            border_px: tokens.pop_border_px,
+            br: tokens.pop_border_r, bg: tokens.pop_border_g, bb: tokens.pop_border_b, ba: tokens.pop_border_a * open_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if tokens.pop_top_highlight_a > 0.004 && pw > 20.0 {
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: px + rad * 0.5,
+                y: py + 1.0,
+                w: max_sm_f32(pw - rad, 2.0),
+                h: 1.0,
+                radius: 0.5,
+                r: 1.0, g: 1.0, b: 1.0, a: tokens.pop_top_highlight_a * open_t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    if open_t > 0.25 && items.len() > 0 {
+        let ta = clamp_sm_f32((open_t - 0.25) / 0.75, 0.0, 1.0)
+        let item_scale = clamp_sm_f32(m.item_label_scale, 0.70, 2.0)
+        let sc_scale = clamp_sm_f32(m.shortcut_scale, 0.70, 1.6)
+        let item_cap = vitro_basic.text.text_cap_height_for(m.font_family, item_scale)
+        let sc_cap = vitro_basic.text.text_cap_height_for(m.font_family, sc_scale)
+        let item_opt_y = vitro_basic.text.text_optical_y_offset_for(m.font_family, item_scale)
+        let sc_opt_y = vitro_basic.text.text_optical_y_offset_for(m.font_family, sc_scale)
+
+        let dual_gutter = solid_menu_has_dual_gutter(items, m.dual_gutter_pref)
+        let lead_off = solid_menu_leading_label_offset(items, m.dual_gutter_pref)
+
+        // 3. Spring-sliding opaque Sequoia concentric highlight bar (System Blue/custom accent or Destructive Red)
+        if highlighted_index >= 0 && highlighted_index < items.len().to_i32() {
+            let hi_f = clamp_sm_f32(highlight_spring_val, 0.0, (items.len() - 1).to_f32())
+            let base_i = hi_f.to_i64().to_u64()
+            let next_i = if base_i + 1 < items.len() { base_i + 1 } else { base_i }
+            let frac = hi_f - base_i.to_f32()
+            let y0 = solid_item_row_y(items, base_i, py, m.popover_pad_y_px, m.row_height_px, m.separator_height_px)
+            let y1 = solid_item_row_y(items, next_i, py, m.popover_pad_y_px, m.row_height_px, m.separator_height_px)
+            let hy = y0 + (y1 - y0) * frac
+            let hi_dest = is_destructive_solid_menu_item(items[highlighted_index.to_u64()])
+            let press_dim = 1.0 - clamp_sm_f32(item_press_v, 0.0, 1.0) * 0.12
+            let hr = (if hi_dest { tokens.dest_hi_r } else { tokens.row_hi_r }) * press_dim
+            let hg = (if hi_dest { tokens.dest_hi_g } else { tokens.row_hi_g }) * press_dim
+            let hb = (if hi_dest { tokens.dest_hi_b } else { tokens.row_hi_b }) * press_dim
+            let hx = px + inset
+            let hw = max_sm_f32(pw - inset * 2.0, 4.0)
+            let hh = max_sm_f32(m.row_height_px - 2.0, 12.0)
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: hx, y: hy + 1.0, w: hw, h: hh, radius: hi_rad,
+                r: hr, g: hg, b: hb, a: tokens.row_hi_a * ta,
+                border_px: if env.increase_contrast { 1.5 } else { 0.8 },
+                br: tokens.row_hi_border_r, bg: tokens.row_hi_border_g, bb: tokens.row_hi_border_b, ba: tokens.row_hi_border_a * ta,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+
+        // 4. Items, hairline dividers, leading gutter, truncated labels, shortcuts & submenu chevrons
+        for i in 0..items.len() {
+            let it = items[i]
+            let ry = solid_item_row_y(items, i, py, m.popover_pad_y_px, m.row_height_px, m.separator_height_px)
+            let is_hi = highlighted_index == i.to_i32()
+            let is_dest = is_destructive_solid_menu_item(it)
+
+            if i > 0 && it.separator_before {
+                vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                    x: px + 14.0, y: ry - m.separator_height_px * 0.55, w: max_sm_f32(pw - 28.0, 4.0), h: 1.0, radius: 0.5,
+                    r: tokens.divider_r, g: tokens.divider_g, b: tokens.divider_b, a: tokens.divider_a * ta,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+
+            let a_mul: f32 = if it.disabled { 0.38 } else { 0.98 }
+            let ty = ry + (m.row_height_px - item_cap) * 0.5 + item_opt_y
+            let row_cy = ry + m.row_height_px * 0.5
+
+            let tr: f32 = if is_hi { tokens.row_hi_fg_r } else if is_dest { tokens.dest_fg_r } else { tokens.item_fg_r }
+            let tg: f32 = if is_hi { tokens.row_hi_fg_g } else if is_dest { tokens.dest_fg_g } else { tokens.item_fg_g }
+            let tb: f32 = if is_hi { tokens.row_hi_fg_b } else if is_dest { tokens.dest_fg_b } else { tokens.item_fg_b }
+
+            let ic_a: f32 = if is_hi { 0.98 } else if is_dest { 0.95 } else { 0.86 }
+            if dual_gutter {
+                let ck_x = if m.rtl { px + pw - 13.0 } else { px + 13.0 }
+                let ic_x = if m.rtl { px + pw - 29.0 } else { px + 29.0 }
+                if it.checked {
+                    draw_solid_checkmark(ck_x, row_cy, tr, tg, tb, a_mul * ta)
+                }
+                if it.icon.len() > 0 {
+                    draw_solid_menu_vector_icon(it.icon, ic_x, row_cy, tr, tg, tb, ic_a * a_mul * ta)
+                }
+            } else {
+                let gx = if m.rtl { px + pw - 16.0 } else { px + 16.0 }
+                if it.checked {
+                    draw_solid_checkmark(gx, row_cy, tr, tg, tb, a_mul * ta)
+                } else if it.icon.len() > 0 {
+                    draw_solid_menu_vector_icon(it.icon, gx, row_cy, tr, tg, tb, ic_a * a_mul * ta)
+                }
+            }
+
+            let trail_reserved: f32 = 12.0
+            let sc_w: f32 = 0.0
+            if it.has_submenu {
+                trail_reserved = 26.0
+            } else if m.show_shortcuts && it.shortcut.len() > 0 {
+                sc_w = vitro_basic.text.measure_text_width_for(m.font_family, sc_scale, it.shortcut)
+                trail_reserved = sc_w + 22.0
+            }
+            let max_lbl_w = max_sm_f32(pw - lead_off - trail_reserved, 24.0)
+            let drawn_label = vitro_basic.text.truncate_text_for(m.font_family, item_scale, it.label, max_lbl_w)
+            let drawn_lbl_w = vitro_basic.text.measure_text_width_for(m.font_family, item_scale, drawn_label)
+            let lbl_x = if m.rtl { px + pw - lead_off - drawn_lbl_w } else { px + lead_off }
+            vitro_host.host.draw_text(lbl_x, ty, item_scale, drawn_label, tr, tg, tb, a_mul * ta)
+
+            if it.has_submenu {
+                let ch_r: f32 = if is_hi { tokens.row_hi_fg_r } else { tokens.sec_fg_r }
+                let ch_g: f32 = if is_hi { tokens.row_hi_fg_g } else { tokens.sec_fg_g }
+                let ch_b: f32 = if is_hi { tokens.row_hi_fg_b } else { tokens.sec_fg_b }
+                let ch_a: f32 = (if is_hi { 0.96 } else { 0.72 }) * a_mul * ta
+                if m.rtl {
+                    draw_solid_chevron_left(px + 15.0, row_cy, ch_r, ch_g, ch_b, ch_a)
+                } else {
+                    draw_solid_chevron_right(px + pw - 15.0, row_cy, ch_r, ch_g, ch_b, ch_a)
+                }
+            } else if m.show_shortcuts && it.shortcut.len() > 0 {
+                let sc_r: f32 = if is_hi { tokens.row_hi_fg_r } else { tokens.sec_fg_r }
+                let sc_g: f32 = if is_hi { tokens.row_hi_fg_g } else { tokens.sec_fg_g }
+                let sc_b: f32 = if is_hi { tokens.row_hi_fg_b } else { tokens.sec_fg_b }
+                let sc_a: f32 = (if is_hi { 0.92 } else if env.increase_contrast { 0.88 } else { 0.64 }) * a_mul * ta
+                let sc_y = ry + (m.row_height_px - sc_cap) * 0.5 + sc_opt_y
+                let sc_x = if m.rtl { px + 12.0 } else { px + pw - 12.0 - sc_w }
+                vitro_host.host.draw_text(sc_x, sc_y, sc_scale, it.shortcut, sc_r, sc_g, sc_b, sc_a)
+            }
+        }
+    }
+}
+
+pub fn draw_solid_menu(
+    m: SolidMenuState,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_solid_menu_env(m, m.env, mut reg)
+}
+
+pub fn draw_solid_menu_env(
+    m: SolidMenuState,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    vitro_basic.hit_test.register_node(mut reg, m.id, "SolidMenu", m.trigger_x, m.trigger_y, m.trigger_w, m.trigger_h)
+
+    let tokens = vitro_solid.solid_tokens_active.resolve_solid_menu_tokens(
+        m.cfg.solid_variant,
+        m.use_custom_tint,
+        m.custom_tint_r,
+        m.custom_tint_g,
+        m.custom_tint_b,
+        m.cfg.border_width_px,
+        m.cfg.border_opacity,
+        m.cfg.top_highlight_alpha,
+        m.disabled,
+        env,
+    )
+
+    let open_t = clamp_sm_f32(m.open_spring.value, 0.0, 1.0)
+    let tp = clamp_sm_f32(m.trigger_press_spring.value, 0.0, 1.0)
+    let thov = clamp_sm_f32(m.trigger_hover_spring.value, 0.0, 1.0)
+    let foc = clamp_sm_f32(m.focus_spring.value, 0.0, 1.0)
+    let trig_rad = m.trigger_h * 0.5
+    let is_prom = m.cfg.solid_variant == vitro_solid.solid_tokens_active.SOLID_MENU_PROMINENT
+
+    // 1. Two-layer Sequoia trigger shadow (vibrancy-free)
+    if m.solid_enabled && m.shadow_enabled && tokens.trig_has_shadow {
+        vitro_solid.solid_material.push_solid_shadow_tuned(
+            m.trigger_x, m.trigger_y, m.trigger_w, m.trigger_h, trig_rad,
+            thov, tp, m.disabled, env,
+            true,
+            m.shadow_ambient_opacity,
+            m.shadow_ambient_spread_px,
+            m.shadow_ambient_offset_y_px,
+            m.shadow_contact_opacity,
+            m.shadow_contact_offset_y_px,
+        )
+    }
+
+    // 2. 100% Opaque Sequoia trigger body + 1px hairline border + top inner highlight + hover/open/press wash
+    if m.solid_enabled {
+        if tokens.trig_a > 0.004 || (tokens.trig_border_px > 0.0 && tokens.trig_border_a > 0.004) {
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: m.trigger_x, y: m.trigger_y, w: m.trigger_w, h: m.trigger_h, radius: trig_rad,
+                r: tokens.trig_r, g: tokens.trig_g, b: tokens.trig_b, a: tokens.trig_a,
+                border_px: tokens.trig_border_px,
+                br: tokens.trig_border_r, bg: tokens.trig_border_g, bb: tokens.trig_border_b, ba: tokens.trig_border_a,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        if tokens.trig_top_highlight_a > 0.004 && m.trigger_w > 18.0 && !m.disabled {
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: m.trigger_x + trig_rad * 0.45,
+                y: m.trigger_y + 1.0,
+                w: max_sm_f32(m.trigger_w - trig_rad * 0.9, 2.0),
+                h: 1.0,
+                radius: 0.5,
+                r: 1.0, g: 1.0, b: 1.0, a: tokens.trig_top_highlight_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        if !m.disabled {
+            if tp > 0.02 {
+                vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                    x: m.trigger_x + 1.0, y: m.trigger_y + 1.0,
+                    w: max_sm_f32(m.trigger_w - 2.0, 0.0), h: max_sm_f32(m.trigger_h - 2.0, 0.0),
+                    radius: max_sm_f32(trig_rad - 1.0, 0.0),
+                    r: tokens.trig_press_r, g: tokens.trig_press_g, b: tokens.trig_press_b, a: tokens.trig_press_a * tp,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            } else if open_t > 0.02 {
+                vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                    x: m.trigger_x + 1.0, y: m.trigger_y + 1.0,
+                    w: max_sm_f32(m.trigger_w - 2.0, 0.0), h: max_sm_f32(m.trigger_h - 2.0, 0.0),
+                    radius: max_sm_f32(trig_rad - 1.0, 0.0),
+                    r: tokens.trig_open_r, g: tokens.trig_open_g, b: tokens.trig_open_b, a: tokens.trig_open_a * open_t,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            } else if thov > 0.02 {
+                vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                    x: m.trigger_x + 1.0, y: m.trigger_y + 1.0,
+                    w: max_sm_f32(m.trigger_w - 2.0, 0.0), h: max_sm_f32(m.trigger_h - 2.0, 0.0),
+                    radius: max_sm_f32(trig_rad - 1.0, 0.0),
+                    r: tokens.trig_hover_r, g: tokens.trig_hover_g, b: tokens.trig_hover_b, a: tokens.trig_hover_a * thov,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+    }
+
+    // 3. Contrast-safe Apple HIG outer focus ring
+    let (sys_ar, sys_ag, sys_ab) = vitro_solid.solid_material.system_accent_rgb(env)
+    let fr = if m.use_custom_tint { m.custom_tint_r } else { sys_ar }
+    let fg = if m.use_custom_tint { m.custom_tint_g } else { sys_ag }
+    let fb = if m.use_custom_tint { m.custom_tint_b } else { sys_ab }
+    vitro_solid.solid_material.push_solid_focus_ring_tinted(
+        m.trigger_x, m.trigger_y, m.trigger_w, m.trigger_h, trig_rad, foc, fr, fg, fb, is_prom, env,
+    )
+
+    // 4. Trigger label + animated disclosure chevron (or 3 SF ellipsis dots)
+    let trig_a: f32 = if m.disabled { 0.38 } else { 0.96 }
+    let t_cy = m.trigger_y + m.trigger_h * 0.5
+    if m.is_dot_trigger {
+        let cx = m.trigger_x + m.trigger_w * 0.5
+        push_solid_menu_bar(cx - 6.5, t_cy - 1.3, 2.6, 2.6, tokens.trig_fg_r, tokens.trig_fg_g, tokens.trig_fg_b, trig_a)
+        push_solid_menu_bar(cx - 1.3, t_cy - 1.3, 2.6, 2.6, tokens.trig_fg_r, tokens.trig_fg_g, tokens.trig_fg_b, trig_a)
+        push_solid_menu_bar(cx + 3.9, t_cy - 1.3, 2.6, 2.6, tokens.trig_fg_r, tokens.trig_fg_g, tokens.trig_fg_b, trig_a)
+    } else {
+        let trig_scale = clamp_sm_f32(m.trigger_label_scale, 0.70, 2.0)
+        let cap = vitro_basic.text.text_cap_height_for(m.font_family, trig_scale)
+        let opt_y = vitro_basic.text.text_optical_y_offset_for(m.font_family, trig_scale)
+        let max_trig_lbl = max_sm_f32(m.trigger_w - 30.0, 18.0)
+        let drawn_trig = vitro_basic.text.truncate_text_for(m.font_family, trig_scale, m.trigger_label, max_trig_lbl)
+        let lw = vitro_basic.text.measure_text_width_for(m.font_family, trig_scale, drawn_trig)
+        let total_w = lw + 14.0
+        let sx = m.trigger_x + (m.trigger_w - total_w) * 0.5
+        if m.rtl {
+            draw_solid_chevron_down(sx + 5.0, t_cy + 0.5, m.chevron_spring.value, tokens.trig_fg_r, tokens.trig_fg_g, tokens.trig_fg_b, 0.86 * trig_a)
+            vitro_host.host.draw_text(sx + 14.0, t_cy - cap * 0.5 + opt_y, trig_scale, drawn_trig, tokens.trig_fg_r, tokens.trig_fg_g, tokens.trig_fg_b, trig_a)
+        } else {
+            vitro_host.host.draw_text(sx, t_cy - cap * 0.5 + opt_y, trig_scale, drawn_trig, tokens.trig_fg_r, tokens.trig_fg_g, tokens.trig_fg_b, trig_a)
+            draw_solid_chevron_down(sx + lw + 9.0, t_cy + 0.5, m.chevron_spring.value, tokens.trig_fg_r, tokens.trig_fg_g, tokens.trig_fg_b, 0.86 * trig_a)
+        }
+    }
+
+    // 5. Origin-anchored opaque Sequoia popover + cascading submenu
+    if open_t > 0.06 && m.items.len() > 0 {
+        let (px, py, pw, ph) = solid_menu_popover_rect(m)
+        vitro_basic.hit_test.register_node(mut reg, "${m.id}_popover", "SolidMenuPopover", px, py, pw, ph)
+        draw_solid_menu_panel(
+            m, m.items, px, py, pw, ph, open_t,
+            m.highlighted_index, m.highlight_spring.value, m.item_press_spring.value,
+            tokens, env,
+        )
+
+        let sub_t = clamp_sm_f32(m.submenu_spring.value, 0.0, 1.0)
+        if sub_t > 0.06 && m.submenu_items.len() > 0 {
+            let (sx, sy, sw, sh) = solid_submenu_popover_rect(m)
+            vitro_basic.hit_test.register_node(mut reg, "${m.id}_submenu", "SolidMenuSubmenu", sx, sy, sw, sh)
+            draw_solid_menu_panel(
+                m, m.submenu_items, sx, sy, sw, sh, sub_t,
+                m.submenu_highlighted, m.submenu_highlight_spring.value, m.item_press_spring.value,
+                tokens, env,
+            )
+        }
+    }
+}
+
+// --- Unity-style SolidMenuEditorProps & JSON Bridges (70 properties across 10 groups) ---
+
+fn join_solid_menu_labels(items: Vec<SolidMenuItem>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 {
+            out = "${out}|${items[i].label}"
+        } else {
+            out = items[i].label.clone()
+        }
+    }
+    out
+}
+
+fn split_pipe_labels_sm(raw: str, max_n: i32) -> Vec<str> {
+    let out: Vec<str> = []
+    if max_n <= 0 || raw.len() == 0 {
+        return out
+    }
+    let cur = ""
+    for i in 0..raw.len() {
+        let ch = raw[i..i + 1]
+        if ch == "|" {
+            if cur.len() > 0 && out.len().to_i32() < max_n {
+                out.push(cur.clone())
+            }
+            cur = ""
+        } else {
+            cur = "${cur}${ch}"
+        }
+    }
+    if cur.len() > 0 && out.len().to_i32() < max_n {
+        out.push(cur.clone())
+    }
+    out
+}
+
+fn rebuild_solid_menu_items_from_labels(existing: Vec<SolidMenuItem>, raw: str) -> Vec<SolidMenuItem> {
+    let labels = split_pipe_labels_sm(raw, 16)
+    if labels.len() == 0 {
+        return existing.clone()
+    }
+    let out: Vec<SolidMenuItem> = []
+    for i in 0..labels.len() {
+        if i < existing.len() {
+            let e = existing[i]
+            out.push(solid_menu_item(e.id, labels[i], e.icon, e.shortcut, e.checked, e.has_submenu, e.separator_before, e.disabled))
+        } else {
+            out.push(solid_menu_item("item_${i}", labels[i], "", "", false, false, false, false))
+        }
+    }
+    out
+}
+
+pub fn solid_menu_to_editor_props(m: SolidMenuState) -> vitro_basic.meta.SolidMenuEditorProps {
+    vitro_basic.meta.SolidMenuEditorProps {
+        trigger_w: m.trigger_w,
+        trigger_h: m.trigger_h,
+        popover_width: m.cfg.popover_width,
+        auto_fit_width: m.auto_fit_width,
+        row_height_px: m.row_height_px,
+        separator_height_px: m.separator_height_px,
+        popover_pad_y_px: m.popover_pad_y_px,
+        outer_radius_px: m.outer_radius_px,
+        highlight_inset_px: m.highlight_inset_px,
+        min_hit_target_px: m.min_hit_target_px,
+        item_count: m.items.len().to_i32(),
+        selected_index: m.cfg.selected_index,
+        is_dot_trigger: m.is_dot_trigger,
+        rtl: m.rtl,
+        submenu_grace_sec: m.submenu_grace_limit_sec,
+        viewport_margin_px: m.viewport_margin_px,
+        dual_gutter: m.dual_gutter_pref,
+        item_labels: join_solid_menu_labels(m.items),
+        submenu_labels: join_solid_menu_labels(m.submenu_items),
+        solid_variant: m.cfg.solid_variant,
+        solid_enabled: m.solid_enabled,
+        border_width_px: m.cfg.border_width_px,
+        border_opacity: m.cfg.border_opacity,
+        top_highlight_alpha: m.cfg.top_highlight_alpha,
+        use_custom_tint: m.use_custom_tint,
+        custom_tint_r: m.custom_tint_r,
+        custom_tint_g: m.custom_tint_g,
+        custom_tint_b: m.custom_tint_b,
+        trigger_label: m.trigger_label.clone(),
+        font_family: m.font_family,
+        trigger_label_scale: m.trigger_label_scale,
+        item_label_scale: m.item_label_scale,
+        shortcut_scale: m.shortcut_scale,
+        show_shortcuts: m.show_shortcuts,
+        open: m.cfg.open,
+        disabled: m.disabled,
+        focused: m.focused,
+        trigger_hovered: m.trigger_hovered,
+        highlighted_index: m.highlighted_index,
+        submenu_open: m.submenu_open,
+        submenu_parent_idx: m.submenu_parent_idx,
+        submenu_highlighted: m.submenu_highlighted,
+        use_custom_springs: m.use_custom_springs,
+        open_duration: m.open_duration,
+        open_bounce: m.open_bounce,
+        highlight_duration: m.highlight_duration,
+        highlight_bounce: m.highlight_bounce,
+        submenu_duration: m.submenu_duration,
+        submenu_bounce: m.submenu_bounce,
+        trigger_press_duration: m.trigger_press_duration,
+        trigger_press_bounce: m.trigger_press_bounce,
+        trigger_hover_duration: m.trigger_hover_duration,
+        chevron_duration: m.chevron_duration,
+        chevron_bounce: m.chevron_bounce,
+        item_press_duration: m.item_press_duration,
+        focus_duration: m.focus_duration,
+        focus_bounce: m.focus_bounce,
+        shadow_enabled: m.shadow_enabled,
+        shadow_ambient_opacity: m.shadow_ambient_opacity,
+        shadow_ambient_spread_px: m.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: m.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: m.shadow_contact_opacity,
+        shadow_contact_offset_y_px: m.shadow_contact_offset_y_px,
+        backdrop_luma: m.env.backdrop_luma,
+        reduce_transparency: m.env.reduce_transparency,
+        increase_contrast: m.env.increase_contrast,
+        reduce_motion: m.env.reduce_motion,
+        x: m.trigger_x,
+        y: m.trigger_y,
+        damage_pad_px: m.damage_pad_px,
+    }
+}
+
+pub fn solid_menu_apply_editor_props(
+    mut m: SolidMenuState,
+    p: vitro_basic.meta.SolidMenuEditorProps,
+) {
+    m.trigger_x = clamp_sm_f32(p.x, -4096.0, 4096.0)
+    m.trigger_y = clamp_sm_f32(p.y, -4096.0, 4096.0)
+    m.trigger_w = clamp_sm_f32(p.trigger_w, 28.0, 360.0)
+    m.trigger_h = clamp_sm_f32(p.trigger_h, 24.0, 56.0)
+    m.cfg.popover_width = clamp_sm_f32(p.popover_width, SOLID_MENU_MIN_POPOVER_W, SOLID_MENU_MAX_POPOVER_W)
+    m.auto_fit_width = p.auto_fit_width
+    m.row_height_px = clamp_sm_f32(p.row_height_px, 22.0, 40.0)
+    m.separator_height_px = clamp_sm_f32(p.separator_height_px, 5.0, 18.0)
+    m.popover_pad_y_px = clamp_sm_f32(p.popover_pad_y_px, 2.0, 14.0)
+    m.outer_radius_px = clamp_sm_f32(p.outer_radius_px, 6.0, 24.0)
+    m.highlight_inset_px = clamp_sm_f32(p.highlight_inset_px, 2.0, 10.0)
+    m.min_hit_target_px = clamp_sm_f32(p.min_hit_target_px, 28.0, 88.0)
+
+    m.items = rebuild_solid_menu_items_from_labels(m.items, p.item_labels.clone())
+    m.submenu_items = rebuild_solid_menu_items_from_labels(m.submenu_items, p.submenu_labels.clone())
+    m.cfg.item_count = m.items.len().to_i32()
+    m.cfg.selected_index = clamp_sm_i32(p.selected_index, -1, m.items.len().to_i32() - 1)
+    m.is_dot_trigger = p.is_dot_trigger
+    m.rtl = p.rtl
+    m.submenu_grace_limit_sec = clamp_sm_f32(p.submenu_grace_sec, 0.05, 0.50)
+    m.viewport_margin_px = clamp_sm_f32(p.viewport_margin_px, 4.0, 24.0)
+    m.dual_gutter_pref = p.dual_gutter
+
+    m.cfg.solid_variant = clamp_sm_i32(p.solid_variant, 0, 3)
+    m.solid_enabled = p.solid_enabled
+    m.cfg.border_width_px = clamp_sm_f32(p.border_width_px, 0.0, 4.0)
+    m.cfg.border_opacity = clamp_sm_f32(p.border_opacity, 0.0, 1.0)
+    m.cfg.top_highlight_alpha = clamp_sm_f32(p.top_highlight_alpha, 0.0, 0.35)
+
+    set_solid_menu_tint(mut m, p.use_custom_tint, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+
+    m.trigger_label = p.trigger_label.clone()
+    if m.trigger_label == "..." {
+        m.is_dot_trigger = true
+    }
+    m.font_family = clamp_sm_i32(p.font_family, 0, 1)
+    m.trigger_label_scale = clamp_sm_f32(p.trigger_label_scale, 0.70, 2.0)
+    m.item_label_scale = clamp_sm_f32(p.item_label_scale, 0.70, 2.0)
+    m.shortcut_scale = clamp_sm_f32(p.shortcut_scale, 0.70, 1.6)
+    m.show_shortcuts = p.show_shortcuts
+
+    m.disabled = p.disabled
+    m.cfg.open = !p.disabled && p.open
+    m.focused = !p.disabled && p.focused
+    m.trigger_hovered = !p.disabled && p.trigger_hovered
+    m.highlighted_index = clamp_sm_i32(p.highlighted_index, -1, m.items.len().to_i32() - 1)
+    m.submenu_open = m.cfg.open && p.submenu_open
+    m.submenu_parent_idx = clamp_sm_i32(p.submenu_parent_idx, -1, m.items.len().to_i32() - 1)
+    m.submenu_highlighted = clamp_sm_i32(p.submenu_highlighted, 0, max_sm_f32((m.submenu_items.len().to_i32() - 1).to_f32(), 0.0).to_i64().to_i32())
+
+    m.use_custom_springs = p.use_custom_springs
+    m.open_duration = clamp_sm_f32(p.open_duration, 0.08, 0.60)
+    m.open_bounce = clamp_sm_f32(p.open_bounce, -0.50, 0.60)
+    m.highlight_duration = clamp_sm_f32(p.highlight_duration, 0.06, 0.50)
+    m.highlight_bounce = clamp_sm_f32(p.highlight_bounce, -0.50, 0.60)
+    m.submenu_duration = clamp_sm_f32(p.submenu_duration, 0.08, 0.60)
+    m.submenu_bounce = clamp_sm_f32(p.submenu_bounce, -0.50, 0.60)
+    m.trigger_press_duration = clamp_sm_f32(p.trigger_press_duration, 0.08, 0.50)
+    m.trigger_press_bounce = clamp_sm_f32(p.trigger_press_bounce, -0.50, 0.60)
+    m.trigger_hover_duration = clamp_sm_f32(p.trigger_hover_duration, 0.08, 0.60)
+    m.chevron_duration = clamp_sm_f32(p.chevron_duration, 0.08, 0.50)
+    m.chevron_bounce = clamp_sm_f32(p.chevron_bounce, -0.50, 0.60)
+    m.item_press_duration = clamp_sm_f32(p.item_press_duration, 0.08, 0.50)
+    m.focus_duration = clamp_sm_f32(p.focus_duration, 0.08, 0.50)
+    m.focus_bounce = clamp_sm_f32(p.focus_bounce, -0.50, 0.40)
+
+    m.shadow_enabled = p.shadow_enabled
+    m.shadow_ambient_opacity = clamp_sm_f32(p.shadow_ambient_opacity, 0.0, 0.40)
+    m.shadow_ambient_spread_px = clamp_sm_f32(p.shadow_ambient_spread_px, 0.0, 12.0)
+    m.shadow_ambient_offset_y_px = clamp_sm_f32(p.shadow_ambient_offset_y_px, 0.0, 16.0)
+    m.shadow_contact_opacity = clamp_sm_f32(p.shadow_contact_opacity, 0.0, 0.45)
+    m.shadow_contact_offset_y_px = clamp_sm_f32(p.shadow_contact_offset_y_px, 0.0, 6.0)
+
+    m.env = vitro_solid.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_sm_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    }
+    m.damage_pad_px = clamp_sm_f32(p.damage_pad_px, 4.0, 32.0)
+
+    vitro_basic.spring.retarget(mut m.open_spring, if m.cfg.open { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut m.submenu_spring, if m.submenu_open { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut m.chevron_spring, if m.cfg.open { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut m.focus_spring, if m.focused { 1.0 } else { 0.0 })
+    if m.highlighted_index >= 0 {
+        vitro_basic.spring.retarget(mut m.highlight_spring, m.highlighted_index.to_f32())
+    }
+}
+
+pub fn solid_menu_from_editor_props(
+    id: str,
+    p: vitro_basic.meta.SolidMenuEditorProps,
+) -> SolidMenuState {
+    let items = default_solid_menu_items()
+    let m = solid_menu_new(
+        id, p.trigger_label.clone(), p.x, p.y, p.trigger_w, p.trigger_h, p.popover_width, p.solid_variant, move items,
+    )
+    solid_menu_apply_editor_props(mut m, p)
+    m
+}
+
+pub fn solid_menu_get_editor_prop(m: SolidMenuState, key: str) -> f32 {
+    let p = solid_menu_to_editor_props(m)
+    vitro_basic.meta.get_solid_menu_editor_prop(p, key)
+}
+
+pub fn solid_menu_set_editor_prop(mut m: SolidMenuState, key: str, val: f32) -> bool {
+    let p = solid_menu_to_editor_props(m)
+    if !vitro_basic.meta.set_solid_menu_editor_prop(mut p, key, val) {
+        return false
+    }
+    solid_menu_apply_editor_props(mut m, p)
+    true
+}
+
+pub fn solid_menu_get_editor_str(m: SolidMenuState, key: str) -> str {
+    let p = solid_menu_to_editor_props(m)
+    vitro_basic.meta.get_solid_menu_editor_str(p, key)
+}
+
+pub fn solid_menu_set_editor_str(mut m: SolidMenuState, key: str, val: str) -> bool {
+    let p = solid_menu_to_editor_props(m)
+    if !vitro_basic.meta.set_solid_menu_editor_str(mut p, key, val) {
+        return false
+    }
+    solid_menu_apply_editor_props(mut m, p)
+    true
+}
+
+pub fn solid_menu_editor_props_json(m: SolidMenuState) -> str {
+    vitro_basic.meta.dump_solid_menu_editor_props_json(solid_menu_to_editor_props(m))
+}
+
+pub fn solid_menu_dump_meta_json() -> str {
+    vitro_basic.meta.dump_solid_menu_meta_json()
+}

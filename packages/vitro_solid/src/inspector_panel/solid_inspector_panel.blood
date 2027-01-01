@@ -1,0 +1,1530 @@
+namespace vitro_solid.solid_inspector_panel
+
+// TEMP STUDIO CHROME PLACEHOLDER (Owner Correction #1):
+// Replaced and deleted as each finished Solid twin lands in vitro_solid.
+
+// Component #31a: InspectorPanel (Catalog Round 5 Stage 2 — macOS 26 Tahoe Liquid Glass Twin)
+// - SwiftUI .inspector(isPresented:) + .inspectorColumnWidth(min:ideal:max:) trailing/leading docked
+//   or elevated floating overlay Liquid Glass inspector panel,
+// - Spring slide/fade presentation (fade-only under Reduce Motion), interactive inner-edge resize sash
+//   with [min_width, max_width] clamping and double-click reset to ideal width,
+// - Segmented LiquidLens (LENS_ROLE_CAPSULE) inspector tab strip with SF-style vector glyphs
+//   (adaptive icon-only on narrow slots, icon+label on wider slots),
+// - Collapsible disclosure sections with spring-interpolated macOS chevrons (> -> v) and smooth height reveal,
+// - Interactive typed property rows: Toggle (LENS_ROLE_THUMB elongation on press), Slider (live click
+//   & drag scrub with step_val snapping + LENS_ROLE_THUMB Liquid Glass lens while dragging + value readout),
+//   Stepper (-/+ with live numeric readout), Enum pill with chevron, Color swatch chip, and Info readout,
+// - Clipped scrollable body with full top & bottom SwiftUI scrollEdgeEffectStyle (Soft/Hard/None) fades,
+// - Full keyboard navigation (Left/Right tabs or slider/stepper step, Up/Down focused_row stepping with
+//   focus ring, Enter/Space activate, Escape dismiss),
+// - Full GlassEffectContainer / glassEffectUnion morphing, tight damage_rect, 0 idle GPU wakeups,
+//   and full GlassAppearanceEnv accessibility + RTL mirroring.
+
+pub const INSPECTOR_MODE_TRAILING: i32 = 0
+pub const INSPECTOR_MODE_LEADING: i32 = 1
+pub const SOLID_INSPECTOR_MODE_FLOATING: i32 = 2
+
+pub const ROW_TOGGLE: i32 = 0
+pub const ROW_SLIDER: i32 = 1
+pub const ROW_STEPPER: i32 = 2
+pub const ROW_ENUM: i32 = 3
+pub const ROW_COLOR: i32 = 4
+pub const ROW_INFO: i32 = 5
+
+pub struct SolidInspectorTab {
+    pub id: str,
+    pub label: str,
+    pub icon: str,
+}
+
+pub struct SolidInspectorSection {
+    pub id: str,
+    pub title: str,
+    pub tab_index: i32,
+    pub expanded: bool,
+    pub chevron_spring: vitro_basic.spring.Spring1D,
+    pub expand_spring: vitro_basic.spring.Spring1D,
+}
+
+pub struct SolidInspectorRow {
+    pub id: str,
+    pub section_index: i32,
+    pub label: str,
+    pub kind: i32,
+    pub bool_val: bool,
+    pub float_val: f32,
+    pub min_val: f32,
+    pub max_val: f32,
+    pub step_val: f32,
+    pub str_val: str,
+    pub color_r: f32,
+    pub color_g: f32,
+    pub color_b: f32,
+    pub disabled: bool,
+}
+
+pub struct SolidInspectorPanelState {
+    pub id: str,
+    pub anchor_x: f32,      // Trailing edge x (for TrailingDocked) or Leading edge x (for Leading/Floating)
+    pub y: f32,
+    pub title: str,
+    pub cfg: vitro_basic.meta.SolidInspectorPanelConfig,
+    pub tabs: Vec<SolidInspectorTab>,
+    pub sections: Vec<SolidInspectorSection>,
+    pub rows: Vec<SolidInspectorRow>,
+    pub font_family: i32,
+    pub presented: bool,
+    pub active_tab: i32,
+    pub scroll_y: f32,
+    pub is_resizing: bool,
+    pub resize_hovered: bool,
+    pub last_sash_click_age: f32,
+    pub dragging_slider_row: i32,
+    pub hovered_tab: i32,
+    pub hovered_section: i32,
+    pub hovered_row: i32,
+    pub hovered_close: bool,
+    pub pressed_tab: i32,
+    pub pressed_row: i32,
+    pub pressed_close: bool,
+    pub focused: bool,
+    pub focused_row: i32,
+    pub just_dismissed: bool,
+    pub just_changed_tab: i32,
+    pub just_changed_row_id: str,
+    pub present_spring: vitro_basic.spring.Spring1D,
+    pub width_spring: vitro_basic.spring.Spring1D,
+    pub tab_spring: vitro_basic.spring.Spring1D,
+    pub hover_spring: vitro_basic.spring.Spring1D,
+    pub press_spring: vitro_basic.spring.Spring1D,
+    pub scroll_spring: vitro_basic.spring.Spring1D,
+    pub focus_spring: vitro_basic.spring.Spring1D,
+    pub env: vitro_solid.solid_material.SolidAppearanceEnv,
+    pub solid_enabled: bool,
+    pub header_height_px: f32,
+    pub row_height_px: f32,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub header_scale: f32,
+    pub tab_label_scale: f32,
+    pub section_title_scale: f32,
+    pub row_label_scale: f32,
+    pub use_custom_springs: bool,
+    pub present_spring_duration: f32,
+    pub present_spring_bounce: f32,
+    pub width_spring_duration: f32,
+    pub width_spring_bounce: f32,
+    pub tab_spring_duration: f32,
+    pub tab_spring_bounce: f32,
+    pub section_spring_duration: f32,
+    pub section_spring_bounce: f32,
+    pub hover_spring_duration: f32,
+    pub hover_spring_bounce: f32,
+    pub press_spring_duration: f32,
+    pub press_spring_bounce: f32,
+    pub scroll_spring_duration: f32,
+    pub scroll_spring_bounce: f32,
+    pub focus_spring_duration: f32,
+    pub focus_spring_bounce: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub rtl: bool,
+    pub damage_pad_px: f32,
+}
+
+fn clamp_sip(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_sip(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_sip(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn abs_sip(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn round_step_ip(v: f32, min_v: f32, step_v: f32) -> f32 {
+    if step_v <= 0.00001 {
+        return v
+    }
+    let q = (v - min_v) / step_v
+    let qi: i64 = if q >= 0.0 { (q + 0.5).to_i64() } else { (q - 0.5).to_i64() }
+    min_v + qi.to_f32() * step_v
+}
+
+fn digit_ip(d: i32) -> str {
+    match d {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        _ => "0",
+    }
+}
+
+fn format_uint_ip(n: i32) -> str {
+    if n <= 0 {
+        return "0"
+    }
+    let cur = n
+    let out: str = ""
+    while cur > 0 {
+        let d = cur % 10
+        let ds = digit_ip(d)
+        out = "${ds}${out}"
+        cur = cur / 10
+    }
+    out
+}
+
+fn format_num_ip(v: f32) -> str {
+    let neg = v < 0.0
+    let av = if neg { 0.0 - v } else { v }
+    let scaled = (av * 10.0 + 0.5).to_i64().to_i32()
+    let whole = scaled / 10
+    let frac = scaled % 10
+    let ws = format_uint_ip(whole)
+    let core: str = if frac == 0 {
+        ws
+    } else {
+        let fs = digit_ip(frac)
+        "${ws}.${fs}"
+    }
+    if neg && scaled > 0 { "-${core}" } else { core }
+}
+
+fn pt_in_sip(px: f32, py: f32, rx: f32, ry: f32, rw: f32, rh: f32) -> bool {
+    px >= rx && px <= rx + rw && py >= ry && py <= ry + rh
+}
+
+fn push_sip_rect(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    if a <= 0.002 || w <= 0.0 || h <= 0.0 {
+        return
+    }
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: x, y: y, w: w, h: h, radius: rad,
+        r: r, g: g, b: b, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+pub fn solid_inspector_tab(id: str, label: str, icon: str) -> SolidInspectorTab {
+    SolidInspectorTab { id: id.clone(), label: label.clone(), icon: icon.clone() }
+}
+
+pub fn solid_inspector_section(id: str, title: str, tab_index: i32, expanded: bool) -> SolidInspectorSection {
+    let init: f32 = if expanded { 1.0 } else { 0.0 }
+    SolidInspectorSection {
+        id: id.clone(),
+        title: title.clone(),
+        tab_index: tab_index,
+        expanded: expanded,
+        chevron_spring: vitro_basic.spring.preset_inspector_section(init),
+        expand_spring: vitro_basic.spring.preset_inspector_section(init),
+    }
+}
+
+pub fn solid_inspector_row_toggle(id: str, section_index: i32, label: str, val: bool) -> SolidInspectorRow {
+    SolidInspectorRow {
+        id: id.clone(), section_index: section_index, label: label.clone(), kind: ROW_TOGGLE,
+        bool_val: val, float_val: 0.0, min_val: 0.0, max_val: 1.0, step_val: 1.0,
+        str_val: "", color_r: 0.0, color_g: 0.0, color_b: 0.0, disabled: false,
+    }
+}
+
+pub fn solid_inspector_row_slider(id: str, section_index: i32, label: str, val: f32, min_v: f32, max_v: f32, step_v: f32) -> SolidInspectorRow {
+    SolidInspectorRow {
+        id: id.clone(), section_index: section_index, label: label.clone(), kind: ROW_SLIDER,
+        bool_val: false, float_val: clamp_sip(val, min_v, max_v), min_val: min_v, max_val: max_v, step_val: step_v,
+        str_val: "", color_r: 0.0, color_g: 0.0, color_b: 0.0, disabled: false,
+    }
+}
+
+pub fn solid_inspector_row_stepper(id: str, section_index: i32, label: str, val: f32, min_v: f32, max_v: f32, step_v: f32) -> SolidInspectorRow {
+    SolidInspectorRow {
+        id: id.clone(), section_index: section_index, label: label.clone(), kind: ROW_STEPPER,
+        bool_val: false, float_val: clamp_sip(val, min_v, max_v), min_val: min_v, max_val: max_v, step_val: step_v,
+        str_val: "", color_r: 0.0, color_g: 0.0, color_b: 0.0, disabled: false,
+    }
+}
+
+pub fn solid_inspector_row_enum(id: str, section_index: i32, label: str, value_label: str) -> SolidInspectorRow {
+    SolidInspectorRow {
+        id: id.clone(), section_index: section_index, label: label.clone(), kind: ROW_ENUM,
+        bool_val: false, float_val: 0.0, min_val: 0.0, max_val: 0.0, step_val: 1.0,
+        str_val: value_label.clone(), color_r: 0.0, color_g: 0.0, color_b: 0.0, disabled: false,
+    }
+}
+
+pub fn solid_inspector_row_color(id: str, section_index: i32, label: str, hex_label: str, r: f32, g: f32, b: f32) -> SolidInspectorRow {
+    SolidInspectorRow {
+        id: id.clone(), section_index: section_index, label: label.clone(), kind: ROW_COLOR,
+        bool_val: false, float_val: 0.0, min_val: 0.0, max_val: 1.0, step_val: 0.01,
+        str_val: hex_label.clone(), color_r: clamp_sip(r, 0.0, 1.0), color_g: clamp_sip(g, 0.0, 1.0), color_b: clamp_sip(b, 0.0, 1.0), disabled: false,
+    }
+}
+
+pub fn solid_inspector_row_info(id: str, section_index: i32, label: str, value_label: str) -> SolidInspectorRow {
+    SolidInspectorRow {
+        id: id.clone(), section_index: section_index, label: label.clone(), kind: ROW_INFO,
+        bool_val: false, float_val: 0.0, min_val: 0.0, max_val: 0.0, step_val: 0.0,
+        str_val: value_label.clone(), color_r: 0.0, color_g: 0.0, color_b: 0.0, disabled: false,
+    }
+}
+
+pub fn solid_inspector_panel_new(
+    id: str,
+    anchor_x: f32,
+    y: f32,
+    title: str,
+    cfg: vitro_basic.meta.SolidInspectorPanelConfig,
+    presented: bool,
+    move tabs: Vec<SolidInspectorTab>,
+    move sections: Vec<SolidInspectorSection>,
+    move rows: Vec<SolidInspectorRow>,
+) -> SolidInspectorPanelState {
+    let w0 = clamp_sip(cfg.width, cfg.min_width, cfg.max_width)
+    let p0: f32 = if presented { 1.0 } else { 0.0 }
+    SolidInspectorPanelState {
+        id: id.clone(),
+        anchor_x: anchor_x,
+        y: y,
+        title: title.clone(),
+        cfg: cfg,
+        tabs: move tabs,
+        sections: move sections,
+        rows: move rows,
+        font_family: 0,
+        presented: presented,
+        active_tab: 0,
+        scroll_y: 0.0,
+        is_resizing: false,
+        resize_hovered: false,
+        last_sash_click_age: 10.0,
+        dragging_slider_row: -1,
+        hovered_tab: -1,
+        hovered_section: -1,
+        hovered_row: -1,
+        hovered_close: false,
+        pressed_tab: -1,
+        pressed_row: -1,
+        pressed_close: false,
+        focused: false,
+        focused_row: -1,
+        just_dismissed: false,
+        just_changed_tab: -1,
+        just_changed_row_id: "",
+        present_spring: vitro_basic.spring.preset_inspector_present(p0),
+        width_spring: vitro_basic.spring.preset_inspector_width(w0),
+        tab_spring: vitro_basic.spring.preset_inspector_tab(0.0),
+        hover_spring: vitro_basic.spring.preset_inspector_hover(0.0),
+        press_spring: vitro_basic.spring.preset_inspector_press(0.0),
+        scroll_spring: vitro_basic.spring.preset_inspector_scroll(0.0),
+        focus_spring: vitro_basic.spring.preset_focus_ring(0.0),
+        env: vitro_solid.solid_material.default_solid_env(),
+        solid_enabled: true,
+        header_height_px: 38.0,
+        row_height_px: 30.0,
+        use_custom_tint: false,
+        custom_tint_r: 0.039,
+        custom_tint_g: 0.518,
+        custom_tint_b: 1.000,
+        header_scale: 1.04,
+        tab_label_scale: 0.90,
+        section_title_scale: 0.94,
+        row_label_scale: 0.94,
+        use_custom_springs: false,
+        present_spring_duration: 0.34,
+        present_spring_bounce: 0.08,
+        width_spring_duration: 0.22,
+        width_spring_bounce: 0.05,
+        tab_spring_duration: 0.24,
+        tab_spring_bounce: 0.15,
+        section_spring_duration: 0.26,
+        section_spring_bounce: 0.08,
+        hover_spring_duration: 0.18,
+        hover_spring_bounce: 0.05,
+        press_spring_duration: 0.14,
+        press_spring_bounce: 0.08,
+        scroll_spring_duration: 0.24,
+        scroll_spring_bounce: 0.0,
+        focus_spring_duration: 0.22,
+        focus_spring_bounce: 0.0,
+        shadow_enabled: true,
+        shadow_ambient_opacity: 0.22,
+        shadow_ambient_spread_px: 14.0,
+        shadow_ambient_offset_y_px: 6.0,
+        shadow_contact_opacity: 0.26,
+        shadow_contact_offset_y_px: 1.5,
+        rtl: false,
+        damage_pad_px: 20.0,
+    }
+}
+
+pub fn present_solid_inspector(mut ip: SolidInspectorPanelState) {
+    ip.presented = true
+    vitro_basic.spring.retarget(mut ip.present_spring, 1.0)
+}
+
+pub fn dismiss_solid_inspector(mut ip: SolidInspectorPanelState) {
+    ip.presented = false
+    ip.is_resizing = false
+    ip.dragging_slider_row = -1
+    vitro_basic.spring.retarget(mut ip.present_spring, 0.0)
+}
+
+pub fn toggle_solid_inspector(mut ip: SolidInspectorPanelState) {
+    if ip.presented {
+        dismiss_solid_inspector(mut ip)
+    } else {
+        present_solid_inspector(mut ip)
+    }
+}
+
+pub fn set_solid_inspector_env(mut ip: SolidInspectorPanelState, env: vitro_solid.solid_material.SolidAppearanceEnv) {
+    ip.env = env
+}
+
+pub fn set_solid_inspector_variant(mut ip: SolidInspectorPanelState, variant: i32) {
+    ip.cfg.solid_variant = if variant < 0 { 0 } else if variant > 3 { 3 } else { variant }
+}
+
+pub fn set_solid_inspector_tint(mut ip: SolidInspectorPanelState, use_custom: bool, r: f32, g: f32, b: f32) {
+    ip.use_custom_tint = use_custom
+    ip.custom_tint_r = clamp_sip(r, 0.0, 1.0)
+    ip.custom_tint_g = clamp_sip(g, 0.0, 1.0)
+    ip.custom_tint_b = clamp_sip(b, 0.0, 1.0)
+}
+
+pub fn set_solid_inspector_rtl(mut ip: SolidInspectorPanelState, rtl: bool) {
+    ip.rtl = rtl
+}
+
+pub fn scroll_solid_inspector(mut ip: SolidInspectorPanelState, delta_y: f32) {
+    let max_s = solid_inspector_max_scroll(ip)
+    ip.scroll_y = clamp_sip(ip.scroll_y + delta_y, 0.0, max_s)
+    vitro_basic.spring.retarget(mut ip.scroll_spring, ip.scroll_y)
+}
+
+fn is_on_right_side(ip: SolidInspectorPanelState) -> bool {
+    if ip.cfg.presentation_mode == INSPECTOR_MODE_TRAILING {
+        !ip.rtl
+    } else if ip.cfg.presentation_mode == INSPECTOR_MODE_LEADING {
+        ip.rtl
+    } else {
+        false
+    }
+}
+
+pub fn solid_inspector_panel_rect(ip: SolidInspectorPanelState) -> (f32, f32, f32, f32) {
+    let w = clamp_sip(ip.width_spring.value, ip.cfg.min_width, ip.cfg.max_width)
+    let h = max_sip(ip.cfg.height, 220.0)
+    let p = clamp_sip(ip.present_spring.value, 0.0, 1.0)
+    let slide: f32 = if ip.env.reduce_motion { 0.0 } else { (1.0 - p) * (w + 18.0) }
+    let x: f32 = if ip.cfg.presentation_mode == SOLID_INSPECTOR_MODE_FLOATING {
+        ip.anchor_x
+    } else if is_on_right_side(ip) {
+        ip.anchor_x - w + slide
+    } else {
+        ip.anchor_x - slide
+    }
+    (x, ip.y, w, h)
+}
+
+pub fn solid_inspector_edge_distance(a: SolidInspectorPanelState, b: SolidInspectorPanelState) -> f32 {
+    let (ax, ay, aw, ah) = solid_inspector_panel_rect(a)
+    let (bx, by, bw, bh) = solid_inspector_panel_rect(b)
+    let dx = abs_sip((ax + aw * 0.5) - (bx + bw * 0.5)) - (aw * 0.5 + bw * 0.5)
+    let dy = abs_sip((ay + ah * 0.5) - (by + bh * 0.5)) - (ah * 0.5 + bh * 0.5)
+    let ex = if dx > 0.0 { dx } else { 0.0 }
+    let ey = if dy > 0.0 { dy } else { 0.0 }
+    let sq = ex * ex + ey * ey
+    if sq <= 0.0001 {
+        return 0.0
+    }
+    let g = ex + ey
+    let r1 = 0.5 * (g + sq / g)
+    let r2 = 0.5 * (r1 + sq / r1)
+    0.5 * (r2 + sq / r2)
+}
+
+pub fn is_solid_inspector_animating(ip: SolidInspectorPanelState) -> bool {
+    if vitro_basic.spring.is_moving(ip.present_spring)
+        || vitro_basic.spring.is_moving(ip.width_spring)
+        || vitro_basic.spring.is_moving(ip.tab_spring)
+        || vitro_basic.spring.is_moving(ip.hover_spring)
+        || vitro_basic.spring.is_moving(ip.press_spring)
+        || vitro_basic.spring.is_moving(ip.scroll_spring)
+        || vitro_basic.spring.is_moving(ip.focus_spring)
+        || ip.is_resizing
+        || ip.dragging_slider_row >= 0
+    {
+        return true
+    }
+    let sn = ip.sections.len()
+    for i in 0..sn {
+        if vitro_basic.spring.is_moving(ip.sections[i].chevron_spring)
+            || vitro_basic.spring.is_moving(ip.sections[i].expand_spring)
+        {
+            return true
+        }
+    }
+    false
+}
+
+pub fn solid_inspector_damage_rect(ip: SolidInspectorPanelState) -> (f32, f32, f32, f32) {
+    let (rx, ry, rw, rh) = solid_inspector_panel_rect(ip)
+    let pad: f32 = 28.0
+    (rx - pad, ry - pad, rw + pad * 2.0, rh + pad * 2.0)
+}
+
+fn header_height(ip: SolidInspectorPanelState) -> f32 {
+    if ip.cfg.show_header { 38.0 } else { 8.0 }
+}
+
+fn tabs_height(ip: SolidInspectorPanelState) -> f32 {
+    if ip.cfg.show_tabs && ip.tabs.len() > 0 { 36.0 } else { 0.0 }
+}
+
+fn body_rect(ip: SolidInspectorPanelState) -> (f32, f32, f32, f32) {
+    let (rx, ry, rw, rh) = solid_inspector_panel_rect(ip)
+    let top_y = ry + header_height(ip) + tabs_height(ip) + 4.0
+    let body_h = max_sip(rh - (top_y - ry) - 8.0, 40.0)
+    (rx + 4.0, top_y, max_sip(rw - 8.0, 40.0), body_h)
+}
+
+fn inspector_content_height(ip: SolidInspectorPanelState) -> f32 {
+    let total: f32 = 6.0
+    let sn = ip.sections.len()
+    let rn = ip.rows.len()
+    for s in 0..sn {
+        if ip.sections[s].tab_index == ip.active_tab {
+            total += 30.0
+            let exp = clamp_sip(ip.sections[s].expand_spring.value, 0.0, 1.0)
+            let row_cnt: i32 = 0
+            for r in 0..rn {
+                if ip.rows[r].section_index == s.to_i32() {
+                    row_cnt += 1
+                }
+            }
+            total += row_cnt.to_f32() * 30.0 * exp + 6.0
+        }
+    }
+    total
+}
+
+fn solid_inspector_max_scroll(ip: SolidInspectorPanelState) -> f32 {
+    let (_, _, _, bh) = body_rect(ip)
+    max_sip(0.0, inspector_content_height(ip) - bh)
+}
+
+fn sash_rect(ip: SolidInspectorPanelState) -> (f32, f32, f32, f32) {
+    let (rx, ry, rw, rh) = solid_inspector_panel_rect(ip)
+    if is_on_right_side(ip) {
+        (rx - 4.0, ry, 8.0, rh)
+    } else {
+        (rx + rw - 4.0, ry, 8.0, rh)
+    }
+}
+
+fn tab_slot_rect(ip: SolidInspectorPanelState, idx: u64) -> (f32, f32, f32, f32) {
+    let (rx, ry, rw, _) = solid_inspector_panel_rect(ip)
+    let pad = ip.cfg.padding_px
+    let strip_x = rx + pad
+    let strip_y = ry + header_height(ip) + 2.0
+    let strip_w = max_sip(rw - pad * 2.0, 60.0)
+    let n = ip.tabs.len()
+    let sw = if n > 0 { strip_w / n.to_f32() } else { strip_w }
+    let vis_idx = if ip.rtl && n > 0 { (n - 1 - idx).to_f32() } else { idx.to_f32() }
+    (strip_x + vis_idx * sw, strip_y, sw, 28.0)
+}
+
+fn row_is_visible_in_tab(ip: SolidInspectorPanelState, row_idx: u64) -> bool {
+    if row_idx >= ip.rows.len() {
+        return false
+    }
+    let si = ip.rows[row_idx].section_index
+    if si < 0 || si.to_u64() >= ip.sections.len() {
+        return false
+    }
+    let sec = ip.sections[si.to_u64()]
+    sec.tab_index == ip.active_tab && sec.expanded && !ip.rows[row_idx].disabled
+}
+
+fn step_focused_row(ip: SolidInspectorPanelState, dir: i32) -> i32 {
+    let rn = ip.rows.len().to_i32()
+    if rn <= 0 {
+        return -1
+    }
+    let start = if ip.focused_row < 0 || ip.focused_row >= rn {
+        if dir > 0 { -1 } else { rn }
+    } else {
+        ip.focused_row
+    }
+    let cur = start
+    for _ in 0..rn {
+        cur = (cur + dir + rn) % rn
+        if row_is_visible_in_tab(ip, cur.to_u64()) {
+            return cur
+        }
+    }
+    ip.focused_row
+}
+
+pub fn update_solid_inspector_panel(
+    mut ip: SolidInspectorPanelState,
+    inp: vitro_host.host.VitroInput,
+    dt_sec: f32,
+) {
+    let env_c = ip.env
+    update_solid_inspector_panel_with_env(mut ip, inp, env_c, dt_sec)
+}
+
+pub fn update_solid_inspector_panel_with_env(
+    mut ip: SolidInspectorPanelState,
+    inp: vitro_host.host.VitroInput,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+    dt_sec: f32,
+) {
+    ip.env = env
+    ip.just_dismissed = false
+    ip.just_changed_tab = -1
+    ip.just_changed_row_id = ""
+
+    let dt = clamp_sip(dt_sec, 0.001, 0.05)
+    if ip.last_sash_click_age < 5.0 {
+        ip.last_sash_click_age += dt
+    }
+
+    // Retune all springs for Reduce Motion accessibility
+    vitro_basic.spring.retune_accessible(mut ip.present_spring, 0.30, 0.14, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut ip.width_spring, 0.24, 0.10, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut ip.tab_spring, 0.26, 0.16, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut ip.hover_spring, 0.18, 0.10, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut ip.press_spring, 0.15, 0.24, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut ip.scroll_spring, 0.24, 0.08, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut ip.focus_spring, 0.24, 0.0, env.reduce_motion)
+
+    let sn = ip.sections.len()
+    for i in 0..sn {
+        vitro_basic.spring.retune_accessible(mut ip.sections[i].chevron_spring, 0.26, 0.12, env.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut ip.sections[i].expand_spring, 0.26, 0.12, env.reduce_motion)
+    }
+
+    vitro_basic.spring.retarget(mut ip.present_spring, if ip.presented { 1.0 } else { 0.0 })
+
+    let (rx, ry, rw, rh) = solid_inspector_panel_rect(ip)
+    let inside_panel = ip.presented && pt_in_sip(inp.mouse_x, inp.mouse_y, rx, ry, rw, rh)
+    if inside_panel && rw > 1.0 && rh > 1.0 {
+    }
+
+    let hov_t: i32 = -1
+    let hov_s: i32 = -1
+    let hov_r: i32 = -1
+    let hov_close = false
+    let sash_hov = false
+
+    if ip.presented && !ip.cfg.disabled {
+        // 1. Resize sash hit-test & drag
+        if ip.cfg.resizable {
+            let (sx, sy, sw, sh) = sash_rect(ip)
+            sash_hov = pt_in_sip(inp.mouse_x, inp.mouse_y, sx, sy, sw, sh)
+            if inp.mouse_just_pressed != 0 && sash_hov {
+                if ip.last_sash_click_age <= 0.35 {
+                    let ideal = clamp_sip(ip.cfg.width, ip.cfg.min_width, ip.cfg.max_width)
+                    vitro_basic.spring.retarget(mut ip.width_spring, ideal)
+                    ip.last_sash_click_age = 10.0
+                    ip.is_resizing = false
+                } else {
+                    ip.last_sash_click_age = 0.0
+                    ip.is_resizing = true
+                }
+            }
+            if ip.is_resizing && inp.mouse_down != 0 {
+                let raw_w: f32 = if is_on_right_side(ip) {
+                    ip.anchor_x - inp.mouse_x
+                } else {
+                    inp.mouse_x - ip.anchor_x
+                }
+                let clamped_w = clamp_sip(raw_w, ip.cfg.min_width, ip.cfg.max_width)
+                vitro_basic.spring.retarget(mut ip.width_spring, clamped_w)
+            }
+        }
+
+        // 2. Close button hit-test
+        if ip.cfg.show_header && ip.cfg.show_close_button {
+            let cx = if ip.rtl { rx + 12.0 } else { rx + rw - 32.0 }
+            let cy = ry + 9.0
+            if pt_in_sip(inp.mouse_x, inp.mouse_y, cx, cy, 20.0, 20.0) {
+                hov_close = true
+            }
+        }
+
+        // 3. Inspector Tabs hit-test
+        if ip.cfg.show_tabs {
+            let tn = ip.tabs.len()
+            for i in 0..tn {
+                let (tx, ty, tw, th) = tab_slot_rect(ip, i)
+                if pt_in_sip(inp.mouse_x, inp.mouse_y, tx, ty, tw, th) {
+                    hov_t = i.to_i32()
+                }
+            }
+        }
+
+        // 4. Sections & Property Rows hit-test (clipped to body_rect)
+        let (bx, by, bw, bh) = body_rect(ip)
+        let in_body = pt_in_sip(inp.mouse_x, inp.mouse_y, bx, by, bw, bh)
+        let cur_y = by + 6.0 - ip.scroll_spring.value
+        let rn = ip.rows.len()
+        for s in 0..sn {
+            if ip.sections[s].tab_index == ip.active_tab {
+                if in_body && pt_in_sip(inp.mouse_x, inp.mouse_y, bx + 4.0, cur_y, bw - 8.0, 26.0) {
+                    hov_s = s.to_i32()
+                }
+                cur_y += 30.0
+                let exp = clamp_sip(ip.sections[s].expand_spring.value, 0.0, 1.0)
+                if exp > 0.15 {
+                    for r in 0..rn {
+                        if ip.rows[r].section_index == s.to_i32() {
+                            let row_h = 30.0 * exp
+                            if in_body && !ip.rows[r].disabled && pt_in_sip(inp.mouse_x, inp.mouse_y, bx + 6.0, cur_y, bw - 12.0, row_h) {
+                                hov_r = r.to_i32()
+                            }
+                            cur_y += row_h
+                        }
+                    }
+                }
+                cur_y += 6.0
+            }
+        }
+
+        // 5. Pointer press actions
+        if inp.mouse_just_pressed != 0 && !ip.is_resizing {
+            if hov_close {
+                ip.pressed_close = true
+            } else if hov_t >= 0 {
+                ip.pressed_tab = hov_t
+            } else if hov_s >= 0 {
+                let su = hov_s.to_u64()
+                ip.sections[su].expanded = !ip.sections[su].expanded
+                let tgt: f32 = if ip.sections[su].expanded { 1.0 } else { 0.0 }
+                vitro_basic.spring.retarget(mut ip.sections[su].chevron_spring, tgt)
+                vitro_basic.spring.retarget(mut ip.sections[su].expand_spring, tgt)
+            } else if hov_r >= 0 {
+                ip.pressed_row = hov_r
+                ip.focused_row = hov_r
+                let ru = hov_r.to_u64()
+                if ip.rows[ru].kind == ROW_SLIDER {
+                    ip.dragging_slider_row = hov_r
+                }
+            }
+        }
+
+        // Live slider drag scrub (Stage 2 G11: snaps to step_val when > 0)
+        if ip.dragging_slider_row >= 0 && inp.mouse_down != 0 {
+            let ru = ip.dragging_slider_row.to_u64()
+            if ru < ip.rows.len() {
+                let ctrl_x = if ip.rtl { bx + 12.0 } else { bx + bw * 0.44 }
+                let ctrl_w = max_sip(bw * 0.50 - 44.0, 44.0)
+                let track_x = if ip.rtl { ctrl_x + 32.0 } else { ctrl_x }
+                let norm = clamp_sip((inp.mouse_x - track_x) / ctrl_w, 0.0, 1.0)
+                let eff_norm = if ip.rtl { 1.0 - norm } else { norm }
+                let span = ip.rows[ru].max_val - ip.rows[ru].min_val
+                let raw_v = ip.rows[ru].min_val + eff_norm * span
+                let snapped_v = round_step_ip(raw_v, ip.rows[ru].min_val, ip.rows[ru].step_val)
+                ip.rows[ru].float_val = clamp_sip(snapped_v, ip.rows[ru].min_val, ip.rows[ru].max_val)
+                ip.just_changed_row_id = ip.rows[ru].id.clone()
+            }
+        }
+
+        if inp.mouse_just_released != 0 {
+            if ip.pressed_close && hov_close {
+                dismiss_solid_inspector(mut ip)
+                ip.just_dismissed = true
+            } else if ip.pressed_tab >= 0 && ip.pressed_tab == hov_t {
+                ip.active_tab = ip.pressed_tab
+                ip.just_changed_tab = ip.active_tab
+                ip.scroll_y = 0.0
+                ip.focused_row = -1
+                vitro_basic.spring.retarget(mut ip.tab_spring, ip.active_tab.to_f32())
+                vitro_basic.spring.retarget(mut ip.scroll_spring, 0.0)
+            } else if ip.pressed_row >= 0 && ip.pressed_row == hov_r {
+                let ru = ip.pressed_row.to_u64()
+                if ru < ip.rows.len() && !ip.rows[ru].disabled {
+                    let k = ip.rows[ru].kind
+                    if k == ROW_TOGGLE {
+                        ip.rows[ru].bool_val = !ip.rows[ru].bool_val
+                        ip.just_changed_row_id = ip.rows[ru].id.clone()
+                    } else if k == ROW_STEPPER {
+                        let sw_step: f32 = 54.0
+                        let sx_step = if ip.rtl { bx + 12.0 } else { bx + bw - 14.0 - sw_step }
+                        let mid = sx_step + sw_step * 0.5
+                        let step = if ip.rows[ru].step_val > 0.0 { ip.rows[ru].step_val } else { 1.0 }
+                        let delta = if inp.mouse_x < mid { 0.0 - step } else { step }
+                        ip.rows[ru].float_val = clamp_sip(ip.rows[ru].float_val + delta, ip.rows[ru].min_val, ip.rows[ru].max_val)
+                        ip.just_changed_row_id = ip.rows[ru].id.clone()
+                    } else if k == ROW_ENUM || k == ROW_COLOR {
+                        ip.just_changed_row_id = ip.rows[ru].id.clone()
+                    }
+                }
+            }
+            ip.is_resizing = false
+            ip.dragging_slider_row = -1
+            ip.pressed_close = false
+            ip.pressed_tab = -1
+            ip.pressed_row = -1
+        }
+
+        // 6. Stage 2 (G12): Full keyboard navigation (focused_row stepping, Enter/Space activate, Left/Right tabs or value step)
+        if ip.focused {
+            let handled_lr = false
+            if ip.focused_row >= 0 && ip.focused_row.to_u64() < ip.rows.len() {
+                let fru = ip.focused_row.to_u64()
+                let fk = ip.rows[fru].kind
+                if (fk == ROW_SLIDER || fk == ROW_STEPPER) && !ip.rows[fru].disabled {
+                    let sdir: i32 = 0
+                    if inp.key_right != 0 { sdir = if ip.rtl { -1 } else { 1 } }
+                    else if inp.key_left != 0 { sdir = if ip.rtl { 1 } else { -1 } }
+                    if sdir != 0 {
+                        let span = max_sip(ip.rows[fru].max_val - ip.rows[fru].min_val, 0.001)
+                        let step = if ip.rows[fru].step_val > 0.0 { ip.rows[fru].step_val } else { span * 0.05 }
+                        ip.rows[fru].float_val = clamp_sip(
+                            ip.rows[fru].float_val + step * sdir.to_f32(),
+                            ip.rows[fru].min_val,
+                            ip.rows[fru].max_val,
+                        )
+                        ip.just_changed_row_id = ip.rows[fru].id.clone()
+                        handled_lr = true
+                    }
+                }
+            }
+
+            let tn = ip.tabs.len().to_i32()
+            if !handled_lr && tn > 1 {
+                let tdir: i32 = 0
+                if inp.key_right != 0 { tdir = if ip.rtl { -1 } else { 1 } }
+                else if inp.key_left != 0 { tdir = if ip.rtl { 1 } else { -1 } }
+                if tdir != 0 {
+                    ip.active_tab = (ip.active_tab + tdir + tn) % tn
+                    ip.just_changed_tab = ip.active_tab
+                    ip.scroll_y = 0.0
+                    ip.focused_row = -1
+                    vitro_basic.spring.retarget(mut ip.tab_spring, ip.active_tab.to_f32())
+                    vitro_basic.spring.retarget(mut ip.scroll_spring, 0.0)
+                }
+            }
+
+            if inp.key_down != 0 {
+                ip.focused_row = step_focused_row(ip, 1)
+                scroll_solid_inspector(mut ip, 28.0)
+            } else if inp.key_up != 0 {
+                ip.focused_row = step_focused_row(ip, -1)
+                scroll_solid_inspector(mut ip, -28.0)
+            }
+
+            if (inp.key_enter != 0 || inp.key_activate != 0) && ip.focused_row >= 0 && ip.focused_row.to_u64() < ip.rows.len() {
+                let fru = ip.focused_row.to_u64()
+                if !ip.rows[fru].disabled {
+                    if ip.rows[fru].kind == ROW_TOGGLE {
+                        ip.rows[fru].bool_val = !ip.rows[fru].bool_val
+                        ip.just_changed_row_id = ip.rows[fru].id.clone()
+                    } else if ip.rows[fru].kind == ROW_ENUM || ip.rows[fru].kind == ROW_COLOR {
+                        ip.just_changed_row_id = ip.rows[fru].id.clone()
+                    }
+                }
+            }
+
+            if inp.key_escape != 0 && ip.cfg.dismiss_on_escape {
+                dismiss_solid_inspector(mut ip)
+                ip.just_dismissed = true
+            }
+        }
+    } else {
+        ip.is_resizing = false
+        ip.dragging_slider_row = -1
+        ip.pressed_close = false
+        ip.pressed_tab = -1
+        ip.pressed_row = -1
+    }
+
+    ip.resize_hovered = sash_hov
+    ip.hovered_close = hov_close
+    ip.hovered_tab = hov_t
+    ip.hovered_section = hov_s
+    ip.hovered_row = hov_r
+
+    vitro_basic.spring.retarget(mut ip.hover_spring, if inside_panel || sash_hov { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut ip.press_spring, if ip.pressed_tab >= 0 || ip.pressed_row >= 0 || ip.pressed_close { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut ip.focus_spring, if ip.focused && ip.presented && !ip.cfg.disabled { 1.0 } else { 0.0 })
+
+    vitro_basic.spring.step(mut ip.present_spring, dt)
+    vitro_basic.spring.step(mut ip.width_spring, dt)
+    vitro_basic.spring.step(mut ip.tab_spring, dt)
+    vitro_basic.spring.step(mut ip.hover_spring, dt)
+    vitro_basic.spring.step(mut ip.press_spring, dt)
+    vitro_basic.spring.step(mut ip.scroll_spring, dt)
+    vitro_basic.spring.step(mut ip.focus_spring, dt)
+    for i in 0..sn {
+        vitro_basic.spring.step(mut ip.sections[i].chevron_spring, dt)
+        vitro_basic.spring.step(mut ip.sections[i].expand_spring, dt)
+    }
+}
+
+// Stage 2 (G10): SF-style vector glyphs for Inspector tabs
+fn draw_inspector_tab_icon(cx: f32, cy: f32, icon: str, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    if icon == "sliders" || icon == "attributes" {
+        push_sip_rect(cx - 4.5, cy - 3.2, 9.0, 1.2, 0.6, r, g, b, a * 0.85)
+        push_sip_rect(cx - 2.0, cy - 4.2, 2.8, 3.2, 1.4, r, g, b, a)
+        push_sip_rect(cx - 4.5, cy + 2.0, 9.0, 1.2, 0.6, r, g, b, a * 0.85)
+        push_sip_rect(cx + 0.6, cy + 1.0, 2.8, 3.2, 1.4, r, g, b, a)
+    } else if icon == "layout" || icon == "ruler" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.6, y: cy - 3.6, w: 9.2, h: 7.2, radius: 1.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.2, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_sip_rect(cx - 2.2, cy - 3.2, 1.1, 2.6, 0.4, r, g, b, a)
+        push_sip_rect(cx + 0.8, cy - 3.2, 1.1, 2.6, 0.4, r, g, b, a)
+    } else if icon == "effects" || icon == "sparkles" {
+        push_sip_rect(cx - 0.7, cy - 4.4, 1.4, 8.8, 0.7, r, g, b, a)
+        push_sip_rect(cx - 4.4, cy - 0.7, 8.8, 1.4, 0.7, r, g, b, a)
+        push_sip_rect(cx + 2.2, cy - 3.8, 1.8, 1.8, 0.9, r, g, b, a * 0.85)
+    } else if icon == "a11y" || icon == "accessibility" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.5, y: cy - 4.5, w: 9.0, h: 9.0, radius: 4.5,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.2, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_sip_rect(cx - 1.0, cy - 2.8, 2.0, 2.0, 1.0, r, g, b, a)
+        push_sip_rect(cx - 2.8, cy - 0.3, 5.6, 1.2, 0.6, r, g, b, a)
+    } else if icon == "color" || icon == "palette" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.4, y: cy - 4.4, w: 8.8, h: 8.8, radius: 4.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.2, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_sip_rect(cx, cy - 3.4, 3.4, 6.8, 1.7, r, g, b, a * 0.85)
+    } else {
+        // Default info glyph (i inside circle)
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.4, y: cy - 4.4, w: 8.8, h: 8.8, radius: 4.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.2, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_sip_rect(cx - 0.7, cy - 2.6, 1.4, 1.4, 0.7, r, g, b, a)
+        push_sip_rect(cx - 0.7, cy - 0.4, 1.4, 3.2, 0.7, r, g, b, a)
+    }
+}
+
+// Stage 2 (G12): Authentic macOS disclosure chevron (> collapsed -> v expanded)
+fn draw_disclosure_chevron(cx: f32, cy: f32, open_t: f32, rtl: bool, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    if open_t > 0.5 {
+        // Downward chevron (v)
+        push_sip_rect(cx - 3.2, cy - 1.6, 1.4, 1.4, 0.5, r, g, b, a)
+        push_sip_rect(cx - 2.0, cy - 0.4, 1.4, 1.4, 0.5, r, g, b, a)
+        push_sip_rect(cx - 0.7, cy + 0.8, 1.4, 1.4, 0.5, r, g, b, a)
+        push_sip_rect(cx + 0.6, cy - 0.4, 1.4, 1.4, 0.5, r, g, b, a)
+        push_sip_rect(cx + 1.8, cy - 1.6, 1.4, 1.4, 0.5, r, g, b, a)
+    } else if rtl {
+        // Left-pointing chevron (<) in RTL
+        push_sip_rect(cx + 1.2, cy - 3.0, 1.4, 1.4, 0.5, r, g, b, a)
+        push_sip_rect(cx, cy - 1.8, 1.4, 1.4, 0.5, r, g, b, a)
+        push_sip_rect(cx - 1.2, cy - 0.7, 1.4, 1.4, 0.5, r, g, b, a)
+        push_sip_rect(cx, cy + 0.4, 1.4, 1.4, 0.5, r, g, b, a)
+        push_sip_rect(cx + 1.2, cy + 1.6, 1.4, 1.4, 0.5, r, g, b, a)
+    } else {
+        // Right-pointing chevron (>)
+        push_sip_rect(cx - 1.8, cy - 3.0, 1.4, 1.4, 0.5, r, g, b, a)
+        push_sip_rect(cx - 0.6, cy - 1.8, 1.4, 1.4, 0.5, r, g, b, a)
+        push_sip_rect(cx + 0.6, cy - 0.7, 1.4, 1.4, 0.5, r, g, b, a)
+        push_sip_rect(cx - 0.6, cy + 0.4, 1.4, 1.4, 0.5, r, g, b, a)
+        push_sip_rect(cx - 1.8, cy + 1.6, 1.4, 1.4, 0.5, r, g, b, a)
+    }
+}
+
+pub fn draw_solid_inspector_panel(
+    ip: SolidInspectorPanelState,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_solid_inspector_panel_with_env(ip, ip.env, mut reg)
+}
+
+pub fn draw_solid_inspector_panel_with_env(
+    ip: SolidInspectorPanelState,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    let vis_t = clamp_sip(ip.present_spring.value, 0.0, 1.0)
+    if vis_t < 0.01 {
+        return
+    }
+
+    let (rx, ry, rw, rh) = solid_inspector_panel_rect(ip)
+    vitro_basic.hit_test.register_node(mut reg, ip.id, "SolidInspectorPanel", rx, ry, rw, rh)
+
+    let is_floating = ip.cfg.presentation_mode == SOLID_INSPECTOR_MODE_FLOATING
+    let rad: f32 = if is_floating { clamp_sip(ip.cfg.corner_radius, 0.0, 24.0) } else { 0.0 }
+    let hov = clamp_sip(ip.hover_spring.value, 0.0, 1.0)
+    let prs = clamp_sip(ip.press_spring.value, 0.0, 1.0)
+    let foc = clamp_sip(ip.focus_spring.value, 0.0, 1.0)
+
+    let tok = vitro_solid.solid_tokens_active.resolve_solid_inspector_panel_tokens(
+        ip.cfg.solid_variant,
+        ip.use_custom_tint,
+        ip.custom_tint_r,
+        ip.custom_tint_g,
+        ip.custom_tint_b,
+        ip.cfg.border_width_px,
+        ip.cfg.border_opacity,
+        ip.cfg.top_highlight_alpha,
+        ip.cfg.disabled,
+        env,
+    )
+    let is_prom = ip.cfg.solid_variant == vitro_solid.solid_tokens_active.SOLID_INSPECTOR_PANEL_PROMINENT
+
+    // 1. Opaque macOS Sequoia Inspector Surface (ZERO push_pill glass passes)
+    if ip.solid_enabled {
+        if is_floating && tok.has_shadow && ip.shadow_enabled {
+            vitro_solid.solid_material.push_solid_shadow_tuned(
+                rx, ry, rw, rh, rad,
+                hov * 0.25, prs * 0.20, ip.cfg.disabled, env,
+                ip.shadow_enabled,
+                ip.shadow_ambient_opacity,
+                ip.shadow_ambient_spread_px,
+                ip.shadow_ambient_offset_y_px,
+                ip.shadow_contact_opacity,
+                ip.shadow_contact_offset_y_px,
+            )
+        }
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: rx, y: ry, w: rw, h: rh, radius: rad,
+            r: tok.panel_r, g: tok.panel_g, b: tok.panel_b, a: tok.panel_a * vis_t,
+            border_px: if is_floating { tok.border_px } else { 0.0 },
+            br: tok.border_r, bg: tok.border_g, bb: tok.border_b, ba: tok.border_a * vis_t,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if !is_floating {
+            let lead_x = if ip.rtl { rx + rw - 1.0 } else { rx }
+            push_sip_rect(lead_x, ry, 1.0, rh, 0.0, tok.div_r, tok.div_g, tok.div_b, tok.div_a * vis_t)
+        } else if !ip.cfg.disabled && tok.top_highlight_a > 0.004 && rw > 16.0 {
+            let inset = min_sip(rad * 0.65, rw * 0.20)
+            let hl_w = max_sip(rw - inset * 2.0, rw * 0.45)
+            push_sip_rect(rx + (rw - hl_w) * 0.5, ry + 1.0, hl_w, 1.0, 0.5, 1.0, 1.0, 1.0, tok.top_highlight_a * vis_t)
+        }
+    }
+
+    vitro_solid.solid_material.push_solid_focus_ring_tinted(
+        rx, ry, rw, rh, rad, foc, tok.accent_r, tok.accent_g, tok.accent_b, is_prom, env,
+    )
+
+    let fg_r = tok.fg_r
+    let fg_g = tok.fg_g
+    let fg_b = tok.fg_b
+    let sec_r = tok.sub_r
+    let sec_g = tok.sub_g
+    let sec_b = tok.sub_b
+    let dr = tok.div_r
+    let dg = tok.div_g
+    let db = tok.div_b
+    let da = tok.div_a
+    let hw_r = tok.hover_r
+    let hw_g = tok.hover_g
+    let hw_b = tok.hover_b
+    let hw_a = tok.hover_a
+    let acc_r = tok.accent_r
+    let acc_g = tok.accent_g
+    let acc_b = tok.accent_b
+
+    // 2. Inspector Header + Authentic Stepped-Diagonal X Close Button
+    if ip.cfg.show_header {
+        let h_scale: f32 = 1.12
+        let cap = vitro_basic.text.text_cap_height_for(ip.font_family, h_scale)
+        let opt = vitro_basic.text.text_optical_y_offset_for(ip.font_family, h_scale)
+        let max_tw = max_sip(rw - 56.0, 40.0)
+        let shown = vitro_basic.text.truncate_text_for(ip.font_family, h_scale, ip.title, max_tw)
+        let tw = vitro_basic.text.measure_text_width_for(ip.font_family, h_scale, shown)
+        let tx = if ip.rtl { rx + rw - ip.cfg.padding_px - tw } else { rx + ip.cfg.padding_px }
+        let ty = ry + (38.0 - cap) * 0.5 + opt
+        vitro_host.host.draw_text(tx, ty, h_scale, shown, fg_r, fg_g, fg_b, 0.96)
+
+        if ip.cfg.show_close_button {
+            let cx = if ip.rtl { rx + 12.0 } else { rx + rw - 32.0 }
+            let cy = ry + 9.0
+            if ip.hovered_close || ip.pressed_close {
+                push_sip_rect(cx, cy, 20.0, 20.0, 10.0, hw_r, hw_g, hw_b, if ip.pressed_close { 0.30 } else { hw_a })
+            }
+            // Stage 2 (G12): Stepped-diagonal X close icon
+            let mcx = cx + 10.0
+            let mcy = cy + 10.0
+            push_sip_rect(mcx - 3.2, mcy - 3.2, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, 0.96)
+            push_sip_rect(mcx - 1.9, mcy - 1.9, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, 0.96)
+            push_sip_rect(mcx - 0.75, mcy - 0.75, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, 0.96)
+            push_sip_rect(mcx + 0.4, mcy + 0.4, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, 0.96)
+            push_sip_rect(mcx + 1.7, mcy + 1.7, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, 0.96)
+            push_sip_rect(mcx + 1.7, mcy - 3.2, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, 0.96)
+            push_sip_rect(mcx + 0.4, mcy - 1.9, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, 0.96)
+            push_sip_rect(mcx - 1.9, mcy + 0.4, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, 0.96)
+            push_sip_rect(mcx - 3.2, mcy + 1.7, 1.5, 1.5, 0.5, sec_r, sec_g, sec_b, 0.96)
+        }
+        push_sip_rect(rx + 10.0, ry + 37.0, max_sip(rw - 20.0, 0.0), 1.0, 0.5, dr, dg, db, da * vis_t)
+    }
+
+    // 3. Segmented LiquidLens Inspector Tab Bar (Stage 2 G10: SF-style vector tab glyphs)
+    let tn = ip.tabs.len()
+    if ip.cfg.show_tabs && tn > 0 {
+        let (t0x, t0y, _, t0h) = tab_slot_rect(ip, 0)
+        let strip_w = max_sip(rw - ip.cfg.padding_px * 2.0, 60.0)
+        let strip_x = rx + ip.cfg.padding_px
+        let s_rad = t0h * 0.5
+        push_sip_rect(strip_x, t0y, strip_w, t0h, s_rad, hw_r, hw_g, hw_b, clamp_sip(hw_a * 0.65, 0.04, 0.14) * vis_t)
+
+        // True LENS_ROLE_CAPSULE sliding active tab pill
+        let tf = clamp_sip(ip.tab_spring.value, 0.0, (tn - 1).to_f32())
+        let i0 = tf.to_i64().to_u64()
+        let i1 = if i0 + 1 < tn { i0 + 1 } else { i0 }
+        let frac = tf - i0.to_f32()
+        let (x0, y0, w0, h0) = tab_slot_rect(ip, i0)
+        let (x1, _, w1, _) = tab_slot_rect(ip, i1)
+        let lx = x0 + (x1 - x0) * frac + 2.0
+        let lw = max_sip(w0 + (w1 - w0) * frac - 4.0, 16.0)
+        let ly = y0 + 2.0
+        let lh = h0 - 4.0
+        push_sip_rect(lx, ly, lw, lh, max_sip(lh * 0.5 - 1.0, 5.0), tok.tab_pill_r, tok.tab_pill_g, tok.tab_pill_b, tok.tab_pill_a * vis_t)
+        push_sip_rect(lx, ly, lw, lh, lh * 0.5, acc_r, acc_g, acc_b, 0.22 * vis_t)
+
+        let l_scale: f32 = 0.86
+        let cap = vitro_basic.text.text_cap_height_for(ip.font_family, l_scale)
+        let opt = vitro_basic.text.text_optical_y_offset_for(ip.font_family, l_scale)
+        for i in 0..tn {
+            let (tx, ty, tw, th) = tab_slot_rect(ip, i)
+            let is_act = ip.active_tab == i.to_i32()
+            let cr = if is_act { acc_r } else { sec_r }
+            let cg = if is_act { acc_g } else { sec_g }
+            let cb = if is_act { acc_b } else { sec_b }
+            let has_ic = ip.tabs[i].icon.len() > 0
+            if has_ic && tw < 68.0 {
+                // Compact icon-only inspector tab slot (macOS Xcode/Pages style)
+                draw_inspector_tab_icon(tx + tw * 0.5, ty + th * 0.5, ip.tabs[i].icon, cr, cg, cb, 0.96)
+            } else if has_ic {
+                let lbl = vitro_basic.text.truncate_text_for(ip.font_family, l_scale, ip.tabs[i].label, max_sip(tw - 24.0, 16.0))
+                let mlw = vitro_basic.text.measure_text_width_for(ip.font_family, l_scale, lbl)
+                let combo_w = 13.0 + mlw
+                let start_x = tx + (tw - combo_w) * 0.5
+                let ic_x = if ip.rtl { start_x + mlw + 7.5 } else { start_x + 5.0 }
+                let txt_x = if ip.rtl { start_x } else { start_x + 13.0 }
+                draw_inspector_tab_icon(ic_x, ty + th * 0.5, ip.tabs[i].icon, cr, cg, cb, 0.96)
+                vitro_host.host.draw_text(txt_x, ty + (th - cap) * 0.5 + opt, l_scale, lbl, cr, cg, cb, 0.96)
+            } else {
+                let lbl = vitro_basic.text.truncate_text_for(ip.font_family, l_scale, ip.tabs[i].label, max_sip(tw - 8.0, 16.0))
+                let mlw = vitro_basic.text.measure_text_width_for(ip.font_family, l_scale, lbl)
+                vitro_host.host.draw_text(tx + (tw - mlw) * 0.5, ty + (th - cap) * 0.5 + opt, l_scale, lbl, cr, cg, cb, 0.96)
+            }
+        }
+        let _ = t0x
+    }
+
+    // 4. Clipped Scrollable Collapsible Sections & Typed Property Rows
+    let (bx, by, bw, bh) = body_rect(ip)
+    vitro_host.host.VitroHost.set_ui_clip(bx, by, bw, bh)
+
+    let cur_y = by + 6.0 - ip.scroll_spring.value
+    let sn = ip.sections.len()
+    let rn = ip.rows.len()
+    let sec_scale: f32 = 0.94
+    let row_scale: f32 = 0.92
+    let sec_cap = vitro_basic.text.text_cap_height_for(ip.font_family, sec_scale)
+    let sec_opt = vitro_basic.text.text_optical_y_offset_for(ip.font_family, sec_scale)
+    let row_cap = vitro_basic.text.text_cap_height_for(ip.font_family, row_scale)
+    let row_opt = vitro_basic.text.text_optical_y_offset_for(ip.font_family, row_scale)
+
+    for s in 0..sn {
+        if ip.sections[s].tab_index == ip.active_tab {
+            let is_shov = ip.hovered_section == s.to_i32()
+            if is_shov {
+                push_sip_rect(bx + 4.0, cur_y, bw - 8.0, 26.0, 7.0, hw_r, hw_g, hw_b, hw_a * vis_t)
+            }
+            // Stage 2 (G12): Authentic macOS disclosure chevron (> -> v)
+            let ch_t = clamp_sip(ip.sections[s].chevron_spring.value, 0.0, 1.0)
+            let ch_x = if ip.rtl { bx + bw - 16.0 } else { bx + 14.0 }
+            let ch_y = cur_y + 13.0
+            draw_disclosure_chevron(ch_x, ch_y, ch_t, ip.rtl, sec_r, sec_g, sec_b, 0.96)
+
+            let stitle = vitro_basic.text.truncate_text_for(ip.font_family, sec_scale, ip.sections[s].title, max_sip(bw - 38.0, 32.0))
+            let stw = vitro_basic.text.measure_text_width_for(ip.font_family, sec_scale, stitle)
+            let stx = if ip.rtl { bx + bw - 26.0 - stw } else { bx + 26.0 }
+            vitro_host.host.draw_text(stx, cur_y + (26.0 - sec_cap) * 0.5 + sec_opt, sec_scale, stitle, fg_r, fg_g, fg_b, 0.96)
+
+            cur_y += 30.0
+            let exp = clamp_sip(ip.sections[s].expand_spring.value, 0.0, 1.0)
+            if exp > 0.05 {
+                for r in 0..rn {
+                    if ip.rows[r].section_index == s.to_i32() {
+                        let row = ip.rows[r]
+                        let row_h = 30.0 * exp
+                        let ra = 0.96 * exp * (if row.disabled { 0.42 } else { 1.0 })
+                        let is_row_foc = ip.focused && ip.focused_row == r.to_i32()
+                        if ip.hovered_row == r.to_i32() {
+                            push_sip_rect(bx + 6.0, cur_y + 1.0, bw - 12.0, max_sip(row_h - 2.0, 4.0), 7.0, hw_r, hw_g, hw_b, hw_a * exp * vis_t)
+                        }
+                        if is_row_foc {
+                            vitro_solid.solid_material.push_solid_focus_ring_tinted(bx + 6.0, cur_y + 1.0, bw - 12.0, max_sip(row_h - 2.0, 4.0), 7.0, exp * vis_t, tok.accent_r, tok.accent_g, tok.accent_b, is_prom, env)
+                        }
+                        let lbl_max = max_sip(bw * 0.42 - 12.0, 36.0)
+                        let rlbl = vitro_basic.text.truncate_text_for(ip.font_family, row_scale, row.label, lbl_max)
+                        let rlw = vitro_basic.text.measure_text_width_for(ip.font_family, row_scale, rlbl)
+                        let rlx = if ip.rtl { bx + bw - 14.0 - rlw } else { bx + 14.0 }
+                        vitro_host.host.draw_text(rlx, cur_y + (row_h - row_cap) * 0.5 + row_opt, row_scale, rlbl, sec_r, sec_g, sec_b, ra)
+
+                        let ctrl_x = if ip.rtl { bx + 12.0 } else { bx + bw * 0.44 }
+                        let ctrl_w = max_sip(bw * 0.50 - 12.0, 48.0)
+                        let mid_y = cur_y + row_h * 0.5
+
+                        if row.kind == ROW_TOGGLE {
+                            let tw: f32 = 34.0
+                            let th: f32 = 18.0
+                            let tx = if ip.rtl { ctrl_x } else { ctrl_x + ctrl_w - tw }
+                            let ty = mid_y - th * 0.5
+                            if row.bool_val {
+                                push_sip_rect(tx, ty, tw, th, th * 0.5, acc_r, acc_g, acc_b, 0.88 * exp * vis_t)
+                            } else {
+                                push_sip_rect(tx, ty, tw, th, th * 0.5, dr, dg, db, 0.65 * exp * vis_t)
+                            }
+                            // Stage 2 (G11): LENS_ROLE_THUMB elongation on press per WWDC25 Meet Liquid Glass
+                            let is_tprs = ip.pressed_row == r.to_i32()
+                            let kw: f32 = if is_tprs { 18.0 } else { 14.0 }
+                            let kx = if row.bool_val { tx + tw - kw - 2.0 } else { tx + 2.0 }
+                            if is_tprs {
+                                push_sip_rect(kx, mid_y - 7.0, kw, 14.0, 7.0, 1.0, 1.0, 1.0, 0.98 * exp * vis_t)
+                            } else {
+                                push_sip_rect(kx, ty + 2.0, kw, 14.0, 7.0, 1.0, 1.0, 1.0, 0.96 * exp * vis_t)
+                            }
+                        } else if row.kind == ROW_SLIDER {
+                            let span = max_sip(row.max_val - row.min_val, 0.0001)
+                            let frac = clamp_sip((row.float_val - row.min_val) / span, 0.0, 1.0)
+                            let sl_w = max_sip(ctrl_w - 32.0, 44.0)
+                            let track_x = if ip.rtl { ctrl_x + 32.0 } else { ctrl_x }
+                            push_sip_rect(track_x, mid_y - 2.0, sl_w, 4.0, 2.0, dr, dg, db, 0.65 * exp * vis_t)
+                            let fill_w = sl_w * frac
+                            let fx = if ip.rtl { track_x + sl_w - fill_w } else { track_x }
+                            push_sip_rect(fx, mid_y - 2.0, fill_w, 4.0, 2.0, acc_r, acc_g, acc_b, 0.92 * exp * vis_t)
+                            let knob_cx = if ip.rtl { track_x + sl_w - fill_w } else { track_x + fill_w }
+                            // Stage 2 (G11): Interactive Liquid Glass lens thumb while dragging slider
+                            let is_drag = ip.dragging_slider_row == r.to_i32()
+                            if is_drag {
+                                push_sip_rect(knob_cx - 7.0, mid_y - 7.0, 14.0, 14.0, 7.0, 1.0, 1.0, 1.0, 0.98 * exp * vis_t)
+                            } else {
+                                push_sip_rect(knob_cx - 6.0, mid_y - 6.0, 12.0, 12.0, 6.0, 1.0, 1.0, 1.0, 0.96 * exp * vis_t)
+                            }
+                            let val_s = format_num_ip(row.float_val)
+                            let vw = vitro_basic.text.measure_text_width_for(ip.font_family, 0.82, val_s)
+                            let vx = if ip.rtl { ctrl_x } else { ctrl_x + ctrl_w - vw }
+                            vitro_host.host.draw_text(vx, cur_y + (row_h - row_cap) * 0.5 + row_opt, 0.82, val_s, sec_r, sec_g, sec_b, ra)
+                        } else if row.kind == ROW_STEPPER {
+                            let sw_s: f32 = 54.0
+                            let sx = if ip.rtl { ctrl_x } else { ctrl_x + ctrl_w - sw_s }
+                            push_sip_rect(sx, mid_y - 10.0, sw_s, 20.0, 6.0, hw_r, hw_g, hw_b, 0.22 * exp * vis_t)
+                            push_sip_rect(sx + 7.0, mid_y - 0.7, 7.0, 1.4, 0.7, fg_r, fg_g, fg_b, ra)
+                            push_sip_rect(sx + sw_s * 0.5 - 0.5, mid_y - 6.0, 1.0, 12.0, 0.5, dr, dg, db, da * exp)
+                            push_sip_rect(sx + sw_s - 14.0, mid_y - 0.7, 7.0, 1.4, 0.7, fg_r, fg_g, fg_b, ra)
+                            push_sip_rect(sx + sw_s - 11.2, mid_y - 3.5, 1.4, 7.0, 0.7, fg_r, fg_g, fg_b, ra)
+                            // Stage 2 (G11): Live numeric value readout beside stepper
+                            let st_val = format_num_ip(row.float_val)
+                            let svw = vitro_basic.text.measure_text_width_for(ip.font_family, 0.86, st_val)
+                            let svx = if ip.rtl { sx + sw_s + 6.0 } else { max_sip(ctrl_x, sx - svw - 6.0) }
+                            vitro_host.host.draw_text(svx, cur_y + (row_h - row_cap) * 0.5 + row_opt, 0.86, st_val, fg_r, fg_g, fg_b, ra)
+                        } else if row.kind == ROW_COLOR {
+                            let sw_x = if ip.rtl { ctrl_x } else { ctrl_x + ctrl_w - 22.0 }
+                            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                                x: sw_x, y: mid_y - 8.0, w: 22.0, h: 16.0, radius: 5.0,
+                                r: row.color_r, g: row.color_g, b: row.color_b, a: 0.96 * exp * vis_t,
+                                border_px: 0.75, br: fg_r, bg: fg_g, bb: fg_b, ba: 0.25 * exp * vis_t,
+                                _pad0: 0.0, _pad1: 0.0,
+                            })
+                            if row.str_val.len() > 0 {
+                                let vx = if ip.rtl { sw_x + 28.0 } else { ctrl_x }
+                                vitro_host.host.draw_text(vx, cur_y + (row_h - row_cap) * 0.5 + row_opt, 0.86, row.str_val, fg_r, fg_g, fg_b, ra)
+                            }
+                        } else {
+                            // ROW_ENUM or ROW_INFO
+                            let pill_bg = row.kind == ROW_ENUM
+                            if pill_bg {
+                                push_sip_rect(ctrl_x, mid_y - 10.0, ctrl_w, 20.0, 6.0, hw_r, hw_g, hw_b, 0.18 * exp * vis_t)
+                                // Subtle macOS up/down picker chevron
+                                let pcx = if ip.rtl { ctrl_x + 8.0 } else { ctrl_x + ctrl_w - 9.0 }
+                                push_sip_rect(pcx - 2.0, mid_y - 3.2, 4.0, 1.1, 0.5, sec_r, sec_g, sec_b, ra * 0.85)
+                                push_sip_rect(pcx - 2.0, mid_y + 2.1, 4.0, 1.1, 0.5, sec_r, sec_g, sec_b, ra * 0.85)
+                            }
+                            let val_txt = vitro_basic.text.truncate_text_for(ip.font_family, 0.88, row.str_val, max_sip(ctrl_w - 18.0, 24.0))
+                            let vw = vitro_basic.text.measure_text_width_for(ip.font_family, 0.88, val_txt)
+                            let vx = if pill_bg {
+                                ctrl_x + (ctrl_w - vw - 6.0) * 0.5
+                            } else if ip.rtl {
+                                ctrl_x
+                            } else {
+                                ctrl_x + ctrl_w - vw
+                            }
+                            vitro_host.host.draw_text(vx, cur_y + (row_h - row_cap) * 0.5 + row_opt, 0.88, val_txt, fg_r, fg_g, fg_b, ra)
+                        }
+                        cur_y += row_h
+                    }
+                }
+            }
+            push_sip_rect(bx + 10.0, cur_y + 2.0, max_sip(bw - 20.0, 0.0), 1.0, 0.5, dr, dg, db, da * 0.65 * vis_t)
+            cur_y += 6.0
+        }
+    }
+
+    vitro_host.host.VitroHost.clear_ui_clip()
+
+    // Stage 2 (G9): SwiftUI scrollEdgeEffectStyle soft/hard BOTH top (edge=0) & bottom (edge=1) fades
+    let max_s = solid_inspector_max_scroll(ip)
+    if max_s > 1.0 && ip.cfg.scroll_edge_style != 2 {
+        let top_amt = clamp_sip(ip.scroll_spring.value / 24.0, 0.0, 1.0)
+        let bot_amt = clamp_sip((max_s - ip.scroll_spring.value) / 24.0, 0.0, 1.0)
+        if top_amt > 0.02 { push_sip_rect(bx, by, bw, 1.0, 0.0, tok.div_r, tok.div_g, tok.div_b, tok.div_a * top_amt * vis_t) }
+        if bot_amt > 0.02 { push_sip_rect(bx, by + bh - 1.0, bw, 1.0, 0.0, tok.div_r, tok.div_g, tok.div_b, tok.div_a * bot_amt * vis_t) }
+    }
+}
+
+
+// ── Unity-Style EditorProps & JSON Inspector Bridges (75 props / 11 groups) ──
+
+fn join_sip_tab_labels(ip: SolidInspectorPanelState) -> str {
+    let out = ""
+    for i in 0..ip.tabs.len() {
+        if i > 0 { out.push("|") }
+        out.push(ip.tabs[i].label)
+    }
+    out
+}
+
+fn join_sip_tab_icons(ip: SolidInspectorPanelState) -> str {
+    let out = ""
+    for i in 0..ip.tabs.len() {
+        if i > 0 { out.push("|") }
+        out.push(ip.tabs[i].icon)
+    }
+    out
+}
+
+fn join_sip_section_titles(ip: SolidInspectorPanelState) -> str {
+    let out = ""
+    for i in 0..ip.sections.len() {
+        if i > 0 { out.push("|") }
+        out.push(ip.sections[i].title)
+    }
+    out
+}
+
+pub fn solid_inspector_panel_to_editor_props(ip: SolidInspectorPanelState) -> vitro_basic.meta.SolidInspectorPanelEditorProps {
+    vitro_basic.meta.SolidInspectorPanelEditorProps {
+        width: ip.cfg.width,
+        min_width: ip.cfg.min_width,
+        max_width: ip.cfg.max_width,
+        height: ip.cfg.height,
+        corner_radius: ip.cfg.corner_radius,
+        padding_px: ip.cfg.padding_px,
+        header_height_px: ip.header_height_px,
+        row_height_px: ip.row_height_px,
+        presentation_mode: ip.cfg.presentation_mode,
+        resizable: ip.cfg.resizable,
+        show_header: ip.cfg.show_header,
+        show_tabs: ip.cfg.show_tabs,
+        show_close_button: ip.cfg.show_close_button,
+        dismiss_on_escape: ip.cfg.dismiss_on_escape,
+        scroll_edge_style: ip.cfg.scroll_edge_style,
+        title: ip.title.clone(),
+        tab_labels: join_sip_tab_labels(ip),
+        tab_icons: join_sip_tab_icons(ip),
+        section_titles: join_sip_section_titles(ip),
+        active_tab: ip.active_tab,
+        solid_variant: ip.cfg.solid_variant,
+        solid_enabled: ip.solid_enabled,
+        border_width_px: ip.cfg.border_width_px,
+        border_opacity: ip.cfg.border_opacity,
+        top_highlight_alpha: ip.cfg.top_highlight_alpha,
+        use_custom_tint: ip.use_custom_tint,
+        custom_tint_r: ip.custom_tint_r,
+        custom_tint_g: ip.custom_tint_g,
+        custom_tint_b: ip.custom_tint_b,
+        font_family: ip.font_family,
+        header_scale: ip.header_scale,
+        tab_label_scale: ip.tab_label_scale,
+        section_title_scale: ip.section_title_scale,
+        row_label_scale: ip.row_label_scale,
+        disabled: ip.cfg.disabled,
+        presented: ip.presented,
+        focused: ip.focused,
+        focused_row: ip.focused_row,
+        is_resizing: ip.is_resizing,
+        resize_hovered: ip.resize_hovered,
+        hovered_tab: ip.hovered_tab,
+        hovered_section: ip.hovered_section,
+        hovered_row: ip.hovered_row,
+        scroll_y: ip.scroll_y,
+        use_custom_springs: ip.use_custom_springs,
+        present_spring_duration: ip.present_spring_duration,
+        present_spring_bounce: ip.present_spring_bounce,
+        width_spring_duration: ip.width_spring_duration,
+        width_spring_bounce: ip.width_spring_bounce,
+        tab_spring_duration: ip.tab_spring_duration,
+        tab_spring_bounce: ip.tab_spring_bounce,
+        section_spring_duration: ip.section_spring_duration,
+        section_spring_bounce: ip.section_spring_bounce,
+        hover_spring_duration: ip.hover_spring_duration,
+        hover_spring_bounce: ip.hover_spring_bounce,
+        press_spring_duration: ip.press_spring_duration,
+        press_spring_bounce: ip.press_spring_bounce,
+        scroll_spring_duration: ip.scroll_spring_duration,
+        scroll_spring_bounce: ip.scroll_spring_bounce,
+        focus_spring_duration: ip.focus_spring_duration,
+        focus_spring_bounce: ip.focus_spring_bounce,
+        shadow_enabled: ip.shadow_enabled,
+        shadow_ambient_opacity: ip.shadow_ambient_opacity,
+        shadow_ambient_spread_px: ip.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: ip.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: ip.shadow_contact_opacity,
+        shadow_contact_offset_y_px: ip.shadow_contact_offset_y_px,
+        rtl: ip.rtl,
+        backdrop_luma: ip.env.backdrop_luma,
+        reduce_transparency: ip.env.reduce_transparency,
+        increase_contrast: ip.env.increase_contrast,
+        reduce_motion: ip.env.reduce_motion,
+        anchor_x: ip.anchor_x,
+        y: ip.y,
+        damage_pad_px: ip.damage_pad_px,
+    }
+}
+
+pub fn solid_inspector_panel_apply_editor_props(
+    mut ip: SolidInspectorPanelState,
+    p: vitro_basic.meta.SolidInspectorPanelEditorProps,
+) {
+    ip.anchor_x = p.anchor_x
+    ip.y = p.y
+    ip.cfg.min_width = clamp_sip(p.min_width, 180.0, 420.0)
+    ip.cfg.max_width = clamp_sip(p.max_width, ip.cfg.min_width, 640.0)
+    ip.cfg.width = clamp_sip(p.width, ip.cfg.min_width, ip.cfg.max_width)
+    vitro_basic.spring.retarget(mut ip.width_spring, ip.cfg.width)
+    ip.cfg.height = clamp_sip(p.height, 220.0, 2000.0)
+    ip.cfg.corner_radius = clamp_sip(p.corner_radius, 0.0, 24.0)
+    ip.cfg.padding_px = clamp_sip(p.padding_px, 6.0, 24.0)
+    ip.header_height_px = clamp_sip(p.header_height_px, 28.0, 56.0)
+    ip.row_height_px = clamp_sip(p.row_height_px, 24.0, 48.0)
+    ip.cfg.presentation_mode = if p.presentation_mode < 0 { 0 } else if p.presentation_mode > 1 { 1 } else { p.presentation_mode }
+    ip.cfg.resizable = p.resizable
+    ip.cfg.show_header = p.show_header
+    ip.cfg.show_tabs = p.show_tabs
+    ip.cfg.show_close_button = p.show_close_button
+    ip.cfg.dismiss_on_escape = p.dismiss_on_escape
+    ip.cfg.scroll_edge_style = if p.scroll_edge_style < 0 { 0 } else if p.scroll_edge_style > 2 { 2 } else { p.scroll_edge_style }
+    ip.title = p.title.clone()
+    ip.active_tab = p.active_tab
+    set_solid_inspector_variant(mut ip, p.solid_variant)
+    ip.solid_enabled = p.solid_enabled
+    ip.cfg.border_width_px = clamp_sip(p.border_width_px, 0.0, 3.0)
+    ip.cfg.border_opacity = clamp_sip(p.border_opacity, 0.0, 0.95)
+    ip.cfg.top_highlight_alpha = clamp_sip(p.top_highlight_alpha, 0.0, 0.40)
+    set_solid_inspector_tint(mut ip, p.use_custom_tint, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+    ip.font_family = p.font_family
+    ip.header_scale = clamp_sip(p.header_scale, 0.6, 2.0)
+    ip.tab_label_scale = clamp_sip(p.tab_label_scale, 0.6, 2.0)
+    ip.section_title_scale = clamp_sip(p.section_title_scale, 0.6, 2.0)
+    ip.row_label_scale = clamp_sip(p.row_label_scale, 0.6, 2.0)
+    ip.cfg.disabled = p.disabled
+    if p.presented != ip.presented {
+        if p.presented { present_solid_inspector(mut ip) } else { dismiss_solid_inspector(mut ip) }
+    }
+    ip.focused = p.focused
+    ip.focused_row = p.focused_row
+    ip.is_resizing = p.is_resizing
+    ip.resize_hovered = p.resize_hovered
+    ip.hovered_tab = p.hovered_tab
+    ip.hovered_section = p.hovered_section
+    ip.hovered_row = p.hovered_row
+    ip.scroll_y = p.scroll_y
+    vitro_basic.spring.retarget(mut ip.scroll_spring, p.scroll_y)
+    ip.use_custom_springs = p.use_custom_springs
+    ip.present_spring_duration = p.present_spring_duration
+    ip.present_spring_bounce = p.present_spring_bounce
+    ip.width_spring_duration = p.width_spring_duration
+    ip.width_spring_bounce = p.width_spring_bounce
+    ip.tab_spring_duration = p.tab_spring_duration
+    ip.tab_spring_bounce = p.tab_spring_bounce
+    ip.section_spring_duration = p.section_spring_duration
+    ip.section_spring_bounce = p.section_spring_bounce
+    ip.hover_spring_duration = p.hover_spring_duration
+    ip.hover_spring_bounce = p.hover_spring_bounce
+    ip.press_spring_duration = p.press_spring_duration
+    ip.press_spring_bounce = p.press_spring_bounce
+    ip.scroll_spring_duration = p.scroll_spring_duration
+    ip.scroll_spring_bounce = p.scroll_spring_bounce
+    ip.focus_spring_duration = p.focus_spring_duration
+    ip.focus_spring_bounce = p.focus_spring_bounce
+    ip.shadow_enabled = p.shadow_enabled
+    ip.shadow_ambient_opacity = clamp_sip(p.shadow_ambient_opacity, 0.0, 0.8)
+    ip.shadow_ambient_spread_px = clamp_sip(p.shadow_ambient_spread_px, 0.0, 48.0)
+    ip.shadow_ambient_offset_y_px = clamp_sip(p.shadow_ambient_offset_y_px, 0.0, 24.0)
+    ip.shadow_contact_opacity = clamp_sip(p.shadow_contact_opacity, 0.0, 0.8)
+    ip.shadow_contact_offset_y_px = clamp_sip(p.shadow_contact_offset_y_px, 0.0, 8.0)
+    ip.rtl = p.rtl
+    ip.damage_pad_px = clamp_sip(p.damage_pad_px, 8.0, 64.0)
+    ip.env = vitro_solid.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_sip(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    }
+}
+
+pub fn solid_inspector_panel_get_editor_prop(ip: SolidInspectorPanelState, key: str) -> f32 {
+    vitro_basic.meta.get_solid_inspector_panel_editor_prop(solid_inspector_panel_to_editor_props(ip), key)
+}
+
+pub fn solid_inspector_panel_set_editor_prop(mut ip: SolidInspectorPanelState, key: str, val: f32) -> bool {
+    let p = solid_inspector_panel_to_editor_props(ip)
+    if !vitro_basic.meta.set_solid_inspector_panel_editor_prop(mut p, key, val) {
+        return false
+    }
+    solid_inspector_panel_apply_editor_props(mut ip, p)
+    true
+}
+
+pub fn solid_inspector_panel_get_editor_str(ip: SolidInspectorPanelState, key: str) -> str {
+    vitro_basic.meta.get_solid_inspector_panel_editor_str(solid_inspector_panel_to_editor_props(ip), key)
+}
+
+pub fn solid_inspector_panel_set_editor_str(mut ip: SolidInspectorPanelState, key: str, val: str) -> bool {
+    let p = solid_inspector_panel_to_editor_props(ip)
+    if !vitro_basic.meta.set_solid_inspector_panel_editor_str(mut p, key, val) {
+        return false
+    }
+    solid_inspector_panel_apply_editor_props(mut ip, p)
+    true
+}
+
+pub fn solid_inspector_panel_editor_props_json(ip: SolidInspectorPanelState) -> str {
+    vitro_basic.meta.dump_solid_inspector_panel_editor_props_json(solid_inspector_panel_to_editor_props(ip))
+}
+
+pub fn solid_inspector_panel_dump_meta_json() -> str {
+    vitro_basic.meta.dump_solid_inspector_panel_meta_json()
+}

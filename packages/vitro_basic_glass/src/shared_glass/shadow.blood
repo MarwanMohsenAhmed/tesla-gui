@@ -1,0 +1,180 @@
+namespace vitro_basic_glass.shadow
+
+// Liquid Glass elevation, contact, lens-lift, and clear-text shadows.
+// Extracted from material.blood in Phase 1.
+
+pub fn push_glass_shadow(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+    is_clear: bool,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    let hov = vitro_basic.math.clamp_f32(hover_v, 0.0, 1.2)
+    let prs = vitro_basic.math.clamp_f32(press_v, 0.0, 1.2)
+    let dis_scale: f32 = if disabled { 0.45 } else { 1.0 }
+    let clear_scale: f32 = if is_clear { 0.68 } else { 1.0 }
+    // Light backdrops need slightly crisper shadow depth; dark backdrops use deeper ambient grounding
+    let luma_scale: f32 = if vitro_basic_glass.material.is_light_backdrop(env) { 0.85 } else { 1.10 }
+    let base_scale = dis_scale * clear_scale * luma_scale
+
+    // Layer 1: Soft ambient elevation shadow (expands on hover, tightens on press)
+    let amb_spread = vitro_basic.math.clamp_f32(2.8 + hov * 1.4 - prs * 1.1, 1.0, 5.5)
+    let amb_dy = vitro_basic.math.clamp_f32(3.6 + hov * 1.8 - prs * 1.6, 1.0, 7.0)
+    let amb_a = vitro_basic.math.clamp_f32((0.11 + hov * 0.03 - prs * 0.025) * base_scale, 0.0, 0.24)
+    if amb_a > 0.005 {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: x - amb_spread,
+            y: y + amb_dy - amb_spread * 0.5,
+            w: w + amb_spread * 2.0,
+            h: h + amb_spread * 1.4,
+            radius: radius + amb_spread,
+            r: 0.02, g: 0.03, b: 0.06, a: amb_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // Layer 2: Tight perimeter contact shadow hugging the glass rim
+    let con_spread = vitro_basic.math.clamp_f32(0.8 + hov * 0.3 - prs * 0.3, 0.3, 1.6)
+    let con_dy = vitro_basic.math.clamp_f32(1.2 + hov * 0.4 - prs * 0.5, 0.4, 2.2)
+    let con_a = vitro_basic.math.clamp_f32((0.16 - prs * 0.03) * base_scale, 0.0, 0.28)
+    if con_a > 0.005 {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: x - con_spread,
+            y: y + con_dy - con_spread * 0.25,
+            w: w + con_spread * 2.0,
+            h: h + con_spread * 0.8,
+            radius: radius + con_spread,
+            r: 0.01, g: 0.02, b: 0.04, a: con_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+// Stage 2: Directional dual-lobe specular rim (top overhead catch-light + bottom counter-reflection
+// + crisp hairline edge), matching macOS 26 / iOS 26 Liquid Glass optical bevel.
+
+// Defaults match Stage 2 push_glass_shadow / push_specular_rim / push_pointer_shimmer bit-for-bit.
+
+pub fn push_glass_shadow_tuned(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+    is_clear: bool,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+    shadow_enabled: bool,
+    ambient_opacity: f32,
+    ambient_spread_px: f32,
+    ambient_offset_y_px: f32,
+    contact_opacity: f32,
+    contact_offset_y_px: f32,
+) needs { vitro_host.host.VitroHost } {
+    if !shadow_enabled {
+        return
+    }
+    let hov = vitro_basic.math.clamp_f32(hover_v, 0.0, 1.2)
+    let prs = vitro_basic.math.clamp_f32(press_v, 0.0, 1.2)
+    let dis_scale: f32 = if disabled { 0.45 } else { 1.0 }
+    let clear_scale: f32 = if is_clear { 0.68 } else { 1.0 }
+    let luma_scale: f32 = if vitro_basic_glass.material.is_light_backdrop(env) { 0.85 } else { 1.10 }
+    let base_scale = dis_scale * clear_scale * luma_scale
+
+    let amb_spread = vitro_basic.math.clamp_f32(ambient_spread_px + hov * 1.4 - prs * 1.1, 0.0, 14.0)
+    let amb_dy = vitro_basic.math.clamp_f32(ambient_offset_y_px + hov * 1.8 - prs * 1.6, 0.0, 18.0)
+    let amb_a = vitro_basic.math.clamp_f32((ambient_opacity + hov * 0.03 - prs * 0.025) * base_scale, 0.0, 0.45)
+    if amb_a > 0.005 {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: x - amb_spread,
+            y: y + amb_dy - amb_spread * 0.5,
+            w: w + amb_spread * 2.0,
+            h: h + amb_spread * 1.4,
+            radius: radius + amb_spread,
+            r: 0.02, g: 0.03, b: 0.06, a: amb_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    let con_spread = vitro_basic.math.clamp_f32(0.8 + hov * 0.3 - prs * 0.3, 0.3, 1.6)
+    let con_dy = vitro_basic.math.clamp_f32(contact_offset_y_px + hov * 0.4 - prs * 0.5, 0.0, 8.0)
+    let con_a = vitro_basic.math.clamp_f32((contact_opacity - prs * 0.03) * base_scale, 0.0, 0.50)
+    if con_a > 0.005 {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: x - con_spread,
+            y: y + con_dy - con_spread * 0.25,
+            w: w + con_spread * 2.0,
+            h: h + con_spread * 0.8,
+            radius: radius + con_spread,
+            r: 0.01, g: 0.02, b: 0.04, a: con_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+
+pub fn push_lens_lift_shadow(
+    cx: f32,
+    cy: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    lens_blend: f32,
+    disabled: bool,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    if disabled || lens_blend <= 0.02 {
+        return
+    }
+    let lb = vitro_basic.math.clamp_f32(lens_blend, 0.0, 1.0)
+    let luma_scale: f32 = if vitro_basic_glass.material.is_light_backdrop(env) { 0.85 } else { 1.15 }
+    let spread = 1.0 + lb * 2.2
+    let dy = 1.2 + lb * 2.6
+    let alpha = vitro_basic.math.clamp_f32((0.05 + lb * 0.10) * luma_scale, 0.0, 0.22)
+    if alpha <= 0.005 {
+        return
+    }
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: cx - w * 0.5 - spread,
+        y: cy - h * 0.5 + dy - spread * 0.35,
+        w: w + spread * 2.0,
+        h: h + spread * 1.1,
+        radius: radius + spread,
+        r: 0.01, g: 0.02, b: 0.05, a: alpha,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+// Contrast-safe active foreground accent RGB for SegmentedControl & GlassTabBar.
+// Under Increase Contrast snaps to pure high-contrast ink; otherwise blends semantic tint
+// into adaptive foreground ink while maintaining strong readability on both light & dark backdrops.
+
+// Subtle legibility text drop-shadow for Clear glass mode over bright or high-contrast backdrops (added in Phase 1).
+pub fn push_clear_text_shadow(
+    x: f32,
+    y: f32,
+    scale: f32,
+    text: str,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    if text.len() == 0 { return }
+    let light_bg = vitro_basic_glass.material.is_light_backdrop(env)
+    let sr: f32 = if light_bg { 1.0 } else { 0.0 }
+    let sg: f32 = if light_bg { 1.0 } else { 0.0 }
+    let sb: f32 = if light_bg { 1.0 } else { 0.0 }
+    let sa: f32 = if env.increase_contrast { 0.55 } else if light_bg { 0.32 } else { 0.42 }
+    vitro_host.host.draw_text(x, y + 1.0, scale, text, sr, sg, sb, sa)
+}

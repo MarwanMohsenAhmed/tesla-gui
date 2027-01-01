@@ -1,0 +1,63 @@
+namespace vitro_basic.ops_core
+
+// Material-agnostic SceneOp / Transaction / ValidationError and generic property validator.
+// Extracted from ops.blood:1-60 in Phase 1.
+
+// Report 05b P0 Prep + v0.6.0: Semantic SceneOp + Structured ValidationError types
+
+@derive(std.Json)
+pub struct SceneOp {
+    pub op: str,
+    pub node_id: str,
+    pub prop: str,
+    pub num_value: f32,
+    pub str_value: str,
+}
+
+@derive(std.Json)
+pub struct Transaction {
+    pub base_rev: u64,
+    pub summary: str,
+    pub ops: Vec<SceneOp>,
+}
+
+@derive(std.Json)
+pub struct ValidationError {
+    pub code: str,
+    pub node_id: str,
+    pub prop: str,
+    pub got: f32,
+    pub min_allowed: f32,
+    pub max_allowed: f32,
+    pub fix_hint: str,
+}
+
+pub fn validate_prop_op(meta: vitro_basic.meta_core.ComponentMeta, op: SceneOp) -> Option<ValidationError> {
+    for i in 0..meta.props.len() {
+        let p = meta.props[i]
+        if p.key == op.prop {
+            if !(op.num_value >= p.min_val && op.num_value <= p.max_val) {
+                return .Some(ValidationError {
+                    code: "PROP_OUT_OF_RANGE",
+                    node_id: op.node_id.clone(),
+                    prop: op.prop.clone(),
+                    got: op.num_value,
+                    min_allowed: p.min_val,
+                    max_allowed: p.max_val,
+                    fix_hint: "Clamp ${p.key} between ${p.min_val} and ${p.max_val}",
+                })
+            }
+            return .None
+        }
+    }
+    .Some(ValidationError {
+        code: "UNKNOWN_PROP",
+        node_id: op.node_id.clone(),
+        prop: op.prop.clone(),
+        got: op.num_value,
+        min_allowed: 0.0,
+        max_allowed: 0.0,
+        fix_hint: "Check ComponentMeta props for ${meta.id}",
+    })
+}
+

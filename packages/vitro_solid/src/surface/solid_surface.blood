@@ -1,0 +1,928 @@
+namespace vitro_solid.solid_surface
+
+// TEMP STUDIO CHROME PLACEHOLDER (Owner Correction #1):
+// Replaced and deleted as each finished Solid twin lands in vitro_solid.
+
+// Component #13: SolidSurface (Ship Round 1, Stage 4 — Solid Twins)
+// Separate macOS Sequoia / iOS 18 solid container component mirroring GlassSurface:
+// - Identical spring physics (hover_spring, press_spring, focus_spring, retune_accessible,
+//   unified hover lift & press squish geometry, Reduce Motion support)
+// - 5 semantic opaque variants (Primary, Secondary, Prominent, Elevated, Plain) + solid_enabled
+// - 3 shape presets (RoundedRect default 12px Sequoia card, Capsule, Circle) + concentric inner radius
+// - Opaque fills, subtle 1px hairline borders, vibrancy-free (zero VitroHost.push_pill passes)
+// - Light & Dark Sequoia/iOS 18 appearance adaptation via backdrop_luma + Increase Contrast
+// - Discrete 8.3Hz loading spinner, 44x44pt minimum hit target, 14px damage rects, and
+//   complete Unity-style SolidSurfaceEditorProps bridge (59 properties across 10 groups).
+
+pub const SOLID_SURFACE_PRIMARY: i32 = 0
+pub const SOLID_SURFACE_SECONDARY: i32 = 1
+pub const SOLID_SURFACE_PROMINENT: i32 = 2
+pub const SOLID_SURFACE_ELEVATED: i32 = 3
+pub const SOLID_SURFACE_PLAIN: i32 = 4
+
+pub const SOLID_PAD_COMPACT: i32 = 0
+pub const SOLID_PAD_REGULAR: i32 = 1
+pub const SOLID_PAD_SPACIOUS: i32 = 2
+
+pub const SOLID_SHAPE_ROUNDED_RECT: i32 = 0
+pub const SOLID_SHAPE_CAPSULE: i32 = 1
+pub const SOLID_SHAPE_CIRCLE: i32 = 2
+
+pub const MIN_SOLID_SURFACE_DIM_PX: f32 = 44.0
+pub const MIN_SOLID_HIT_TARGET_PX: f32 = 44.0
+
+pub struct SolidSurfaceState {
+    pub id: str,
+    pub title: str,
+    pub subtitle: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub corner_radius: f32,
+    pub padding_preset: i32,
+    pub cfg: vitro_basic.meta.SolidSurfaceConfig,
+    pub interactive: bool,
+    pub disabled: bool,
+    pub loading: bool,
+    pub use_custom_fill: bool,
+    pub fill_r: f32,
+    pub fill_g: f32,
+    pub fill_b: f32,
+    pub use_custom_accent: bool,
+    pub accent_r: f32,
+    pub accent_g: f32,
+    pub accent_b: f32,
+    pub use_custom_border: bool,
+    pub border_r: f32,
+    pub border_g: f32,
+    pub border_b: f32,
+    pub font_family: i32,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub focused: bool,
+    pub pointer_down: bool,
+    pub hover_spring: vitro_basic.spring.Spring1D,
+    pub press_spring: vitro_basic.spring.Spring1D,
+    pub focus_spring: vitro_basic.spring.Spring1D,
+    pub loading_phase: f32,
+    pub click_count: i64,
+    pub shape_kind: i32,
+    pub solid_enabled: bool,
+    pub appearance: vitro_solid.solid_material.SolidAppearanceEnv,
+    pub prev_loading_phase: f32,
+}
+
+fn clamp_ss_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_ss_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_ss_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+pub fn solid_surface_padding_px(padding_preset: i32) -> f32 {
+    match padding_preset {
+        0 => 12.0,
+        2 => 20.0,
+        _ => 16.0,
+    }
+}
+
+pub fn effective_solid_surface_size(width: f32, height: f32) -> (f32, f32) {
+    (max_ss_f32(width, MIN_SOLID_SURFACE_DIM_PX), max_ss_f32(height, MIN_SOLID_SURFACE_DIM_PX))
+}
+
+pub fn effective_solid_surface_radius(width: f32, height: f32, corner_radius: f32) -> f32 {
+    let (ew, eh) = effective_solid_surface_size(width, height)
+    let max_r = min_ss_f32(ew, eh) * 0.5
+    clamp_ss_f32(corner_radius, 0.0, max_r)
+}
+
+pub fn solid_surface_resolve_radius(s: SolidSurfaceState) -> f32 {
+    let (ew, eh) = effective_solid_surface_size(s.width, s.height)
+    let max_r = min_ss_f32(ew, eh) * 0.5
+    if s.shape_kind == SOLID_SHAPE_CAPSULE || s.shape_kind == SOLID_SHAPE_CIRCLE {
+        max_r
+    } else {
+        clamp_ss_f32(s.corner_radius, 0.0, max_r)
+    }
+}
+
+pub fn solid_concentric_inner_radius(outer_radius: f32, inset_px: f32) -> f32 {
+    if outer_radius <= 0.0 {
+        return 0.0
+    }
+    let raw = outer_radius - inset_px
+    if raw < 4.0 { 4.0 } else { raw }
+}
+
+pub fn solid_surface_child_concentric_radius(s: SolidSurfaceState) -> f32 {
+    let outer_r = solid_surface_resolve_radius(s)
+    let pad = solid_surface_padding_px(s.padding_preset)
+    solid_concentric_inner_radius(outer_r, pad)
+}
+
+pub fn solid_surface_content_rect(s: SolidSurfaceState) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_solid_surface_size(s.width, s.height)
+    let pad = solid_surface_padding_px(s.padding_preset)
+    let max_pad = min_ss_f32(ew, eh) * 0.35
+    let eff_pad = min_ss_f32(pad, max_pad)
+    let iw = max_ss_f32(ew - eff_pad * 2.0, 0.0)
+    let ih = max_ss_f32(eh - eff_pad * 2.0, 0.0)
+    (s.x + eff_pad, s.y + eff_pad, iw, ih)
+}
+
+pub fn solid_surface_hit_bounds(s: SolidSurfaceState) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_solid_surface_size(s.width, s.height)
+    let cx = s.x + ew * 0.5
+    let cy = s.y + eh * 0.5
+    let hw = max_ss_f32(ew, MIN_SOLID_HIT_TARGET_PX) * 0.5
+    let hh = max_ss_f32(eh, MIN_SOLID_HIT_TARGET_PX) * 0.5
+    (cx - hw, cy - hh, hw * 2.0, hh * 2.0)
+}
+
+pub fn solid_surface_hit_test(s: SolidSurfaceState, px: f32, py: f32) -> bool {
+    let (hx, hy, hw, hh) = solid_surface_hit_bounds(s)
+    px >= hx && px <= hx + hw && py >= hy && py <= hy + hh
+}
+
+pub fn solid_surface_loading_tick_changed(prev_phase: f32, curr_phase: f32) -> bool {
+    let prev_head = ((prev_phase * 1.6).to_i64().to_i32()) % 8
+    let curr_head = ((curr_phase * 1.6).to_i64().to_i32()) % 8
+    prev_head != curr_head
+}
+
+pub fn solid_surface_is_animating(s: SolidSurfaceState) -> bool {
+    if s.loading {
+        return true
+    }
+    if vitro_basic.spring.is_moving(s.hover_spring) { return true }
+    if vitro_basic.spring.is_moving(s.press_spring) { return true }
+    if vitro_basic.spring.is_moving(s.focus_spring) { return true }
+    false
+}
+
+pub fn solid_surface_needs_redraw(s: SolidSurfaceState) -> bool {
+    if vitro_basic.spring.is_moving(s.hover_spring) { return true }
+    if vitro_basic.spring.is_moving(s.press_spring) { return true }
+    if vitro_basic.spring.is_moving(s.focus_spring) { return true }
+    if s.loading && solid_surface_loading_tick_changed(s.prev_loading_phase, s.loading_phase) {
+        return true
+    }
+    false
+}
+
+pub fn solid_surface_damage_rect(s: SolidSurfaceState) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_solid_surface_size(s.width, s.height)
+    let pad: f32 = 14.0
+    (s.x - pad, s.y - pad, ew + pad * 2.0, eh + pad * 2.0)
+}
+
+pub fn solid_surface_damage_rect_with_pad(s: SolidSurfaceState, damage_pad_px: f32) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_solid_surface_size(s.width, s.height)
+    let pad = clamp_ss_f32(damage_pad_px, 4.0, 32.0)
+    (s.x - pad, s.y - pad, ew + pad * 2.0, eh + pad * 2.0)
+}
+
+pub fn solid_surface_new(
+    id: str,
+    title: str,
+    subtitle: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    corner_radius: f32,
+    variant: i32,
+    interactive: bool,
+) -> SolidSurfaceState {
+    let (ew, eh) = effective_solid_surface_size(width, height)
+    let cfg = vitro_basic.meta.default_solid_surface_config()
+    cfg.variant = variant
+    let eff_r = effective_solid_surface_radius(ew, eh, corner_radius)
+    SolidSurfaceState {
+        id: id.clone(),
+        title: title.clone(),
+        subtitle: subtitle.clone(),
+        x: x,
+        y: y,
+        width: ew,
+        height: eh,
+        corner_radius: eff_r,
+        padding_preset: SOLID_PAD_REGULAR,
+        cfg: cfg,
+        interactive: interactive,
+        disabled: false,
+        loading: false,
+        use_custom_fill: false,
+        fill_r: 0.173,
+        fill_g: 0.173,
+        fill_b: 0.180,
+        use_custom_accent: false,
+        accent_r: vitro_solid.solid_material.ACCENT_DARK_R,
+        accent_g: vitro_solid.solid_material.ACCENT_DARK_G,
+        accent_b: vitro_solid.solid_material.ACCENT_DARK_B,
+        use_custom_border: false,
+        border_r: 1.0,
+        border_g: 1.0,
+        border_b: 1.0,
+        font_family: 0,
+        hovered: false,
+        pressed: false,
+        focused: false,
+        pointer_down: false,
+        hover_spring: vitro_basic.spring.preset_hover_lift(0.0),
+        press_spring: vitro_basic.spring.preset_glass_interactive_press(0.0),
+        focus_spring: vitro_basic.spring.preset_focus_ring(0.0),
+        loading_phase: 0.0,
+        click_count: 0,
+        shape_kind: SOLID_SHAPE_ROUNDED_RECT,
+        solid_enabled: variant != SOLID_SURFACE_PLAIN,
+        appearance: vitro_solid.solid_material.default_solid_env(),
+        prev_loading_phase: 0.0,
+    }
+}
+
+pub fn update_solid_surface_with_env(
+    mut s: SolidSurfaceState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) -> bool {
+    s.appearance = env
+    let resp_scale = clamp_ss_f32(mcfg.lens_expand_response / 0.22, 0.55, 1.65)
+    let hover_dur = clamp_ss_f32(0.24 * resp_scale, 0.12, 0.42)
+    let press_dur = clamp_ss_f32(0.20 * resp_scale, 0.10, 0.34)
+    let press_bounce = clamp_ss_f32(1.0 - mcfg.lens_expand_damping * 0.94, 0.05, 0.45)
+
+    vitro_basic.spring.retune_accessible(mut s.hover_spring, hover_dur, 0.15, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut s.press_spring, press_dur, press_bounce, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut s.focus_spring, 0.26, 0.0, env.reduce_motion)
+
+    let activated = false
+    let can_interact = s.interactive && !s.disabled && !s.loading
+
+    if !can_interact {
+        s.hovered = false
+        s.pressed = false
+        s.pointer_down = false
+        if s.disabled || !s.interactive {
+            s.focused = false
+        }
+    } else {
+        let inside = !ui_consumed && solid_surface_hit_test(s, inp.mouse_x, inp.mouse_y)
+        s.hovered = inside
+
+        if inp.key_escape != 0 && s.pointer_down {
+            s.pointer_down = false
+            s.pressed = false
+        } else {
+            if inside && inp.mouse_just_pressed != 0 {
+                s.pointer_down = true
+                s.pressed = true
+            }
+            if s.pointer_down && inp.mouse_down != 0 {
+                s.pressed = inside
+            }
+            if s.pointer_down && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+                s.pointer_down = false
+                s.pressed = false
+                if inside {
+                    s.click_count += 1
+                    activated = true
+                }
+            }
+        }
+
+        if s.focused && (inp.key_activate != 0 || inp.key_enter != 0) {
+            s.click_count += 1
+            activated = true
+            let impulse: f32 = if env.reduce_motion { 4.0 } else { 16.0 }
+            vitro_basic.spring.retarget_with_velocity(mut s.press_spring, 0.0, impulse)
+        }
+    }
+
+    let kb_held = can_interact && s.focused && inp.key_activate_held != 0
+    let target_hover: f32 = if s.hovered && can_interact { 1.0 } else { 0.0 }
+    let target_press: f32 = if (s.pressed || kb_held) && can_interact { 1.0 } else { 0.0 }
+    let target_focus: f32 = if s.focused && s.interactive && !s.disabled { 1.0 } else { 0.0 }
+
+    vitro_basic.spring.retarget(mut s.hover_spring, target_hover)
+    vitro_basic.spring.retarget(mut s.press_spring, target_press)
+    vitro_basic.spring.retarget(mut s.focus_spring, target_focus)
+
+    vitro_basic.spring.step(mut s.hover_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut s.press_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut s.focus_spring, inp.dt_sec)
+
+    s.prev_loading_phase = s.loading_phase
+    if s.loading {
+        s.loading_phase = s.loading_phase + inp.dt_sec * 5.2
+        if s.loading_phase > 62.83185 {
+            s.loading_phase = s.loading_phase - 62.83185
+        }
+    } else {
+        s.loading_phase = 0.0
+    }
+
+    activated
+}
+
+pub fn update_solid_surface(
+    mut s: SolidSurfaceState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+) -> bool {
+    let env = s.appearance
+    update_solid_surface_with_env(mut s, inp, ui_consumed, mcfg, env)
+}
+
+fn solid_spinner_cos_8(idx: i32) -> f32 {
+    match idx % 8 {
+        0 => 1.000,
+        1 => 0.707,
+        2 => 0.000,
+        3 => 0.0 - 0.707,
+        4 => 0.0 - 1.000,
+        5 => 0.0 - 0.707,
+        6 => 0.000,
+        _ => 0.707,
+    }
+}
+
+fn solid_spinner_sin_8(idx: i32) -> f32 {
+    match idx % 8 {
+        0 => 0.000,
+        1 => 0.707,
+        2 => 1.000,
+        3 => 0.707,
+        4 => 0.000,
+        5 => 0.0 - 0.707,
+        6 => 0.0 - 1.000,
+        _ => 0.0 - 0.707,
+    }
+}
+
+fn draw_solid_surface_spinner(cx: f32, cy: f32, radius: f32, phase: f32, r: f32, g: f32, b: f32, base_a: f32) needs { vitro_host.host.VitroHost } {
+    let head = ((phase * 1.6).to_i64().to_i32()) % 8
+    let dot_sz = clamp_ss_f32(radius * 0.42, 2.2, 3.6)
+    for i in 0..8 {
+        let dist = (head - i.to_i32() + 8) % 8
+        let fade: f32 = 1.0 - (dist.to_f32() / 8.0) * 0.78
+        let dx = solid_spinner_cos_8(i.to_i32()) * radius
+        let dy = solid_spinner_sin_8(i.to_i32()) * radius
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx + dx - dot_sz * 0.5,
+            y: cy + dy - dot_sz * 0.5,
+            w: dot_sz,
+            h: dot_sz,
+            radius: dot_sz * 0.5,
+            r: r, g: g, b: b, a: base_a * fade,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+pub fn draw_solid_surface_with_env(
+    s: SolidSurfaceState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    let (ew, eh) = effective_solid_surface_size(s.width, s.height)
+    let base_hw = ew * 0.5
+    let base_hh = eh * 0.5
+    let base_r = solid_surface_resolve_radius(s)
+
+    vitro_basic.hit_test.register_node(mut reg, s.id, "SolidSurface", s.x, s.y, ew, eh)
+
+    let hover_v = if s.interactive { s.hover_spring.value * (mcfg.hover_lift_px / 2.5) } else { 0.0 }
+    let press_v = if s.interactive { s.press_spring.value * (mcfg.press_squish_amount / 0.05) } else { 0.0 }
+    let focus_v = if s.interactive { s.focus_spring.value } else { 0.0 }
+
+    // Unified animated geometry (exact lockstep matching GlassSurface)
+    let motion_mult: f32 = if env.reduce_motion { 0.0 } else { 1.0 }
+    let lift_y = (0.0 - hover_v * 1.2 + press_v * 0.8) * motion_mult
+    let scale_x: f32 = 1.0 + press_v * 0.012 * motion_mult
+    let scale_y: f32 = 1.0 - press_v * 0.022 * motion_mult
+    let anim_w = ew * scale_x
+    let anim_h = eh * scale_y
+    let anim_hw = anim_w * 0.5
+    let anim_hh = anim_h * 0.5
+    let draw_cx = s.x + base_hw
+    let draw_cy = s.y + base_hh + lift_y
+    let draw_x = draw_cx - anim_hw
+    let draw_y = draw_cy - anim_hh
+    let eff_r = effective_solid_surface_radius(anim_w, anim_h, base_r)
+
+    let is_plain = !s.solid_enabled || s.cfg.variant == SOLID_SURFACE_PLAIN
+    let is_prominent = s.cfg.variant == SOLID_SURFACE_PROMINENT
+    let tokens = vitro_solid.solid_tokens_active.resolve_solid_surface_tokens(
+        if is_plain { SOLID_SURFACE_PLAIN } else { s.cfg.variant },
+        env,
+        s.disabled,
+        s.use_custom_fill,
+        s.fill_r,
+        s.fill_g,
+        s.fill_b,
+        s.use_custom_accent,
+        s.accent_r,
+        s.accent_g,
+        s.accent_b,
+        s.cfg.border_width_px,
+        s.cfg.border_opacity,
+        s.use_custom_border,
+        s.border_r,
+        s.border_g,
+        s.border_b,
+        s.cfg.top_highlight_alpha,
+        s.cfg.hover_overlay_strength,
+        s.cfg.press_overlay_strength,
+    )
+
+    if !is_plain {
+        if tokens.has_shadow {
+            vitro_solid.solid_material.push_solid_shadow(
+                draw_x,
+                draw_y,
+                anim_w,
+                anim_h,
+                eff_r,
+                hover_v * motion_mult,
+                press_v * motion_mult,
+                s.disabled,
+                env,
+            )
+        }
+        vitro_solid.solid_material.push_solid_body(
+            tokens,
+            draw_x,
+            draw_y,
+            anim_w,
+            anim_h,
+            eff_r,
+            hover_v,
+            press_v,
+            s.disabled,
+        )
+    }
+
+    vitro_solid.solid_material.push_solid_focus_ring(
+        draw_x,
+        draw_y,
+        anim_w,
+        anim_h,
+        eff_r,
+        focus_v,
+        is_prominent,
+        env,
+    )
+
+    let alpha: f32 = if s.disabled { 0.44 } else { 0.98 }
+    if s.loading {
+        let spin_r = clamp_ss_f32(min_ss_f32(anim_w, anim_h) * 0.16, 6.0, 11.0)
+        draw_solid_surface_spinner(draw_cx, draw_cy, spin_r, s.loading_phase, tokens.fg_r, tokens.fg_g, tokens.fg_b, alpha)
+        return
+    }
+
+    let has_title = s.title.len() > 0
+    let has_sub = s.subtitle.len() > 0
+    if !has_title && !has_sub {
+        return
+    }
+
+    let (ix, iy, iw, ih) = solid_surface_content_rect(s)
+    vitro_host.host.VitroHost.set_ui_clip(ix, iy + lift_y, iw, ih)
+
+    let title_scale = vitro_basic.text.surface_title_scale(s.padding_preset)
+    let sub_scale = vitro_basic.text.surface_subtitle_scale(s.padding_preset)
+    let title_cap = vitro_basic.text.text_cap_height_for(s.font_family, title_scale)
+    let sub_cap = vitro_basic.text.text_cap_height_for(s.font_family, sub_scale)
+    let title_opt_y = vitro_basic.text.text_optical_y_offset_for(s.font_family, title_scale)
+    let sub_opt_y = vitro_basic.text.text_optical_y_offset_for(s.font_family, sub_scale)
+    let line_gap: f32 = 5.0
+
+    if has_title && has_sub {
+        let disp_title = vitro_basic.text.truncate_text_for(s.font_family, title_scale, s.title, iw)
+        let disp_sub = vitro_basic.text.truncate_text_for(s.font_family, sub_scale, s.subtitle, iw)
+        let total_h = title_cap + line_gap + sub_cap
+        let top_y = draw_cy - total_h * 0.5
+        let tw = vitro_basic.text.measure_text_width_for(s.font_family, title_scale, disp_title)
+        let sw = vitro_basic.text.measure_text_width_for(s.font_family, sub_scale, disp_sub)
+        let tx = max_ss_f32(ix, draw_cx - tw * 0.5)
+        let sx = max_ss_f32(ix, draw_cx - sw * 0.5)
+        vitro_host.host.draw_text(tx, top_y + title_opt_y, title_scale, disp_title, tokens.fg_r, tokens.fg_g, tokens.fg_b, alpha)
+        vitro_host.host.draw_text(sx, top_y + title_cap + line_gap + sub_opt_y, sub_scale, disp_sub, tokens.sub_r, tokens.sub_g, tokens.sub_b, alpha * 0.85)
+    } else if has_title {
+        let disp_title = vitro_basic.text.truncate_text_for(s.font_family, title_scale, s.title, iw)
+        let tw = vitro_basic.text.measure_text_width_for(s.font_family, title_scale, disp_title)
+        let tx = max_ss_f32(ix, draw_cx - tw * 0.5)
+        let ty = draw_cy - title_cap * 0.5 + title_opt_y
+        vitro_host.host.draw_text(tx, ty, title_scale, disp_title, tokens.fg_r, tokens.fg_g, tokens.fg_b, alpha)
+    } else {
+        let disp_sub = vitro_basic.text.truncate_text_for(s.font_family, sub_scale, s.subtitle, iw)
+        let sw = vitro_basic.text.measure_text_width_for(s.font_family, sub_scale, disp_sub)
+        let sx = max_ss_f32(ix, draw_cx - sw * 0.5)
+        let sy = draw_cy - sub_cap * 0.5 + sub_opt_y
+        vitro_host.host.draw_text(sx, sy, sub_scale, disp_sub, tokens.sub_r, tokens.sub_g, tokens.sub_b, alpha * 0.85)
+    }
+
+    vitro_host.host.VitroHost.clear_ui_clip()
+}
+
+pub fn draw_solid_surface(
+    s: SolidSurfaceState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_solid_surface_with_env(s, mcfg, mut reg, s.appearance)
+}
+
+// --- Stage 4: Full Unity-Style Editor Property Bridge & Tuned Update/Draw ---
+
+pub fn solid_surface_from_editor_props(id: str, p: vitro_basic.meta.SolidSurfaceEditorProps) -> SolidSurfaceState {
+    let s = solid_surface_new(
+        id,
+        p.title,
+        p.subtitle,
+        p.x,
+        p.y,
+        p.width,
+        p.height,
+        p.corner_radius,
+        p.variant,
+        p.interactive,
+    )
+    let mcfg = vitro_basic.meta_core.preset_motion_balanced()
+    solid_surface_apply_editor_props(mut s, mut mcfg, p)
+    s
+}
+
+pub fn solid_surface_to_editor_props(
+    s: SolidSurfaceState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+) -> vitro_basic.meta.SolidSurfaceEditorProps {
+    let out = vitro_basic.meta.default_solid_surface_editor_props()
+    out.width = s.width
+    out.height = s.height
+    out.shape_kind = s.shape_kind
+    out.corner_radius = s.corner_radius
+    out.variant = s.cfg.variant
+    out.solid_enabled = s.solid_enabled
+    out.use_custom_fill = s.use_custom_fill
+    out.fill_r = s.fill_r
+    out.fill_g = s.fill_g
+    out.fill_b = s.fill_b
+    out.use_custom_accent = s.use_custom_accent
+    out.accent_r = s.accent_r
+    out.accent_g = s.accent_g
+    out.accent_b = s.accent_b
+    out.border_width_px = s.cfg.border_width_px
+    out.border_opacity = s.cfg.border_opacity
+    out.use_custom_border = s.use_custom_border
+    out.border_r = s.border_r
+    out.border_g = s.border_g
+    out.border_b = s.border_b
+    out.top_highlight_alpha = s.cfg.top_highlight_alpha
+    out.title = s.title.clone()
+    out.subtitle = s.subtitle.clone()
+    out.font_family = s.font_family
+    out.title_scale = vitro_basic.text.surface_title_scale(s.padding_preset)
+    out.subtitle_scale = vitro_basic.text.surface_subtitle_scale(s.padding_preset)
+    out.interactive = s.interactive
+    out.disabled = s.disabled
+    out.loading = s.loading
+    out.hovered = s.hovered
+    out.pressed = s.pressed
+    out.focused = s.focused
+    out.hover_overlay_strength = s.cfg.hover_overlay_strength
+    out.press_overlay_strength = s.cfg.press_overlay_strength
+    out.hover_lift_px = mcfg.hover_lift_px
+    out.press_squish_amount = mcfg.press_squish_amount
+    out.backdrop_luma = s.appearance.backdrop_luma
+    out.reduce_transparency = s.appearance.reduce_transparency
+    out.increase_contrast = s.appearance.increase_contrast
+    out.reduce_motion = s.appearance.reduce_motion
+    out.x = s.x
+    out.y = s.y
+    out.padding_preset = s.padding_preset
+    out
+}
+
+pub fn solid_surface_apply_editor_props(
+    mut s: SolidSurfaceState,
+    mut mcfg: vitro_basic.meta_core.MotionLensConfig,
+    p: vitro_basic.meta.SolidSurfaceEditorProps,
+) {
+    let (ew, eh) = effective_solid_surface_size(p.width, p.height)
+    s.x = p.x
+    s.y = p.y
+    s.width = ew
+    s.height = eh
+    s.shape_kind = p.shape_kind
+    s.corner_radius = effective_solid_surface_radius(ew, eh, p.corner_radius)
+    s.padding_preset = p.padding_preset
+
+    s.cfg.variant = p.variant
+    s.cfg.border_width_px = clamp_ss_f32(p.border_width_px, 0.0, 4.0)
+    s.cfg.border_opacity = clamp_ss_f32(p.border_opacity, 0.0, 1.0)
+    s.cfg.top_highlight_alpha = clamp_ss_f32(p.top_highlight_alpha, 0.0, 0.35)
+    s.cfg.hover_overlay_strength = clamp_ss_f32(p.hover_overlay_strength, 0.0, 0.30)
+    s.cfg.press_overlay_strength = clamp_ss_f32(p.press_overlay_strength, 0.0, 0.35)
+    s.solid_enabled = p.solid_enabled && p.variant != SOLID_SURFACE_PLAIN
+
+    s.use_custom_fill = p.use_custom_fill
+    s.fill_r = clamp_ss_f32(p.fill_r, 0.0, 1.0)
+    s.fill_g = clamp_ss_f32(p.fill_g, 0.0, 1.0)
+    s.fill_b = clamp_ss_f32(p.fill_b, 0.0, 1.0)
+
+    s.use_custom_accent = p.use_custom_accent
+    s.accent_r = clamp_ss_f32(p.accent_r, 0.0, 1.0)
+    s.accent_g = clamp_ss_f32(p.accent_g, 0.0, 1.0)
+    s.accent_b = clamp_ss_f32(p.accent_b, 0.0, 1.0)
+
+    s.use_custom_border = p.use_custom_border
+    s.border_r = clamp_ss_f32(p.border_r, 0.0, 1.0)
+    s.border_g = clamp_ss_f32(p.border_g, 0.0, 1.0)
+    s.border_b = clamp_ss_f32(p.border_b, 0.0, 1.0)
+
+    s.title = p.title.clone()
+    s.subtitle = p.subtitle.clone()
+    s.font_family = p.font_family
+
+    s.interactive = p.interactive
+    s.disabled = p.disabled
+    s.loading = p.loading
+    s.hovered = p.hovered
+    s.pressed = p.pressed
+    s.focused = p.focused
+
+    s.appearance = vitro_solid.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_ss_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    }
+
+    mcfg.hover_lift_px = clamp_ss_f32(p.hover_lift_px, 0.0, 6.0)
+    mcfg.press_squish_amount = clamp_ss_f32(p.press_squish_amount, 0.0, 0.12)
+
+    vitro_basic.spring.retune_accessible(mut s.hover_spring, p.hover_spring_duration, p.hover_spring_bounce, p.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut s.press_spring, p.press_spring_duration, p.press_spring_bounce, p.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut s.focus_spring, p.focus_spring_duration, p.focus_spring_bounce, p.reduce_motion)
+}
+
+pub fn solid_surface_update_with_editor_props(
+    mut s: SolidSurfaceState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    p: vitro_basic.meta.SolidSurfaceEditorProps,
+) -> bool {
+    let env = vitro_solid.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_ss_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    }
+    s.appearance = env
+    vitro_basic.spring.retune_accessible(mut s.hover_spring, p.hover_spring_duration, p.hover_spring_bounce, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut s.press_spring, p.press_spring_duration, p.press_spring_bounce, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut s.focus_spring, p.focus_spring_duration, p.focus_spring_bounce, env.reduce_motion)
+
+    let activated = false
+    let can_interact = s.interactive && !s.disabled && !s.loading
+
+    if !can_interact {
+        s.hovered = false
+        s.pressed = false
+        s.pointer_down = false
+        if s.disabled || !s.interactive {
+            s.focused = false
+        }
+    } else {
+        let (ew, eh) = effective_solid_surface_size(s.width, s.height)
+        let cx = s.x + ew * 0.5
+        let cy = s.y + eh * 0.5
+        let min_hit = clamp_ss_f32(p.min_hit_target_px, 24.0, 88.0)
+        let hw = max_ss_f32(ew, min_hit) * 0.5
+        let hh = max_ss_f32(eh, min_hit) * 0.5
+        let inside = !ui_consumed && inp.mouse_x >= cx - hw && inp.mouse_x <= cx + hw && inp.mouse_y >= cy - hh && inp.mouse_y <= cy + hh
+        s.hovered = inside || p.hovered
+
+        if inp.key_escape != 0 && s.pointer_down {
+            s.pointer_down = false
+            s.pressed = false
+        } else {
+            if inside && inp.mouse_just_pressed != 0 {
+                s.pointer_down = true
+                s.pressed = true
+            }
+            if s.pointer_down && inp.mouse_down != 0 {
+                s.pressed = inside
+            }
+            if s.pointer_down && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+                s.pointer_down = false
+                s.pressed = false
+                if inside {
+                    s.click_count += 1
+                    activated = true
+                }
+            }
+        }
+        if s.focused && (inp.key_activate != 0 || inp.key_enter != 0) {
+            s.click_count += 1
+            activated = true
+            let impulse: f32 = if env.reduce_motion { 4.0 } else { 16.0 }
+            vitro_basic.spring.retarget_with_velocity(mut s.press_spring, 0.0, impulse)
+        }
+    }
+
+    let kb_held = can_interact && s.focused && inp.key_activate_held != 0
+    let target_hover: f32 = if (s.hovered || p.hovered) && can_interact { 1.0 } else { 0.0 }
+    let target_press: f32 = if (s.pressed || p.pressed || kb_held) && can_interact { 1.0 } else { 0.0 }
+    let target_focus: f32 = if (s.focused || p.focused) && s.interactive && !s.disabled { 1.0 } else { 0.0 }
+
+    vitro_basic.spring.retarget(mut s.hover_spring, target_hover)
+    vitro_basic.spring.retarget(mut s.press_spring, target_press)
+    vitro_basic.spring.retarget(mut s.focus_spring, target_focus)
+
+    vitro_basic.spring.step(mut s.hover_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut s.press_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut s.focus_spring, inp.dt_sec)
+
+    s.prev_loading_phase = s.loading_phase
+    if s.loading {
+        s.loading_phase = s.loading_phase + inp.dt_sec * 5.2
+        if s.loading_phase > 62.83185 {
+            s.loading_phase = s.loading_phase - 62.83185
+        }
+    } else {
+        s.loading_phase = 0.0
+    }
+    activated
+}
+
+pub fn solid_surface_draw_with_editor_props(
+    s: SolidSurfaceState,
+    p: vitro_basic.meta.SolidSurfaceEditorProps,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    let env = vitro_solid.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_ss_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    }
+    let (ew, eh) = effective_solid_surface_size(s.width, s.height)
+    let base_hw = ew * 0.5
+    let base_hh = eh * 0.5
+    let base_r = solid_surface_resolve_radius(s)
+
+    vitro_basic.hit_test.register_node(mut reg, s.id, "SolidSurface", s.x, s.y, ew, eh)
+
+    let hover_v = if s.interactive { s.hover_spring.value * (p.hover_lift_px / 2.5) } else { 0.0 }
+    let press_v = if s.interactive { s.press_spring.value * (p.press_squish_amount / 0.05) } else { 0.0 }
+    let focus_v = if s.interactive { s.focus_spring.value } else { 0.0 }
+
+    let motion_mult: f32 = if env.reduce_motion { 0.0 } else { 1.0 }
+    let lift_y = (0.0 - hover_v * 1.2 + press_v * 0.8) * motion_mult
+    let scale_x: f32 = 1.0 + press_v * 0.012 * motion_mult
+    let scale_y: f32 = 1.0 - press_v * 0.022 * motion_mult
+    let anim_w = ew * scale_x
+    let anim_h = eh * scale_y
+    let anim_hw = anim_w * 0.5
+    let anim_hh = anim_h * 0.5
+    let draw_cx = s.x + base_hw
+    let draw_cy = s.y + base_hh + lift_y
+    let draw_x = draw_cx - anim_hw
+    let draw_y = draw_cy - anim_hh
+    let eff_r = effective_solid_surface_radius(anim_w, anim_h, base_r)
+
+    let is_plain = !p.solid_enabled || !s.solid_enabled || s.cfg.variant == SOLID_SURFACE_PLAIN
+    let is_prominent = s.cfg.variant == SOLID_SURFACE_PROMINENT
+    let tokens = vitro_solid.solid_tokens_active.resolve_solid_surface_tokens(
+        if is_plain { SOLID_SURFACE_PLAIN } else { s.cfg.variant },
+        env,
+        s.disabled,
+        p.use_custom_fill,
+        p.fill_r,
+        p.fill_g,
+        p.fill_b,
+        p.use_custom_accent,
+        p.accent_r,
+        p.accent_g,
+        p.accent_b,
+        p.border_width_px,
+        p.border_opacity,
+        p.use_custom_border,
+        p.border_r,
+        p.border_g,
+        p.border_b,
+        p.top_highlight_alpha,
+        p.hover_overlay_strength,
+        p.press_overlay_strength,
+    )
+
+    if !is_plain {
+        if tokens.has_shadow {
+            vitro_solid.solid_material.push_solid_shadow_tuned(
+                draw_x,
+                draw_y,
+                anim_w,
+                anim_h,
+                eff_r,
+                hover_v * motion_mult,
+                press_v * motion_mult,
+                s.disabled,
+                env,
+                p.shadow_enabled,
+                p.shadow_ambient_opacity,
+                p.shadow_ambient_spread_px,
+                p.shadow_ambient_offset_y_px,
+                p.shadow_contact_opacity,
+                p.shadow_contact_offset_y_px,
+            )
+        }
+        vitro_solid.solid_material.push_solid_body(
+            tokens,
+            draw_x,
+            draw_y,
+            anim_w,
+            anim_h,
+            eff_r,
+            hover_v,
+            press_v,
+            s.disabled,
+        )
+    }
+
+    vitro_solid.solid_material.push_solid_focus_ring(
+        draw_x,
+        draw_y,
+        anim_w,
+        anim_h,
+        eff_r,
+        focus_v,
+        is_prominent,
+        env,
+    )
+
+    let alpha: f32 = if s.disabled { 0.44 } else { 0.98 }
+    if s.loading {
+        let spin_r = clamp_ss_f32(min_ss_f32(anim_w, anim_h) * 0.16, 6.0, 11.0)
+        draw_solid_surface_spinner(draw_cx, draw_cy, spin_r, s.loading_phase, tokens.fg_r, tokens.fg_g, tokens.fg_b, alpha)
+        return
+    }
+
+    let has_title = s.title.len() > 0
+    let has_sub = s.subtitle.len() > 0
+    if !has_title && !has_sub {
+        return
+    }
+
+    let (ix, iy, iw, ih) = solid_surface_content_rect(s)
+    vitro_host.host.VitroHost.set_ui_clip(ix, iy + lift_y, iw, ih)
+
+    let title_scale = clamp_ss_f32(p.title_scale, 0.70, 2.50)
+    let sub_scale = clamp_ss_f32(p.subtitle_scale, 0.60, 2.00)
+    let title_cap = vitro_basic.text.text_cap_height_for(s.font_family, title_scale)
+    let sub_cap = vitro_basic.text.text_cap_height_for(s.font_family, sub_scale)
+    let title_opt_y = vitro_basic.text.text_optical_y_offset_for(s.font_family, title_scale)
+    let sub_opt_y = vitro_basic.text.text_optical_y_offset_for(s.font_family, sub_scale)
+    let line_gap = clamp_ss_f32(p.line_gap_px, 0.0, 24.0)
+
+    if has_title && has_sub {
+        let disp_title = vitro_basic.text.truncate_text_for(s.font_family, title_scale, s.title, iw)
+        let disp_sub = vitro_basic.text.truncate_text_for(s.font_family, sub_scale, s.subtitle, iw)
+        let total_h = title_cap + line_gap + sub_cap
+        let top_y = draw_cy - total_h * 0.5
+        let tw = vitro_basic.text.measure_text_width_for(s.font_family, title_scale, disp_title)
+        let sw = vitro_basic.text.measure_text_width_for(s.font_family, sub_scale, disp_sub)
+        let tx = max_ss_f32(ix, draw_cx - tw * 0.5)
+        let sx = max_ss_f32(ix, draw_cx - sw * 0.5)
+        vitro_host.host.draw_text(tx, top_y + title_opt_y, title_scale, disp_title, tokens.fg_r, tokens.fg_g, tokens.fg_b, alpha)
+        vitro_host.host.draw_text(sx, top_y + title_cap + line_gap + sub_opt_y, sub_scale, disp_sub, tokens.sub_r, tokens.sub_g, tokens.sub_b, alpha * 0.85)
+    } else if has_title {
+        let disp_title = vitro_basic.text.truncate_text_for(s.font_family, title_scale, s.title, iw)
+        let tw = vitro_basic.text.measure_text_width_for(s.font_family, title_scale, disp_title)
+        let tx = max_ss_f32(ix, draw_cx - tw * 0.5)
+        let ty = draw_cy - title_cap * 0.5 + title_opt_y
+        vitro_host.host.draw_text(tx, ty, title_scale, disp_title, tokens.fg_r, tokens.fg_g, tokens.fg_b, alpha)
+    } else {
+        let disp_sub = vitro_basic.text.truncate_text_for(s.font_family, sub_scale, s.subtitle, iw)
+        let sw = vitro_basic.text.measure_text_width_for(s.font_family, sub_scale, disp_sub)
+        let sx = max_ss_f32(ix, draw_cx - sw * 0.5)
+        let sy = draw_cy - sub_cap * 0.5 + sub_opt_y
+        vitro_host.host.draw_text(sx, sy, sub_scale, disp_sub, tokens.sub_r, tokens.sub_g, tokens.sub_b, alpha * 0.85)
+    }
+
+    vitro_host.host.VitroHost.clear_ui_clip()
+}

@@ -1,0 +1,3163 @@
+namespace vitro_studio.sandbox
+
+// Clean Component-by-Component Sandbox
+// Active: #1 GlassSurface, #2 GlassButton, #3 GlassJoinButton (+ auto-summoned ButtonGroup (id))
+// - All other components are staged safely in components_staging/
+// - Supports Main Glass Config (live inherit) + per-node Custom Glass Config override
+
+@derive(std.Json)
+pub struct SandboxNode {
+    pub id: str,
+    pub kind: str,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub label: str,
+    pub placeholder: str,
+    pub variant: i32,
+    pub size: i32,
+    pub tint_variant: i32,
+    pub corner_radius: f32,
+    pub value: f32,
+    pub step: f32,
+    pub min_val: f32,
+    pub max_val: f32,
+    pub disabled: bool,
+    pub loading: bool,
+    pub spinner_style: i32, // 0 = 8-Dot (CPU), 1 = Arc Ring (GPU shader)
+    pub secure_mode: bool,
+    pub show_ticks: bool,
+    // Main vs Custom Glass override (false = inherit live from Main Glass tab)
+    pub use_custom_glass: bool,
+    pub custom_glass: vitro_basic.meta.GlassSurfaceConfig,
+    // Full real GlassSurface EditorProps (used when kind == "GlassSurface")
+    pub surface_props: vitro_basic.meta.GlassSurfaceEditorProps,
+    // Full real GlassButton EditorProps (used when kind == "GlassButton")
+    pub button_props: vitro_basic.meta.GlassButtonEditorProps,
+    // Single joinable button props (used when kind == "GlassJoinButton")
+    pub join_props: vitro_basic_glass.merge_buttons.JoinButtonProps,
+    // Auto-summoned invisible ButtonGroup controller props (used when kind == "ButtonGroup")
+    pub group_props: vitro_basic_glass.merge_buttons.ButtonGroupProps,
+    // Full real GlassToggle EditorProps + rich Track ON/OFF & Handle styling
+    pub toggle_props: vitro_basic.meta.GlassToggleEditorProps,
+    pub toggle_style: vitro_basic_glass.toggle.ToggleStyleProps,
+    // Full real GlassSlider EditorProps + rich Track/Fill & Handle styling
+    pub slider_props: vitro_basic.meta.GlassSliderEditorProps,
+    pub slider_style: vitro_basic_glass.slider.SliderStyleProps,
+    // Full real SegmentedControl EditorProps + rich Track & Active Capsule styling
+    pub seg_props: vitro_basic.meta.SegmentedControlEditorProps,
+    pub seg_style: vitro_basic_glass.segmented.SegmentedStyleProps,
+    // Full real GlassTabBar EditorProps + rich Bar & Active Droplet styling
+    pub tabbar_props: vitro_basic.meta.GlassTabBarEditorProps,
+    pub tabbar_style: vitro_basic_glass.tabbar.TabBarStyleProps,
+    // Full real TextField EditorProps + rich Well styling
+    pub tf_props: vitro_basic.meta.TextFieldEditorProps,
+    pub tf_style: vitro_basic_glass.textfield.TextFieldStyleProps,
+    // Full real SearchField EditorProps (collapsed/expanded width, popover & recent history)
+    pub sf_props: vitro_basic.meta.SearchFieldEditorProps,
+    // Full real GlassStepper EditorProps + rich Capsule/Divider styling
+    pub stepper_props: vitro_basic.meta.GlassStepperEditorProps,
+    pub stepper_style: vitro_basic_glass.stepper.StepperStyleProps,
+}
+
+@derive(std.Json)
+pub struct SandboxDocument {
+    pub schema_version: i32,
+    pub wallpaper_id: i32,
+    pub next_seq: i32,
+    pub selected_id: str,
+    pub nodes: Vec<SandboxNode>,
+}
+
+pub struct SandboxRuntime {
+    pub doc: SandboxDocument,
+    pub dragging_id: str,
+    pub drag_offset_x: f32,
+    pub drag_offset_y: f32,
+    pub drag_moved: bool,
+    pub resizing_id: str,
+    pub resize_handle: i32, // 0=none, 1=NW, 2=NE, 3=SW, 4=SE
+    pub resize_start_mx: f32,
+    pub resize_start_my: f32,
+    pub resize_orig_x: f32,
+    pub resize_orig_y: f32,
+    pub resize_orig_w: f32,
+    pub resize_orig_h: f32,
+    pub snap_x_active: bool,
+    pub snap_x_pos: f32,
+    pub snap_y_active: bool,
+    pub snap_y_pos: f32,
+    pub hover_id: str,
+    pub focused_node_id: str,
+    pub preview_mode: bool,
+    pub dirty: bool,
+    pub anim_time: f32,
+    pub prev_mouse_x: f32,
+    pub prev_mouse_y: f32,
+    pub has_prev_mouse: bool,
+    pub vel_x: f32,
+    pub vel_y: f32,
+    // Live stateful pools
+    pub surfaces: Vec<vitro_basic_glass.surface.GlassSurfaceState>,
+    pub buttons: Vec<vitro_basic_glass.button.GlassButtonState>,
+    pub join_btns: Vec<vitro_basic_glass.merge_buttons.JoinButtonState>,
+    pub toggles: Vec<vitro_basic_glass.toggle.GlassToggleState>,
+    pub sliders: Vec<vitro_basic_glass.slider.GlassSliderState>,
+    pub segmenteds: Vec<vitro_basic_glass.segmented.SegmentedControlState>,
+    pub tabbars: Vec<vitro_basic_glass.tabbar.GlassTabBarState>,
+    pub textfields: Vec<vitro_basic_glass.textfield.TextFieldState>,
+    pub searchfields: Vec<vitro_basic_glass.searchfield.SearchFieldState>,
+    pub steppers: Vec<vitro_basic_glass.stepper.GlassStepperState>,
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn abs_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+// Resolve effective glass config for a node: inherits Main Glass unless use_custom_glass is true.
+pub fn effective_glass_cfg(
+    nd: SandboxNode,
+    main_cfg: vitro_basic.meta.GlassSurfaceConfig,
+) -> vitro_basic.meta.GlassSurfaceConfig {
+    if nd.use_custom_glass { nd.custom_glass } else { main_cfg }
+}
+
+pub fn is_bright_backdrop_at(wallpaper_id: i32, node_cx: f32, win_w: f32) -> bool {
+    if wallpaper_id == 2 { return true }
+    if wallpaper_id == 1 && node_cx < win_w * 0.5 { return true }
+    false
+}
+
+pub fn all_component_kinds() -> Vec<str> {
+    ["GlassSurface", "GlassButton", "GlassJoinButton", "GlassToggle", "GlassSlider", "SegmentedControl", "GlassTabBar", "TextField", "SearchField", "GlassStepper"]
+}
+
+pub fn kind_group(kind: str) -> i32 {
+    let _k = kind
+    0
+}
+
+pub fn palette_group_label(group_idx: i32) -> str {
+    let _g = group_idx
+    "ACTIVE COMPONENTS (10)"
+}
+
+pub fn component_kind_indices_in_group(group_idx: i32) -> Vec<i32> {
+    if group_idx == 0 { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] } else { [] }
+}
+
+pub fn kind_prefix(kind: str) -> str {
+    if kind == "GlassSurface" { "surface" }
+    else if kind == "GlassButton" { "btn" }
+    else if kind == "GlassJoinButton" { "jbtn" }
+    else if kind == "ButtonGroup" { "group" }
+    else if kind == "GlassToggle" { "toggle" }
+    else if kind == "GlassSlider" { "slider" }
+    else if kind == "SegmentedControl" { "seg" }
+    else if kind == "GlassTabBar" { "tabbar" }
+    else if kind == "TextField" { "tf" }
+    else if kind == "SearchField" { "search" }
+    else if kind == "GlassStepper" { "stepper" }
+    else { "node" }
+}
+
+pub fn kind_short_label(kind: str) -> str {
+    kind.clone()
+}
+
+pub fn meta_for_kind(kind: str) -> vitro_basic.meta_core.ComponentMeta {
+    if kind == "GlassButton" {
+        vitro_basic.meta.glass_button_meta()
+    } else if kind == "GlassToggle" {
+        vitro_basic.meta.glass_toggle_meta()
+    } else if kind == "GlassSlider" {
+        vitro_basic.meta.glass_slider_meta()
+    } else if kind == "SegmentedControl" {
+        vitro_basic.meta.segmented_control_meta()
+    } else if kind == "GlassTabBar" {
+        vitro_basic.meta.glass_tabbar_meta()
+    } else if kind == "TextField" {
+        vitro_basic.meta.text_field_meta()
+    } else if kind == "SearchField" {
+        vitro_basic.meta.search_field_meta()
+    } else if kind == "GlassStepper" {
+        vitro_basic.meta.glass_stepper_meta()
+    } else {
+        vitro_basic.meta.glass_surface_meta()
+    }
+}
+
+pub fn make_node_of_kind(id: str, kind: str, x: f32, y: f32) -> SandboxNode {
+    let sp = vitro_basic.meta.default_surface_editor_props()
+    let bp = vitro_basic.meta.default_button_editor_props()
+    let jp = vitro_basic_glass.merge_buttons.default_join_button_props(1, "Join", 1)
+    let gp = vitro_basic_glass.merge_buttons.default_button_group_props(1)
+    let tp = vitro_basic.meta.default_toggle_editor_props()
+    let tsty = vitro_basic_glass.toggle.default_toggle_style_props()
+    let slp = vitro_basic.meta.default_slider_editor_props()
+    let slsty = vitro_basic_glass.slider.default_slider_style_props()
+    let sgp = vitro_basic.meta.default_segmented_editor_props()
+    let sgsty = vitro_basic_glass.segmented.default_segmented_style_props()
+    let tbp = vitro_basic.meta.default_tabbar_editor_props()
+    let tbsty = vitro_basic_glass.tabbar.default_tabbar_style_props()
+    let tfp = vitro_basic.meta.default_textfield_editor_props()
+    let tfsty = vitro_basic_glass.textfield.default_textfield_style_props()
+    let sfp = vitro_basic.meta.default_searchfield_editor_props()
+    let stp = vitro_basic.meta.default_stepper_editor_props()
+    let ststy = vitro_basic_glass.stepper.default_stepper_style_props()
+    let def_g = vitro_basic.meta.default_glass_config()
+
+    if kind == "GlassStepper" {
+        let (sw, sh) = vitro_basic_glass.stepper.stepper_dimensions_for_size(1, true)
+        stp.x = x
+        stp.y = y
+        stp.width = sw
+        stp.height = sh
+        stp.label = "Stepper"
+        stp.value = 3.0
+        stp.min_val = 0.0
+        stp.max_val = 10.0
+        stp.step = 1.0
+        stp.show_value = true
+        stp.glass_enabled = true
+        return SandboxNode {
+            id: id.clone(),
+            kind: kind.clone(),
+            x: x,
+            y: y,
+            w: sw,
+            h: sh,
+            label: stp.label.clone(),
+            placeholder: "",
+            variant: stp.glass_variant,
+            size: stp.size_preset,
+            tint_variant: 0,
+            corner_radius: sh * 0.5,
+            value: stp.value,
+            step: stp.step,
+            min_val: stp.min_val,
+            max_val: stp.max_val,
+            disabled: false,
+            loading: false,
+            spinner_style: 0,
+            secure_mode: false,
+            show_ticks: false,
+            use_custom_glass: false,
+            custom_glass: def_g,
+            surface_props: sp,
+            button_props: bp,
+            join_props: jp,
+            group_props: gp,
+            toggle_props: tp,
+            toggle_style: tsty,
+            slider_props: slp,
+            slider_style: slsty,
+            seg_props: sgp,
+            seg_style: sgsty,
+            tabbar_props: tbp,
+            tabbar_style: tbsty,
+            tf_props: tfp,
+            tf_style: tfsty,
+            sf_props: sfp,
+            stepper_props: stp,
+            stepper_style: ststy,
+        }
+    }
+
+    if kind == "SearchField" {
+        sfp.x = x
+        sfp.y = y
+        sfp.collapsed_width = 210.0
+        sfp.expanded_width = 296.0
+        sfp.height = 36.0
+        sfp.placeholder = "Search components..."
+        sfp.glass_enabled = true
+        return SandboxNode {
+            id: id.clone(),
+            kind: kind.clone(),
+            x: x,
+            y: y,
+            w: sfp.collapsed_width,
+            h: sfp.height,
+            label: "SearchField",
+            placeholder: sfp.placeholder.clone(),
+            variant: sfp.glass_variant,
+            size: sfp.size_preset,
+            tint_variant: 0,
+            corner_radius: sfp.height * 0.5,
+            value: 0.0,
+            step: 1.0,
+            min_val: 0.0,
+            max_val: 0.0,
+            disabled: false,
+            loading: false,
+            spinner_style: 0,
+            secure_mode: false,
+            show_ticks: false,
+            use_custom_glass: false,
+            custom_glass: def_g,
+            surface_props: sp,
+            button_props: bp,
+            join_props: jp,
+            group_props: gp,
+            toggle_props: tp,
+            toggle_style: tsty,
+            slider_props: slp,
+            slider_style: slsty,
+            seg_props: sgp,
+            seg_style: sgsty,
+            tabbar_props: tbp,
+            tabbar_style: tbsty,
+            tf_props: tfp,
+            tf_style: tfsty,
+            sf_props: sfp,
+            stepper_props: stp,
+            stepper_style: ststy,
+        }
+    }
+
+    if kind == "TextField" {
+        tfp.x = x
+        tfp.y = y
+        tfp.width = 240.0
+        tfp.height = 36.0
+        tfp.placeholder = "Type glass note..."
+        tfp.glass_enabled = true
+        return SandboxNode {
+            id: id.clone(),
+            kind: kind.clone(),
+            x: x,
+            y: y,
+            w: tfp.width,
+            h: tfp.height,
+            label: "TextField",
+            placeholder: tfp.placeholder.clone(),
+            variant: tfp.glass_variant,
+            size: tfp.size_preset,
+            tint_variant: 0,
+            corner_radius: tfp.corner_radius,
+            value: 0.0,
+            step: 0.0,
+            min_val: 0.0,
+            max_val: 0.0,
+            disabled: false,
+            loading: false,
+            spinner_style: 0,
+            secure_mode: false,
+            show_ticks: false,
+            use_custom_glass: false,
+            custom_glass: def_g,
+            surface_props: sp,
+            button_props: bp,
+            join_props: jp,
+            group_props: gp,
+            toggle_props: tp,
+            toggle_style: tsty,
+            slider_props: slp,
+            slider_style: slsty,
+            seg_props: sgp,
+            seg_style: sgsty,
+            tabbar_props: tbp,
+            tabbar_style: tbsty,
+            tf_props: tfp,
+            tf_style: tfsty,
+            sf_props: sfp,
+            stepper_props: stp,
+            stepper_style: ststy,
+        }
+    }
+
+    if kind == "GlassTabBar" {
+        tbp.x = x
+        tbp.y = y
+        tbp.width = 420.0
+        tbp.height = 56.0
+        tbp.tab_count = 5
+        tbp.tab_labels = "Home|Explore|Inbox|Audio|Profile"
+        tbp.selected_index = 0
+        tbp.glass_enabled = true
+        return SandboxNode {
+            id: id.clone(),
+            kind: kind.clone(),
+            x: x,
+            y: y,
+            w: tbp.width,
+            h: tbp.height,
+            label: "TabBar",
+            placeholder: "",
+            variant: tbp.glass_variant,
+            size: tbp.size_preset,
+            tint_variant: tbp.tint_variant,
+            corner_radius: tbp.height * 0.5,
+            value: tbp.selected_index.to_f32(),
+            step: 1.0,
+            min_val: 0.0,
+            max_val: 4.0,
+            disabled: false,
+            loading: false,
+            spinner_style: 0,
+            secure_mode: false,
+            show_ticks: false,
+            use_custom_glass: false,
+            custom_glass: def_g,
+            surface_props: sp,
+            button_props: bp,
+            join_props: jp,
+            group_props: gp,
+            toggle_props: tp,
+            toggle_style: tsty,
+            slider_props: slp,
+            slider_style: slsty,
+            seg_props: sgp,
+            seg_style: sgsty,
+            tabbar_props: tbp,
+            tabbar_style: tbsty,
+            tf_props: tfp,
+            tf_style: tfsty,
+            sf_props: sfp,
+            stepper_props: stp,
+            stepper_style: ststy,
+        }
+    }
+
+    if kind == "SegmentedControl" {
+        sgp.x = x
+        sgp.y = y
+        sgp.width = 300.0
+        sgp.height = 34.0
+        sgp.segment_count = 4
+        sgp.segment_labels = "Day|Week|Month|Year"
+        sgp.selected_index = 1
+        sgp.glass_enabled = true
+        return SandboxNode {
+            id: id.clone(),
+            kind: kind.clone(),
+            x: x,
+            y: y,
+            w: sgp.width,
+            h: sgp.height,
+            label: "Segmented",
+            placeholder: "",
+            variant: sgp.glass_variant,
+            size: sgp.size_preset,
+            tint_variant: sgp.tint_variant,
+            corner_radius: sgp.height * 0.5,
+            value: sgp.selected_index.to_f32(),
+            step: 1.0,
+            min_val: 0.0,
+            max_val: 3.0,
+            disabled: false,
+            loading: false,
+            spinner_style: 0,
+            secure_mode: false,
+            show_ticks: false,
+            use_custom_glass: false,
+            custom_glass: def_g,
+            surface_props: sp,
+            button_props: bp,
+            join_props: jp,
+            group_props: gp,
+            toggle_props: tp,
+            toggle_style: tsty,
+            slider_props: slp,
+            slider_style: slsty,
+            seg_props: sgp,
+            seg_style: sgsty,
+            tabbar_props: tbp,
+            tabbar_style: tbsty,
+            tf_props: tfp,
+            tf_style: tfsty,
+            sf_props: sfp,
+            stepper_props: stp,
+            stepper_style: ststy,
+        }
+    }
+
+    if kind == "GlassSlider" {
+        let sh: f32 = 38.0
+        slp.x = x
+        slp.y = y + sh * 0.5
+        slp.width = 240.0
+        slp.label = "Slider"
+        slp.unit = "%"
+        slp.value = 60.0
+        slp.glass_enabled = true
+        slp.show_bubble = true
+        return SandboxNode {
+            id: id.clone(),
+            kind: kind.clone(),
+            x: x,
+            y: y,
+            w: slp.width,
+            h: sh,
+            label: slp.label.clone(),
+            placeholder: "",
+            variant: slp.glass_variant,
+            size: 1,
+            tint_variant: slp.tint_variant,
+            corner_radius: slp.track_height_px * 0.5,
+            value: slp.value,
+            step: slp.step,
+            min_val: slp.min_val,
+            max_val: slp.max_val,
+            disabled: false,
+            loading: false,
+            spinner_style: 0,
+            secure_mode: false,
+            show_ticks: false,
+            use_custom_glass: false,
+            custom_glass: def_g,
+            surface_props: sp,
+            button_props: bp,
+            join_props: jp,
+            group_props: gp,
+            toggle_props: tp,
+            toggle_style: tsty,
+            slider_props: slp,
+            slider_style: slsty,
+            seg_props: sgp,
+            seg_style: sgsty,
+            tabbar_props: tbp,
+            tabbar_style: tbsty,
+            tf_props: tfp,
+            tf_style: tfsty,
+            sf_props: sfp,
+            stepper_props: stp,
+            stepper_style: ststy,
+        }
+    }
+
+    if kind == "GlassToggle" {
+        tp.x = x
+        tp.y = y
+        tp.label = "Toggle"
+        tp.value = true
+        tp.glass_enabled = true
+        return SandboxNode {
+            id: id.clone(),
+            kind: kind.clone(),
+            x: x,
+            y: y,
+            w: tp.track_w,
+            h: tp.track_h,
+            label: tp.label.clone(),
+            placeholder: "",
+            variant: tp.glass_variant,
+            size: tp.size_preset,
+            tint_variant: tp.tint_variant,
+            corner_radius: tp.track_h * 0.5,
+            value: 1.0,
+            step: 1.0,
+            min_val: 0.0,
+            max_val: 1.0,
+            disabled: false,
+            loading: false,
+            spinner_style: 0,
+            secure_mode: false,
+            show_ticks: false,
+            use_custom_glass: false,
+            custom_glass: def_g,
+            surface_props: sp,
+            button_props: bp,
+            join_props: jp,
+            group_props: gp,
+            toggle_props: tp,
+            toggle_style: tsty,
+            slider_props: slp,
+            slider_style: slsty,
+            seg_props: sgp,
+            seg_style: sgsty,
+            tabbar_props: tbp,
+            tabbar_style: tbsty,
+            tf_props: tfp,
+            tf_style: tfsty,
+            sf_props: sfp,
+            stepper_props: stp,
+            stepper_style: ststy,
+        }
+    }
+
+    if kind == "ButtonGroup" {
+        return SandboxNode {
+            id: id.clone(),
+            kind: kind.clone(),
+            x: x,
+            y: y,
+            w: 120.0,
+            h: 40.0,
+            label: "ButtonGroup",
+            placeholder: "",
+            variant: 0,
+            size: 1,
+            tint_variant: 0,
+            corner_radius: 18.0,
+            value: 0.0,
+            step: 1.0,
+            min_val: 0.0,
+            max_val: 48.0,
+            disabled: false,
+            loading: false,
+            spinner_style: 0,
+            secure_mode: false,
+            show_ticks: false,
+            use_custom_glass: false,
+            custom_glass: def_g,
+            surface_props: sp,
+            button_props: bp,
+            join_props: jp,
+            group_props: gp,
+            toggle_props: tp,
+            toggle_style: tsty,
+            slider_props: slp,
+            slider_style: slsty,
+            seg_props: sgp,
+            seg_style: sgsty,
+            tabbar_props: tbp,
+            tabbar_style: tbsty,
+            tf_props: tfp,
+            tf_style: tfsty,
+            sf_props: sfp,
+            stepper_props: stp,
+            stepper_style: ststy,
+        }
+    }
+
+    if kind == "GlassJoinButton" {
+        let jw: f32 = 112.0
+        let jh: f32 = 38.0
+        return SandboxNode {
+            id: id.clone(),
+            kind: kind.clone(),
+            x: x,
+            y: y,
+            w: jw,
+            h: jh,
+            label: jp.label.clone(),
+            placeholder: "",
+            variant: jp.variant,
+            size: 1,
+            tint_variant: 0,
+            corner_radius: jp.corner_radius,
+            value: 0.0,
+            step: 1.0,
+            min_val: 0.0,
+            max_val: 48.0,
+            disabled: false,
+            loading: false,
+            spinner_style: 0,
+            secure_mode: false,
+            show_ticks: false,
+            use_custom_glass: false,
+            custom_glass: def_g,
+            surface_props: sp,
+            button_props: bp,
+            join_props: jp,
+            group_props: gp,
+            toggle_props: tp,
+            toggle_style: tsty,
+            slider_props: slp,
+            slider_style: slsty,
+            seg_props: sgp,
+            seg_style: sgsty,
+            tabbar_props: tbp,
+            tabbar_style: tbsty,
+            tf_props: tfp,
+            tf_style: tfsty,
+            sf_props: sfp,
+            stepper_props: stp,
+            stepper_style: ststy,
+        }
+    }
+
+    if kind == "GlassButton" {
+        let bw: f32 = 156.0
+        let bh: f32 = 36.0
+        bp.cx = x + bw * 0.5
+        bp.cy = y + bh * 0.5
+        bp.width = bw
+        bp.height = bh
+        bp.corner_radius = 18.0
+        bp.label = "Button"
+        bp.icon_kind = 1
+        bp.content_mode = 0
+        bp.glass_enabled = true
+        return SandboxNode {
+            id: id.clone(),
+            kind: kind.clone(),
+            x: x,
+            y: y,
+            w: bw,
+            h: bh,
+            label: "Button",
+            placeholder: "",
+            variant: bp.variant,
+            size: bp.size,
+            tint_variant: 0,
+            corner_radius: bp.corner_radius,
+            value: def_g.refraction_strength,
+            step: 1.0,
+            min_val: 0.0,
+            max_val: 64.0,
+            disabled: false,
+            loading: false,
+            spinner_style: 0,
+            secure_mode: false,
+            show_ticks: false,
+            use_custom_glass: false,
+            custom_glass: def_g,
+            surface_props: sp,
+            button_props: bp,
+            join_props: jp,
+            group_props: gp,
+            toggle_props: tp,
+            toggle_style: tsty,
+            slider_props: slp,
+            slider_style: slsty,
+            seg_props: sgp,
+            seg_style: sgsty,
+            tabbar_props: tbp,
+            tabbar_style: tbsty,
+            tf_props: tfp,
+            tf_style: tfsty,
+            sf_props: sfp,
+            stepper_props: stp,
+            stepper_style: ststy,
+        }
+    }
+
+    sp.x = x
+    sp.y = y
+    sp.width = 280.0
+    sp.height = 148.0
+    sp.corner_radius = 24.0
+    sp.title = "GlassSurface"
+    sp.subtitle = "Liquid Glass Card"
+    sp.interactive = true
+    sp.glass_enabled = true
+    SandboxNode {
+        id: id.clone(),
+        kind: kind.clone(),
+        x: x,
+        y: y,
+        w: 280.0,
+        h: 148.0,
+        label: "GlassSurface",
+        placeholder: "Liquid Glass Card",
+        variant: sp.variant,
+        size: 1,
+        tint_variant: 0,
+        corner_radius: sp.corner_radius,
+        value: def_g.refraction_strength,
+        step: 1.0,
+        min_val: 0.0,
+        max_val: 64.0,
+        disabled: false,
+        loading: false,
+        spinner_style: 0,
+        secure_mode: false,
+        show_ticks: false,
+        use_custom_glass: false,
+        custom_glass: def_g,
+        surface_props: sp,
+        button_props: bp,
+        join_props: jp,
+        group_props: gp,
+        toggle_props: tp,
+        toggle_style: tsty,
+        slider_props: slp,
+        slider_style: slsty,
+        seg_props: sgp,
+        seg_style: sgsty,
+        tabbar_props: tbp,
+        tabbar_style: tbsty,
+        tf_props: tfp,
+        tf_style: tfsty,
+        sf_props: sfp,
+        stepper_props: stp,
+        stepper_style: ststy,
+    }
+}
+
+pub fn sandbox_default_doc(win_w: f32, win_h: f32) -> SandboxDocument {
+    let left_x: f32 = 256.0
+    let right_x: f32 = win_w - 322.0
+    let cw = if right_x - left_x > 360.0 { right_x - left_x } else { 360.0 }
+    let cx = left_x + cw * 0.5
+    let cy = 70.0 + (win_h - 124.0) * 0.5
+
+    let s1 = make_node_of_kind("surface_1", "GlassSurface", cx - 160.0, cy - 246.0)
+    s1.w = 320.0
+    s1.h = 136.0
+    s1.surface_props.x = s1.x
+    s1.surface_props.y = s1.y
+    s1.surface_props.width = s1.w
+    s1.surface_props.height = s1.h
+    s1.surface_props.title = "GlassSurface #1"
+    s1.surface_props.subtitle = "Inherits Main Glass"
+
+    let j1 = make_node_of_kind("jbtn_1", "GlassJoinButton", cx - 122.0, cy - 78.0)
+    j1.join_props.group_id = 1
+    j1.join_props.label = "Play"
+    j1.join_props.icon_kind = 1
+    j1.label = "Play"
+
+    let j2 = make_node_of_kind("jbtn_2", "GlassJoinButton", cx + 8.0, cy - 78.0)
+    j2.join_props.group_id = 1
+    j2.join_props.label = "Add"
+    j2.join_props.icon_kind = 2
+    j2.label = "Add"
+
+    let t1 = make_node_of_kind("toggle_1", "GlassToggle", cx - 26.0, cy - 10.0)
+    t1.toggle_props.label = "GlassToggle"
+    t1.toggle_props.value = true
+
+    let sl1 = make_node_of_kind("slider_1", "GlassSlider", cx - 120.0, cy + 58.0)
+    sl1.slider_props.label = "GlassSlider"
+    sl1.slider_props.value = 60.0
+
+    let sg1 = make_node_of_kind("seg_1", "SegmentedControl", cx - 150.0, cy + 126.0)
+    sg1.seg_props.segment_labels = "Day|Week|Month|Year"
+    sg1.seg_props.selected_index = 1
+
+    let tb1 = make_node_of_kind("tabbar_1", "GlassTabBar", cx - 210.0, cy + 196.0)
+    tb1.tabbar_props.tab_labels = "Home|Explore|Inbox|Audio|Profile"
+    tb1.tabbar_props.selected_index = 0
+
+    let tf1 = make_node_of_kind("tf_1", "TextField", cx - 120.0, cy + 272.0)
+    tf1.tf_props.placeholder = "Type glass note..."
+
+    let sf1 = make_node_of_kind("search_1", "SearchField", cx + 150.0, cy + 272.0)
+    sf1.w = 190.0
+    sf1.h = 36.0
+    sf1.sf_props.x = sf1.x
+    sf1.sf_props.y = sf1.y
+    sf1.sf_props.collapsed_width = 190.0
+    sf1.sf_props.expanded_width = 270.0
+    sf1.sf_props.height = 36.0
+    sf1.sf_props.placeholder = "Search components..."
+
+    let st1 = make_node_of_kind("stepper_1", "GlassStepper", cx + 170.0, cy - 10.0)
+    st1.stepper_props.label = "Qty"
+    st1.stepper_props.value = 3.0
+
+    let nodes: Vec<SandboxNode> = []
+    nodes.push(s1)
+    nodes.push(j1)
+    nodes.push(j2)
+    nodes.push(t1)
+    nodes.push(sl1)
+    nodes.push(sg1)
+    nodes.push(tb1)
+    nodes.push(tf1)
+    nodes.push(sf1)
+    nodes.push(st1)
+
+    let doc = SandboxDocument {
+        schema_version: 10,
+        wallpaper_id: 4,
+        next_seq: 10,
+        selected_id: "stepper_1",
+        nodes: move nodes,
+    }
+    ensure_button_groups(mut doc)
+    doc
+}
+
+pub fn sandbox_runtime_new(move doc: SandboxDocument) -> SandboxRuntime {
+    SandboxRuntime {
+        doc: move doc,
+        dragging_id: "",
+        drag_offset_x: 0.0,
+        drag_offset_y: 0.0,
+        drag_moved: false,
+        resizing_id: "",
+        resize_handle: 0,
+        resize_start_mx: 0.0,
+        resize_start_my: 0.0,
+        resize_orig_x: 0.0,
+        resize_orig_y: 0.0,
+        resize_orig_w: 0.0,
+        resize_orig_h: 0.0,
+        snap_x_active: false,
+        snap_x_pos: 0.0,
+        snap_y_active: false,
+        snap_y_pos: 0.0,
+        hover_id: "",
+        focused_node_id: "",
+        preview_mode: false,
+        dirty: false,
+        anim_time: 0.0,
+        prev_mouse_x: 0.0,
+        prev_mouse_y: 0.0,
+        has_prev_mouse: false,
+        vel_x: 0.0,
+        vel_y: 0.0,
+        surfaces: [],
+        buttons: [],
+        join_btns: [],
+        toggles: [],
+        sliders: [],
+        segmenteds: [],
+        tabbars: [],
+        textfields: [],
+        searchfields: [],
+        steppers: [],
+    }
+}
+
+pub fn find_node_index(doc: SandboxDocument, id: str) -> i32 {
+    for i in 0..doc.nodes.len() {
+        if doc.nodes[i].id == id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+pub fn find_group_node_index(doc: SandboxDocument, group_id: i32) -> i32 {
+    for i in 0..doc.nodes.len() {
+        if doc.nodes[i].kind == "ButtonGroup" && doc.nodes[i].group_props.group_id == group_id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn find_surf_idx(rt: SandboxRuntime, id: str) -> i32 {
+    for i in 0..rt.surfaces.len() {
+        if rt.surfaces[i].id == id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn find_btn_idx(rt: SandboxRuntime, id: str) -> i32 {
+    for i in 0..rt.buttons.len() {
+        if rt.buttons[i].id == id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn find_jbtn_idx(rt: SandboxRuntime, id: str) -> i32 {
+    for i in 0..rt.join_btns.len() {
+        if rt.join_btns[i].id == id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn find_toggle_idx(rt: SandboxRuntime, id: str) -> i32 {
+    for i in 0..rt.toggles.len() {
+        if rt.toggles[i].id == id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn find_slider_idx(rt: SandboxRuntime, id: str) -> i32 {
+    for i in 0..rt.sliders.len() {
+        if rt.sliders[i].id == id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn find_seg_idx(rt: SandboxRuntime, id: str) -> i32 {
+    for i in 0..rt.segmenteds.len() {
+        if rt.segmenteds[i].id == id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn find_tabbar_idx(rt: SandboxRuntime, id: str) -> i32 {
+    for i in 0..rt.tabbars.len() {
+        if rt.tabbars[i].id == id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn find_tf_idx(rt: SandboxRuntime, id: str) -> i32 {
+    for i in 0..rt.textfields.len() {
+        if rt.textfields[i].id == id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn find_sf_idx(rt: SandboxRuntime, id: str) -> i32 {
+    for i in 0..rt.searchfields.len() {
+        if rt.searchfields[i].id == id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn find_stepper_idx(rt: SandboxRuntime, id: str) -> i32 {
+    for i in 0..rt.steppers.len() {
+        if rt.steppers[i].id == id {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+fn parse_tab_items(node_id: str, labels_csv: str, max_count: i32, has_search: bool) -> Vec<vitro_basic_glass.tabbar.TabItem> {
+    let items: Vec<vitro_basic_glass.tabbar.TabItem> = []
+    let parts: Vec<str> = labels_csv.split("|")
+    let limit = if max_count < 2 { 2 } else if max_count > 5 { 5 } else { max_count }
+    let fallback: Vec<str> = ["Home", "Explore", "Inbox", "Audio", "Profile"]
+    for i in 0..limit {
+        let ui = i.to_u64()
+        let is_search_slot = has_search && i == limit - 1
+        let lbl = if is_search_slot {
+            "Search"
+        } else if ui < parts.len() && parts[ui].len() > 0 {
+            parts[ui].clone()
+        } else {
+            fallback[ui].clone()
+        }
+        let icon_k = if is_search_slot { vitro_basic_glass.tabbar.TABBAR_ICON_SEARCH } else { (i % 5) + 1 }
+        let badge = if !is_search_slot && i == 2 { 3 } else { 0 }
+        items.push(vitro_basic_glass.tabbar.TabItem {
+            id: "${node_id}_t${i}",
+            label: lbl,
+            icon_kind: icon_k,
+            badge_count: badge,
+        })
+    }
+    items
+}
+
+fn parse_segment_items(node_id: str, labels_csv: str, max_count: i32) -> Vec<vitro_basic_glass.segmented.SegmentItem> {
+    let items: Vec<vitro_basic_glass.segmented.SegmentItem> = []
+    let parts: Vec<str> = labels_csv.split("|")
+    let limit = if max_count < 2 { 2 } else if max_count > 5 { 5 } else { max_count }
+    let fallback: Vec<str> = ["Tab 1", "Tab 2", "Tab 3", "Tab 4", "Tab 5"]
+    for i in 0..limit {
+        let ui = i.to_u64()
+        let lbl = if ui < parts.len() && parts[ui].len() > 0 { parts[ui].clone() } else { fallback[ui].clone() }
+        items.push(vitro_basic_glass.segmented.SegmentItem {
+            id: "${node_id}_s${i}",
+            label: lbl,
+            icon_kind: 0,
+            disabled: false,
+        })
+    }
+    items
+}
+
+// Auto-summon an invisible ButtonGroup (id) controller node for every active GlassJoinButton group_id,
+// auto-prune empty groups, and update each group's bounding box from its members.
+pub fn ensure_button_groups(mut doc: SandboxDocument) {
+    let gids: Vec<i32> = []
+    for i in 0..doc.nodes.len() {
+        if doc.nodes[i].kind == "GlassJoinButton" {
+            let gid = if doc.nodes[i].join_props.group_id < 1 { 1 } else { doc.nodes[i].join_props.group_id }
+            doc.nodes[i].join_props.group_id = gid
+            let seen = false
+            for j in 0..gids.len() {
+                if gids[j] == gid { seen = true; break }
+            }
+            if !seen { gids.push(gid) }
+        }
+    }
+
+    // Prune ButtonGroup nodes whose group_id has zero member buttons left
+    let kept: Vec<SandboxNode> = []
+    for i in 0..doc.nodes.len() {
+        if doc.nodes[i].kind == "ButtonGroup" {
+            let gid = doc.nodes[i].group_props.group_id
+            let alive = false
+            for j in 0..gids.len() {
+                if gids[j] == gid { alive = true; break }
+            }
+            if alive {
+                kept.push(doc.nodes[i].clone())
+            } else if doc.selected_id == doc.nodes[i].id {
+                doc.selected_id = ""
+            }
+        } else {
+            kept.push(doc.nodes[i].clone())
+        }
+    }
+    doc.nodes = move kept
+
+    // Summon missing ButtonGroup (id) nodes automatically
+    for j in 0..gids.len() {
+        let gid = gids[j]
+        if find_group_node_index(doc, gid) < 0 {
+            let gname = "ButtonGroup (${gid})"
+            let gn = make_node_of_kind(gname.clone(), "ButtonGroup", 300.0, 300.0)
+            gn.label = gname
+            gn.group_props = vitro_basic_glass.merge_buttons.default_button_group_props(gid)
+            doc.nodes.push(gn)
+        }
+    }
+
+    // Recompute each ButtonGroup's bounding box from its member GlassJoinButtons
+    for j in 0..gids.len() {
+        let gid = gids[j]
+        let gidx = find_group_node_index(doc, gid)
+        if gidx < 0 { continue }
+        let first = true
+        let min_x: f32 = 0.0
+        let min_y: f32 = 0.0
+        let max_x: f32 = 0.0
+        let max_y: f32 = 0.0
+        for i in 0..doc.nodes.len() {
+            let nd = doc.nodes[i]
+            if nd.kind == "GlassJoinButton" && nd.join_props.group_id == gid {
+                if first {
+                    first = false
+                    min_x = nd.x
+                    min_y = nd.y
+                    max_x = nd.x + nd.w
+                    max_y = nd.y + nd.h
+                } else {
+                    if nd.x < min_x { min_x = nd.x }
+                    if nd.y < min_y { min_y = nd.y }
+                    if nd.x + nd.w > max_x { max_x = nd.x + nd.w }
+                    if nd.y + nd.h > max_y { max_y = nd.y + nd.h }
+                }
+            }
+        }
+        if !first {
+            let gu = gidx.to_u64()
+            doc.nodes[gu].x = min_x
+            doc.nodes[gu].y = min_y
+            doc.nodes[gu].w = max_x - min_x
+            doc.nodes[gu].h = max_y - min_y
+        }
+    }
+}
+
+// Auto-layout members of H, V, and Grid ButtonGroups (Free leaves buttons where the user dragged them).
+pub fn layout_button_groups(mut doc: SandboxDocument) {
+    ensure_button_groups(mut doc)
+    for gi in 0..doc.nodes.len() {
+        if doc.nodes[gi].kind != "ButtonGroup" { continue }
+        let gp = doc.nodes[gi].group_props
+        if gp.stack_mode == vitro_basic_glass.merge_buttons.STACK_FREE { continue }
+        let gid = gp.group_id
+        let eff_merge = vitro_basic_glass.merge_buttons.resolve_effective_merge_type(gp)
+        let gap: f32 = if eff_merge == vitro_basic_glass.merge_buttons.MERGE_SOLID_BAR && (gp.stack_mode == vitro_basic_glass.merge_buttons.STACK_H || gp.stack_mode == vitro_basic_glass.merge_buttons.STACK_V) {
+            0.0
+        } else {
+            gp.gap_px
+        }
+        let anchor_x = doc.nodes[gi].x
+        let anchor_y = doc.nodes[gi].y
+        let cur_x = anchor_x
+        let cur_y = anchor_y
+        let cols = if gp.grid_cols < 1 { 1 } else { gp.grid_cols }
+        let col: i32 = 0
+        let row_h: f32 = 0.0
+        for i in 0..doc.nodes.len() {
+            if doc.nodes[i].kind != "GlassJoinButton" || doc.nodes[i].join_props.group_id != gid { continue }
+            if gp.stack_mode == vitro_basic_glass.merge_buttons.STACK_H {
+                doc.nodes[i].x = cur_x
+                doc.nodes[i].y = anchor_y
+                cur_x += doc.nodes[i].w + gap
+            } else if gp.stack_mode == vitro_basic_glass.merge_buttons.STACK_V {
+                doc.nodes[i].x = anchor_x
+                doc.nodes[i].y = cur_y
+                cur_y += doc.nodes[i].h + gap
+            } else if gp.stack_mode == vitro_basic_glass.merge_buttons.STACK_GRID {
+                if col >= cols {
+                    col = 0
+                    cur_x = anchor_x
+                    cur_y += row_h + gap
+                    row_h = 0.0
+                }
+                doc.nodes[i].x = cur_x
+                doc.nodes[i].y = cur_y
+                cur_x += doc.nodes[i].w + gap
+                if doc.nodes[i].h > row_h { row_h = doc.nodes[i].h }
+                col += 1
+            }
+        }
+    }
+    ensure_button_groups(mut doc)
+}
+
+pub fn add_node(mut doc: SandboxDocument, kind: str, x: f32, y: f32) -> str {
+    let prefix = kind_prefix(kind)
+    let id = "${prefix}_${doc.next_seq}"
+    doc.next_seq += 1
+    let nd = make_node_of_kind(id.clone(), kind.clone(), x, y)
+    if kind == "GlassSurface" {
+        nd.surface_props.title = "GlassSurface #${doc.next_seq - 1}"
+    } else if kind == "GlassButton" {
+        nd.button_props.label = "Button #${doc.next_seq - 1}"
+    } else if kind == "GlassJoinButton" {
+        // Default new GlassJoinButton joins the currently selected group (or Group 1)
+        let def_gid: i32 = 1
+        if doc.selected_id.len() > 0 {
+            let sidx = find_node_index(doc, doc.selected_id.clone())
+            if sidx >= 0 {
+                let sn = doc.nodes[sidx.to_u64()]
+                if sn.kind == "GlassJoinButton" { def_gid = sn.join_props.group_id }
+                else if sn.kind == "ButtonGroup" { def_gid = sn.group_props.group_id }
+            }
+        }
+        nd.join_props.group_id = def_gid
+        nd.join_props.label = "Btn ${doc.next_seq - 1}"
+        nd.label = nd.join_props.label.clone()
+    }
+    doc.nodes.push(nd)
+    doc.selected_id = id.clone()
+    ensure_button_groups(mut doc)
+    id
+}
+
+pub fn duplicate_node(mut doc: SandboxDocument, id: str) -> str {
+    let idx = find_node_index(doc, id)
+    if idx < 0 { return "" }
+    let src = doc.nodes[idx.to_u64()].clone()
+    if src.kind == "ButtonGroup" { return "" }
+    let prefix = kind_prefix(src.kind)
+    let new_id = "${prefix}_${doc.next_seq}"
+    doc.next_seq += 1
+    src.id = new_id.clone()
+    src.x += 28.0
+    src.y += 28.0
+    src.surface_props.x = src.x
+    src.surface_props.y = src.y
+    src.button_props.cx = src.x + src.w * 0.5
+    src.button_props.cy = src.y + src.h * 0.5
+    doc.nodes.push(src)
+    doc.selected_id = new_id.clone()
+    ensure_button_groups(mut doc)
+    new_id
+}
+
+pub fn delete_node(mut doc: SandboxDocument, id: str) -> bool {
+    let idx = find_node_index(doc, id)
+    if idx < 0 { return false }
+    let is_grp = doc.nodes[idx.to_u64()].kind == "ButtonGroup"
+    let del_gid = doc.nodes[idx.to_u64()].group_props.group_id
+    let next: Vec<SandboxNode> = []
+    for i in 0..doc.nodes.len() {
+        let nd = doc.nodes[i]
+        if i == idx.to_u64() { continue }
+        if is_grp && nd.kind == "GlassJoinButton" && nd.join_props.group_id == del_gid { continue }
+        next.push(nd.clone())
+    }
+    doc.nodes = move next
+    ensure_button_groups(mut doc)
+    if doc.selected_id == id {
+        doc.selected_id = if doc.nodes.len() > 0 { doc.nodes[doc.nodes.len() - 1].id.clone() } else { "" }
+    }
+    true
+}
+
+pub fn move_node(
+    mut doc: SandboxDocument,
+    id: str,
+    x: f32,
+    y: f32,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+) -> bool {
+    let idx = find_node_index(doc, id)
+    if idx < 0 { return false }
+    let u = idx.to_u64()
+    let nx = clamp_f32(x, min_x, if max_x - doc.nodes[u].w > min_x { max_x - doc.nodes[u].w } else { min_x })
+    let ny = clamp_f32(y, min_y, if max_y - doc.nodes[u].h > min_y { max_y - doc.nodes[u].h } else { min_y })
+    doc.nodes[u].x = nx
+    doc.nodes[u].y = ny
+    doc.nodes[u].surface_props.x = nx
+    doc.nodes[u].surface_props.y = ny
+    doc.nodes[u].button_props.cx = nx + doc.nodes[u].w * 0.5
+    doc.nodes[u].button_props.cy = ny + doc.nodes[u].h * 0.5
+    doc.nodes[u].toggle_props.x = nx
+    doc.nodes[u].toggle_props.y = ny
+    doc.nodes[u].slider_props.x = nx
+    doc.nodes[u].slider_props.y = ny + doc.nodes[u].h * 0.5
+    doc.nodes[u].seg_props.x = nx
+    doc.nodes[u].seg_props.y = ny
+    doc.nodes[u].tabbar_props.x = nx
+    doc.nodes[u].tabbar_props.y = ny
+    doc.nodes[u].tf_props.x = nx
+    doc.nodes[u].tf_props.y = ny
+    doc.nodes[u].sf_props.x = nx
+    doc.nodes[u].sf_props.y = ny
+    doc.nodes[u].stepper_props.x = nx
+    doc.nodes[u].stepper_props.y = ny
+    true
+}
+
+fn node_size_bounds(kind: str, max_w_lim: f32, max_h_lim: f32) -> (f32, f32, f32, f32) {
+    if kind == "GlassToggle" {
+        (32.0, 120.0, 18.0, 56.0)
+    } else if kind == "GlassSlider" {
+        (80.0, 960.0, 24.0, 64.0)
+    } else if kind == "SegmentedControl" {
+        (132.0, 680.0, 28.0, 56.0)
+    } else if kind == "GlassTabBar" {
+        (168.0, 760.0, 48.0, 68.0)
+    } else if kind == "GlassStepper" {
+        (76.0, 260.0, 26.0, 56.0)
+    } else if kind == "TextField" {
+        (88.0, 640.0, 28.0, 56.0)
+    } else if kind == "SearchField" {
+        (120.0, 640.0, 32.0, 56.0)
+    } else if kind == "GlassButton" {
+        (36.0, 480.0, 28.0, 88.0)
+    } else if kind == "GlassJoinButton" {
+        (44.0, 260.0, 28.0, 88.0)
+    } else {
+        (44.0, max_w_lim, 44.0, max_h_lim)
+    }
+}
+
+pub fn resize_node(
+    mut doc: SandboxDocument,
+    id: str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+) -> bool {
+    let idx = find_node_index(doc, id)
+    if idx < 0 { return false }
+    let u = idx.to_u64()
+    if doc.nodes[u].kind == "ButtonGroup" { return false }
+    let (min_w, kmax_w, min_h, kmax_h) = node_size_bounds(doc.nodes[u].kind, max_x - min_x, max_y - min_y)
+    let eff_max_w = if max_x - min_x < kmax_w { max_x - min_x } else { kmax_w }
+    let eff_max_h = if max_y - min_y < kmax_h { max_y - min_y } else { kmax_h }
+    let nw = clamp_f32(w, min_w, if eff_max_w > min_w { eff_max_w } else { min_w })
+    let nh = clamp_f32(h, min_h, if eff_max_h > min_h { eff_max_h } else { min_h })
+    let nx = clamp_f32(x, min_x, if max_x - nw > min_x { max_x - nw } else { min_x })
+    let ny = clamp_f32(y, min_y, if max_y - nh > min_y { max_y - nh } else { min_y })
+    doc.nodes[u].x = nx
+    doc.nodes[u].y = ny
+    doc.nodes[u].w = nw
+    doc.nodes[u].h = nh
+    doc.nodes[u].surface_props.x = nx
+    doc.nodes[u].surface_props.y = ny
+    doc.nodes[u].surface_props.width = nw
+    doc.nodes[u].surface_props.height = nh
+    doc.nodes[u].button_props.cx = nx + nw * 0.5
+    doc.nodes[u].button_props.cy = ny + nh * 0.5
+    doc.nodes[u].button_props.width = nw
+    doc.nodes[u].button_props.height = nh
+    doc.nodes[u].toggle_props.x = nx
+    doc.nodes[u].toggle_props.y = ny
+    doc.nodes[u].toggle_props.track_w = nw
+    doc.nodes[u].toggle_props.track_h = nh
+    doc.nodes[u].slider_props.x = nx
+    doc.nodes[u].slider_props.y = ny + nh * 0.5
+    doc.nodes[u].slider_props.width = nw
+    doc.nodes[u].seg_props.x = nx
+    doc.nodes[u].seg_props.y = ny
+    doc.nodes[u].seg_props.width = nw
+    doc.nodes[u].seg_props.height = nh
+    doc.nodes[u].tabbar_props.x = nx
+    doc.nodes[u].tabbar_props.y = ny
+    doc.nodes[u].tabbar_props.width = nw
+    doc.nodes[u].tabbar_props.height = nh
+    doc.nodes[u].tf_props.x = nx
+    doc.nodes[u].tf_props.y = ny
+    doc.nodes[u].tf_props.width = nw
+    doc.nodes[u].tf_props.height = nh
+    doc.nodes[u].sf_props.x = nx
+    doc.nodes[u].sf_props.y = ny
+    doc.nodes[u].sf_props.collapsed_width = nw
+    doc.nodes[u].sf_props.height = nh
+    doc.nodes[u].stepper_props.x = nx
+    doc.nodes[u].stepper_props.y = ny
+    doc.nodes[u].stepper_props.width = nw
+    doc.nodes[u].stepper_props.height = nh
+    if doc.nodes[u].sf_props.expanded_width < nw {
+        doc.nodes[u].sf_props.expanded_width = nw
+    }
+    if doc.nodes[u].kind == "GlassToggle" || doc.nodes[u].kind == "SegmentedControl" || doc.nodes[u].kind == "GlassTabBar" || doc.nodes[u].kind == "SearchField" || doc.nodes[u].kind == "GlassStepper" {
+        doc.nodes[u].corner_radius = nh * 0.5
+    }
+    true
+}
+
+pub fn apply_sandbox_op(mut doc: SandboxDocument, op: vitro_basic.ops_core.SceneOp) -> Option<vitro_basic.ops_core.ValidationError> {
+    if op.op == "delete_node" {
+        if delete_node(mut doc, op.node_id.clone()) { return .None }
+        return .Some(vitro_basic.ops_core.ValidationError {
+            code: "NODE_NOT_FOUND", node_id: op.node_id.clone(), prop: "",
+            got: 0.0, min_allowed: 0.0, max_allowed: 0.0, fix_hint: "Select an existing node",
+        })
+    }
+    let idx = find_node_index(doc, op.node_id.clone())
+    if idx < 0 {
+        return .Some(vitro_basic.ops_core.ValidationError {
+            code: "NODE_NOT_FOUND", node_id: op.node_id.clone(), prop: op.prop.clone(),
+            got: 0.0, min_allowed: 0.0, max_allowed: 0.0, fix_hint: "Select an existing node",
+        })
+    }
+    let u = idx.to_u64()
+    if op.prop == "x" {
+        doc.nodes[u].x = op.num_value
+        doc.nodes[u].surface_props.x = op.num_value
+        doc.nodes[u].button_props.cx = op.num_value + doc.nodes[u].w * 0.5
+        doc.nodes[u].sf_props.x = op.num_value
+    } else if op.prop == "y" {
+        doc.nodes[u].y = op.num_value
+        doc.nodes[u].surface_props.y = op.num_value
+        doc.nodes[u].button_props.cy = op.num_value + doc.nodes[u].h * 0.5
+        doc.nodes[u].sf_props.y = op.num_value
+    } else if op.prop == "w" {
+        let nw = clamp_f32(op.num_value, 44.0, 1920.0)
+        doc.nodes[u].w = nw
+        doc.nodes[u].surface_props.width = nw
+        doc.nodes[u].button_props.width = nw
+        doc.nodes[u].button_props.cx = doc.nodes[u].x + nw * 0.5
+        doc.nodes[u].sf_props.collapsed_width = nw
+    } else if op.prop == "h" {
+        let min_h: f32 = if doc.nodes[u].kind == "GlassButton" { 28.0 } else { 44.0 }
+        let nh = clamp_f32(op.num_value, min_h, 1080.0)
+        doc.nodes[u].h = nh
+        doc.nodes[u].surface_props.height = nh
+        doc.nodes[u].button_props.height = nh
+        doc.nodes[u].button_props.cy = doc.nodes[u].y + nh * 0.5
+        doc.nodes[u].sf_props.height = nh
+    } else if op.prop == "variant" {
+        let v = op.num_value.to_i32()
+        doc.nodes[u].variant = v
+        doc.nodes[u].surface_props.variant = v
+        doc.nodes[u].button_props.variant = v
+        doc.nodes[u].sf_props.glass_variant = v
+    } else if op.prop == "corner_radius" {
+        doc.nodes[u].corner_radius = clamp_f32(op.num_value, 0.0, 128.0)
+        doc.nodes[u].surface_props.corner_radius = doc.nodes[u].corner_radius
+        doc.nodes[u].button_props.corner_radius = doc.nodes[u].corner_radius
+    } else if op.prop == "disabled" {
+        doc.nodes[u].disabled = op.num_value >= 0.5
+        doc.nodes[u].surface_props.disabled = doc.nodes[u].disabled
+        doc.nodes[u].button_props.disabled = doc.nodes[u].disabled
+    } else if op.prop == "loading" {
+        doc.nodes[u].loading = op.num_value >= 0.5
+        doc.nodes[u].surface_props.loading = doc.nodes[u].loading
+        doc.nodes[u].button_props.loading = doc.nodes[u].loading
+    }
+    .None
+}
+
+pub fn save_sandbox_layout(path: str, doc: SandboxDocument) -> bool needs { std.sys.Fs } {
+    let json = std.json.encode_pretty<SandboxDocument>(doc)
+    let _ = std.sys.write_text(path, json) catch { _ => return false }
+    true
+}
+
+pub fn load_sandbox_layout(path: str) -> Option<SandboxDocument> needs { std.sys.Fs } {
+    let txt = std.sys.Fs.read_text(path) catch { _ => return .None }
+    let doc = std.json.decode<SandboxDocument>(txt) catch { _ => return .None }
+    if doc.schema_version < 10 {
+        return .None
+    }
+    .Some(doc)
+}
+
+pub fn any_text_focused(rt: SandboxRuntime) -> bool {
+    if !rt.preview_mode { return false }
+    for i in 0..rt.textfields.len() {
+        if rt.textfields[i].focused { return true }
+    }
+    for i in 0..rt.searchfields.len() {
+        if rt.searchfields[i].field.focused || rt.searchfields[i].popover_spring.value > 0.05 { return true }
+    }
+    false
+}
+
+fn push_rect(x: f32, y: f32, w: f32, h: f32, radius: f32, r: f32, g: f32, b: f32, a: f32, bpx: f32, br: f32, bg: f32, bb: f32, ba: f32) needs { vitro_host.host.VitroHost } {
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: x, y: y, w: w, h: h, radius: radius,
+        r: r, g: g, b: b, a: a,
+        border_px: bpx, br: br, bg: bg, bb: bb, ba: ba,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+fn hit_rect(inp: vitro_host.host.VitroInput, x: f32, y: f32, w: f32, h: f32) -> bool {
+    inp.mouse_x >= x && inp.mouse_x <= x + w && inp.mouse_y >= y && inp.mouse_y <= y + h
+}
+
+fn sync_surface_pool(
+    mut rt: SandboxRuntime,
+    main_cfg: vitro_basic.meta.GlassSurfaceConfig,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    font_family: i32,
+    win_w: f32,
+) {
+    let next_surfaces: Vec<vitro_basic_glass.surface.GlassSurfaceState> = []
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i].clone()
+        if nd.kind != "GlassSurface" { continue }
+
+        let eff = effective_glass_cfg(nd, main_cfg)
+        let sp = nd.surface_props.clone()
+        sp.x = nd.x
+        sp.y = nd.y
+        sp.width = nd.w
+        sp.height = nd.h
+        sp.font_family = font_family
+        sp.refraction_strength = eff.refraction_strength
+        sp.bevel_width_px = eff.bevel_width_px
+        sp.blur_mix = eff.blur_mix
+        sp.rim_intensity = eff.rim_intensity
+        sp.dispersion = eff.dispersion
+        sp.tint_alpha = eff.tint_alpha
+        sp.clarity = eff.clarity
+        if !nd.use_custom_glass {
+            sp.variant = main_cfg.variant
+        }
+        // Auto-sync backdrop_luma when user hasn't explicitly forced a custom value
+        let cx = nd.x + nd.w * 0.5
+        let auto_luma: f32 = if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+        if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+            sp.backdrop_luma = auto_luma
+        }
+
+        let si = find_surf_idx(rt, nd.id.clone())
+        let state = if si >= 0 {
+            rt.surfaces[si.to_u64()].clone()
+        } else {
+            vitro_basic_glass.surface.surface_new(
+                nd.id.clone(), sp.title.clone(), sp.subtitle.clone(),
+                nd.x, nd.y, nd.w, nd.h, sp.corner_radius, sp.variant, sp.interactive,
+            )
+        }
+        let m_copy = mcfg
+        vitro_basic_glass.surface.surface_apply_editor_props(mut state, mut m_copy, sp)
+        next_surfaces.push(state)
+    }
+    rt.surfaces = move next_surfaces
+}
+
+fn sync_button_pool(
+    mut rt: SandboxRuntime,
+    main_cfg: vitro_basic.meta.GlassSurfaceConfig,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    font_family: i32,
+    win_w: f32,
+) {
+    let next_buttons: Vec<vitro_basic_glass.button.GlassButtonState> = []
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i].clone()
+        if nd.kind != "GlassButton" { continue }
+
+        let eff = effective_glass_cfg(nd, main_cfg)
+        let bp = nd.button_props.clone()
+        bp.cx = nd.x + nd.w * 0.5
+        bp.cy = nd.y + nd.h * 0.5
+        bp.width = nd.w
+        bp.height = nd.h
+        bp.font_family = font_family
+        bp.refraction_strength = eff.refraction_strength
+        bp.bevel_width_px = eff.bevel_width_px
+        bp.blur_mix = eff.blur_mix
+        bp.rim_intensity = eff.rim_intensity
+        bp.dispersion = eff.dispersion
+        bp.tint_alpha = eff.tint_alpha
+        bp.clarity = eff.clarity
+        if !nd.use_custom_glass {
+            bp.variant = main_cfg.variant
+        }
+        let cx = nd.x + nd.w * 0.5
+        let auto_luma: f32 = if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+        if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+            bp.backdrop_luma = auto_luma
+        }
+
+        let bi = find_btn_idx(rt, nd.id.clone())
+        let state = if bi >= 0 {
+            rt.buttons[bi.to_u64()].clone()
+        } else {
+            vitro_basic_glass.button.button_new(
+                nd.id.clone(), bp.label.clone(), bp.icon_kind,
+                bp.cx, bp.cy, bp.width, bp.variant, bp.size, bp.content_mode,
+                bp.disabled, bp.loading, bp.group_id, bp.smooth_min_k,
+            )
+        }
+        let g_copy = eff
+        let m_copy = mcfg
+        vitro_basic_glass.button.button_apply_editor_props(mut state, mut g_copy, mut m_copy, bp)
+        next_buttons.push(state)
+    }
+    rt.buttons = move next_buttons
+}
+
+fn sync_toggle_pool(
+    mut rt: SandboxRuntime,
+    main_cfg: vitro_basic.meta.GlassSurfaceConfig,
+    font_family: i32,
+    win_w: f32,
+) {
+    let next_toggles: Vec<vitro_basic_glass.toggle.GlassToggleState> = []
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i].clone()
+        if nd.kind != "GlassToggle" { continue }
+        let eff = effective_glass_cfg(nd, main_cfg)
+        let tp = nd.toggle_props.clone()
+        tp.x = nd.x
+        tp.y = nd.y
+        tp.font_family = font_family
+        tp.refraction_strength = eff.refraction_strength
+        tp.bevel_width_px = eff.bevel_width_px
+        tp.blur_mix = eff.blur_mix
+        tp.rim_intensity = eff.rim_intensity
+        tp.dispersion = eff.dispersion
+        tp.tint_alpha = eff.tint_alpha
+        tp.clarity = eff.clarity
+        if !nd.use_custom_glass {
+            tp.glass_variant = main_cfg.variant
+        }
+        let cx = nd.x + nd.w * 0.5
+        if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+            tp.backdrop_luma = if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+            tp.dark_ink = tp.backdrop_luma > 0.56
+        }
+        let ti = find_toggle_idx(rt, nd.id.clone())
+        let state = if ti >= 0 {
+            rt.toggles[ti.to_u64()].clone()
+        } else {
+            vitro_basic_glass.toggle.toggle_new(nd.id.clone(), tp.label.clone(), nd.x, nd.y, tp.value, tp.tint_variant, tp.disabled)
+        }
+        if rt.preview_mode && ti >= 0 {
+            // Preserve live interaction state & springs during Preview mode (never overwrite pressed/dragging/drag_norm/value!)
+            state.x = nd.x
+            state.y = nd.y
+            state.track_w = clamp_f32(tp.track_w, 32.0, 120.0)
+            state.track_h = clamp_f32(tp.track_h, 18.0, 56.0)
+            state.thumb_aspect = clamp_f32(tp.thumb_aspect, 1.0, 1.6)
+            state.min_hit_target_px = clamp_f32(tp.min_hit_target_px, 28.0, 88.0)
+            state.size_preset = tp.size_preset
+            state.glass_variant = tp.glass_variant
+            state.glass_enabled = tp.glass_enabled
+            state.refraction_strength = eff.refraction_strength
+            state.bevel_width_px = eff.bevel_width_px
+            state.blur_mix = eff.blur_mix
+            state.rim_intensity = eff.rim_intensity
+            state.dispersion = eff.dispersion
+            state.tint_alpha = eff.tint_alpha
+            state.clarity = eff.clarity
+            state.cfg.tint_variant = tp.tint_variant
+            state.use_custom_tint = tp.use_custom_tint
+            state.custom_tint_r = tp.custom_tint_r
+            state.custom_tint_g = tp.custom_tint_g
+            state.custom_tint_b = tp.custom_tint_b
+            state.label = tp.label.clone()
+            state.font_family = font_family
+            state.label_scale = tp.label_scale
+            state.clear_text_shadow = tp.clear_text_shadow
+            state.cfg.disabled = tp.disabled
+            state.show_on_off_labels = tp.show_on_off_labels
+            state.backdrop_luma = tp.backdrop_luma
+            state.dark_ink = tp.dark_ink
+            state.use_env_luma = true
+            state.reduce_transparency = tp.reduce_transparency
+            state.increase_contrast = tp.increase_contrast
+            state.reduce_motion = tp.reduce_motion
+            state.tinted_mode = tp.tinted_mode
+            state.use_custom_material = nd.use_custom_glass
+        } else {
+            vitro_basic_glass.toggle.toggle_apply_editor_props(mut state, tp)
+            state.use_custom_material = nd.use_custom_glass
+            let tv: f32 = if tp.value { 1.0 } else { 0.0 }
+            state.thumb_spring.value = tv
+            state.thumb_spring.target = tv
+            state.thumb_spring.velocity = 0.0
+            state.drag_norm = tv
+        }
+        next_toggles.push(state)
+    }
+    rt.toggles = move next_toggles
+}
+
+fn sync_slider_pool(
+    mut rt: SandboxRuntime,
+    main_cfg: vitro_basic.meta.GlassSurfaceConfig,
+    font_family: i32,
+    win_w: f32,
+) {
+    let next_sliders: Vec<vitro_basic_glass.slider.GlassSliderState> = []
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i].clone()
+        if nd.kind != "GlassSlider" { continue }
+        let eff = effective_glass_cfg(nd, main_cfg)
+        let slp = nd.slider_props.clone()
+        slp.x = nd.x
+        slp.y = nd.y + nd.h * 0.5
+        slp.width = nd.w
+        slp.font_family = font_family
+        slp.refraction_strength = eff.refraction_strength
+        slp.bevel_width_px = eff.bevel_width_px
+        slp.blur_mix = eff.blur_mix
+        slp.rim_intensity = eff.rim_intensity
+        slp.dispersion = eff.dispersion
+        slp.tint_alpha = eff.tint_alpha
+        slp.clarity = eff.clarity
+        if !nd.use_custom_glass {
+            slp.glass_variant = main_cfg.variant
+        }
+        let cx = nd.x + nd.w * 0.5
+        if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+            slp.backdrop_luma = if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+            slp.dark_ink = slp.backdrop_luma > 0.56
+        }
+        let si = find_slider_idx(rt, nd.id.clone())
+        let state = if si >= 0 {
+            rt.sliders[si.to_u64()].clone()
+        } else {
+            vitro_basic_glass.slider.slider_new(
+                nd.id.clone(), slp.label.clone(), slp.unit.clone(),
+                slp.x, slp.y, slp.width, slp.min_val, slp.max_val, slp.step,
+                slp.value, slp.tint_variant, slp.show_bubble, slp.tick_count, slp.disabled,
+            )
+        }
+        if rt.preview_mode && si >= 0 {
+            // Preserve live interaction state & springs during Preview mode (never wipe pressed/dragging/hovered/springs!)
+            state.x = slp.x
+            state.y = slp.y
+            state.width = clamp_f32(slp.width, 80.0, 960.0)
+            state.track_height_px = clamp_f32(slp.track_height_px, 3.0, 16.0)
+            state.thumb_half_w = clamp_f32(slp.thumb_half_w, 6.0, 24.0)
+            state.thumb_half_h = clamp_f32(slp.thumb_half_h, 5.0, 18.0)
+            state.min_hit_target_px = clamp_f32(slp.min_hit_target_px, 28.0, 88.0)
+            state.cfg.min_val = slp.min_val
+            state.cfg.max_val = slp.max_val
+            state.cfg.step = slp.step
+            state.cfg.show_bubble = slp.show_bubble
+            state.tick_count = if slp.tick_count < 0 { 0 } else if slp.tick_count > 25 { 25 } else { slp.tick_count }
+            state.glass_variant = slp.glass_variant
+            state.glass_enabled = slp.glass_enabled
+            state.refraction_strength = eff.refraction_strength
+            state.bevel_width_px = eff.bevel_width_px
+            state.blur_mix = eff.blur_mix
+            state.rim_intensity = eff.rim_intensity
+            state.dispersion = eff.dispersion
+            state.tint_alpha = eff.tint_alpha
+            state.clarity = eff.clarity
+            state.cfg.tint_variant = slp.tint_variant
+            state.use_custom_tint = slp.use_custom_tint
+            state.custom_tint_r = slp.custom_tint_r
+            state.custom_tint_g = slp.custom_tint_g
+            state.custom_tint_b = slp.custom_tint_b
+            state.label = slp.label.clone()
+            state.unit = slp.unit.clone()
+            state.font_family = font_family
+            state.label_scale = slp.label_scale
+            state.value_scale = slp.value_scale
+            state.bubble_scale = slp.bubble_scale
+            state.clear_text_shadow = slp.clear_text_shadow
+            state.cfg.disabled = slp.disabled
+            state.backdrop_luma = slp.backdrop_luma
+            state.dark_ink = slp.dark_ink
+            state.use_env_luma = true
+            state.reduce_transparency = slp.reduce_transparency
+            state.increase_contrast = slp.increase_contrast
+            state.reduce_motion = slp.reduce_motion
+            state.tinted_mode = slp.tinted_mode
+            state.use_custom_material = nd.use_custom_glass
+        } else {
+            vitro_basic_glass.slider.slider_apply_editor_props(mut state, slp)
+            state.use_custom_material = nd.use_custom_glass
+            let norm = vitro_basic_glass.slider.value_to_norm(state.cfg.value, state.cfg.min_val, state.cfg.max_val)
+            state.thumb_spring.value = norm
+            state.thumb_spring.target = norm
+            state.thumb_spring.velocity = 0.0
+        }
+        next_sliders.push(state)
+    }
+    rt.sliders = move next_sliders
+}
+
+fn sync_segmented_pool(
+    mut rt: SandboxRuntime,
+    main_cfg: vitro_basic.meta.GlassSurfaceConfig,
+    font_family: i32,
+    win_w: f32,
+) {
+    let next_segs: Vec<vitro_basic_glass.segmented.SegmentedControlState> = []
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i].clone()
+        if nd.kind != "SegmentedControl" { continue }
+        let sgp = nd.seg_props.clone()
+        let gi = find_seg_idx(rt, nd.id.clone())
+        let eff_count = if sgp.segment_count < 2 { 2 } else if sgp.segment_count > 5 { 5 } else { sgp.segment_count }
+        let state = if gi >= 0 && rt.segmenteds[gi.to_u64()].items.len().to_i32() == eff_count {
+            rt.segmenteds[gi.to_u64()].clone()
+        } else {
+            let items = parse_segment_items(nd.id.clone(), sgp.segment_labels.clone(), eff_count)
+            vitro_basic_glass.segmented.segmented_new(
+                nd.id.clone(), nd.x, nd.y, nd.w, nd.h, move items, sgp.selected_index, sgp.tint_variant,
+            )
+        }
+        // Keep labels synced without discarding springs
+        let parts: Vec<str> = sgp.segment_labels.split("|")
+        let fallback: Vec<str> = ["Tab 1", "Tab 2", "Tab 3", "Tab 4", "Tab 5"]
+        for k in 0..state.items.len() {
+            let lbl = if k < parts.len() && parts[k].len() > 0 { parts[k].clone() } else { fallback[k].clone() }
+            state.items[k].label = lbl
+        }
+        state.x = nd.x
+        state.y = nd.y
+        state.width = nd.w
+        state.height = nd.h
+        state.font_family = font_family
+        state.text_dir = if sgp.text_dir == 1 { 1 } else { 0 }
+        state.material_preset = if nd.use_custom_glass { sgp.glass_variant } else { main_cfg.variant }
+        state.cfg.tint_variant = sgp.tint_variant
+        state.use_custom_tint = sgp.use_custom_tint
+        state.tint_r = sgp.custom_tint_r
+        state.tint_g = sgp.custom_tint_g
+        state.tint_b = sgp.custom_tint_b
+        state.disabled = sgp.disabled
+        let cx = nd.x + nd.w * 0.5
+        let luma = if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+            if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+        } else {
+            sgp.backdrop_luma
+        }
+        state.env = vitro_basic_glass.material.GlassAppearanceEnv {
+            backdrop_luma: luma,
+            reduce_transparency: sgp.reduce_transparency,
+            increase_contrast: sgp.increase_contrast,
+            reduce_motion: sgp.reduce_motion,
+            tinted_mode: sgp.tinted_mode,
+        }
+        if !rt.preview_mode {
+            let safe_idx = if sgp.selected_index < 0 { 0 } else if sgp.selected_index >= eff_count { eff_count - 1 } else { sgp.selected_index }
+            state.cfg.selected_index = safe_idx
+            state.slide_spring.value = safe_idx.to_f32()
+            state.slide_spring.target = safe_idx.to_f32()
+            state.slide_spring.velocity = 0.0
+            state.hover_spring.value = if sgp.hovered_idx >= 0 { 1.0 } else { 0.0 }
+            state.lens_spring.value = if sgp.pressed { 1.0 } else { 0.0 }
+            state.focus_spring.value = if sgp.focused { 1.0 } else { 0.0 }
+            state.hovered_idx = sgp.hovered_idx
+        }
+        next_segs.push(state)
+    }
+    rt.segmenteds = move next_segs
+}
+
+fn sync_tabbar_pool(
+    mut rt: SandboxRuntime,
+    main_cfg: vitro_basic.meta.GlassSurfaceConfig,
+    font_family: i32,
+    win_w: f32,
+) {
+    let next_tabs: Vec<vitro_basic_glass.tabbar.GlassTabBarState> = []
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i].clone()
+        if nd.kind != "GlassTabBar" { continue }
+        let tbp = nd.tabbar_props.clone()
+        let ti = find_tabbar_idx(rt, nd.id.clone())
+        let eff_count = if tbp.tab_count < 2 { 2 } else if tbp.tab_count > 5 { 5 } else { tbp.tab_count }
+        let state = if ti >= 0 && rt.tabbars[ti.to_u64()].tabs.len().to_i32() == eff_count {
+            rt.tabbars[ti.to_u64()].clone()
+        } else {
+            let items = parse_tab_items(nd.id.clone(), tbp.tab_labels.clone(), eff_count, tbp.has_search_tab)
+            vitro_basic_glass.tabbar.tabbar_new(
+                nd.id.clone(), nd.x, nd.y, nd.w, nd.h, move items, tbp.selected_index, tbp.tint_variant,
+            )
+        }
+        let parts: Vec<str> = tbp.tab_labels.split("|")
+        let fallback: Vec<str> = ["Home", "Explore", "Inbox", "Audio", "Profile"]
+        for k in 0..state.tabs.len() {
+            let is_search_slot = tbp.has_search_tab && k.to_i32() == eff_count - 1
+            let lbl = if is_search_slot {
+                "Search"
+            } else if k < parts.len() && parts[k].len() > 0 {
+                parts[k].clone()
+            } else {
+                fallback[k].clone()
+            }
+            state.tabs[k].label = lbl
+            state.tabs[k].icon_kind = if is_search_slot { vitro_basic_glass.tabbar.TABBAR_ICON_SEARCH } else { (k.to_i32() % 5) + 1 }
+        }
+        state.x = nd.x
+        state.y = nd.y
+        state.width = nd.w
+        state.height = nd.h
+        state.font_family = font_family
+        state.text_dir = if tbp.text_dir == 1 { 1 } else { 0 }
+        state.has_search_tab = tbp.has_search_tab
+        state.minimize_behavior = tbp.minimize_behavior
+        state.material_preset = if nd.use_custom_glass { tbp.glass_variant } else { main_cfg.variant }
+        state.cfg.tint_variant = tbp.tint_variant
+        state.use_custom_tint = tbp.use_custom_tint
+        state.tint_r = tbp.custom_tint_r
+        state.tint_g = tbp.custom_tint_g
+        state.tint_b = tbp.custom_tint_b
+        state.disabled = tbp.disabled
+        let cx = nd.x + nd.w * 0.5
+        let luma = if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+            if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+        } else {
+            tbp.backdrop_luma
+        }
+        state.env = vitro_basic_glass.material.GlassAppearanceEnv {
+            backdrop_luma: luma,
+            reduce_transparency: tbp.reduce_transparency,
+            increase_contrast: tbp.increase_contrast,
+            reduce_motion: tbp.reduce_motion,
+            tinted_mode: tbp.tinted_mode,
+        }
+        if !rt.preview_mode {
+            let safe_idx = if tbp.selected_index < 0 { 0 } else if tbp.selected_index >= eff_count { eff_count - 1 } else { tbp.selected_index }
+            state.cfg.selected_index = safe_idx
+            state.preview_index = safe_idx
+            let main_max = if tbp.has_search_tab && eff_count >= 2 { eff_count - 2 } else { eff_count - 1 }
+            let slot_f = clamp_f32(safe_idx.to_f32(), 0.0, main_max.to_f32())
+            state.droplet_spring.value = slot_f
+            state.droplet_spring.target = slot_f
+            state.droplet_spring.velocity = 0.0
+            state.page_spring.value = slot_f
+            state.page_spring.target = slot_f
+            state.minimized = tbp.minimized
+            let min_v: f32 = if tbp.minimized { 1.0 } else { 0.0 }
+            state.minimize_spring.value = min_v
+            state.minimize_spring.target = min_v
+            let sa_v: f32 = if tbp.has_search_tab && safe_idx == eff_count - 1 { 1.0 } else { 0.0 }
+            state.search_active_spring.value = sa_v
+            state.search_active_spring.target = sa_v
+            state.hover_spring.value = if tbp.hovered_idx >= 0 { 1.0 } else { 0.0 }
+            state.lens_spring.value = if tbp.pressed { 1.0 } else { 0.0 }
+            state.focus_spring.value = if tbp.focused { 1.0 } else { 0.0 }
+            state.hovered_idx = tbp.hovered_idx
+        }
+        next_tabs.push(state)
+    }
+    rt.tabbars = move next_tabs
+}
+
+fn sync_textfield_pool(
+    mut rt: SandboxRuntime,
+    main_cfg: vitro_basic.meta.GlassSurfaceConfig,
+    font_family: i32,
+) {
+    let next_tfs: Vec<vitro_basic_glass.textfield.TextFieldState> = []
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i].clone()
+        if nd.kind != "TextField" { continue }
+        let tfp = nd.tf_props.clone()
+        let ti = find_tf_idx(rt, nd.id.clone())
+        let state = if ti >= 0 {
+            rt.textfields[ti.to_u64()].clone()
+        } else {
+            vitro_basic_glass.textfield.textfield_new(
+                nd.id, nd.x, nd.y, nd.w, nd.h, tfp.text, tfp.placeholder, tfp.disabled, tfp.error,
+            )
+        }
+        state.x = nd.x
+        state.y = nd.y
+        state.width = nd.w
+        state.height = nd.h
+        state.font_family = font_family
+        state.is_pill = tfp.is_pill
+        state.material_preset = if nd.use_custom_glass {
+            vitro_basic_glass.textfield.sanitize_textfield_material(tfp.glass_variant)
+        } else {
+            vitro_basic_glass.textfield.sanitize_textfield_material(main_cfg.variant)
+        }
+        state.custom_tint_enabled = tfp.use_custom_tint
+        state.tint_r = tfp.custom_tint_r
+        state.tint_g = tfp.custom_tint_g
+        state.tint_b = tfp.custom_tint_b
+        state.cfg.placeholder = tfp.placeholder.clone()
+        state.cfg.secure_mode = tfp.secure_mode
+        state.cfg.disabled = tfp.disabled
+        state.cfg.error = tfp.error
+        state.cfg.text_dir = tfp.text_dir
+        state.cfg.max_length = tfp.max_length
+        if !rt.preview_mode {
+            state.cfg.text = tfp.text.clone()
+            state.focused = tfp.focused
+            state.hovered = tfp.hovered
+            state.focus_spring.value = if tfp.focused { 1.0 } else { 0.0 }
+            state.focus_spring.target = state.focus_spring.value
+            state.hover_spring.value = if tfp.hovered { 1.0 } else { 0.0 }
+            state.hover_spring.target = state.hover_spring.value
+            state.error_spring.value = if tfp.error { 1.0 } else { 0.0 }
+            state.error_spring.target = state.error_spring.value
+        }
+        next_tfs.push(state)
+    }
+    rt.textfields = move next_tfs
+}
+
+fn sync_searchfield_pool(
+    mut rt: SandboxRuntime,
+    main_cfg: vitro_basic.meta.GlassSurfaceConfig,
+    font_family: i32,
+    win_w: f32,
+) {
+    let next_sfs: Vec<vitro_basic_glass.searchfield.SearchFieldState> = []
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i].clone()
+        if nd.kind != "SearchField" { continue }
+        let eff = effective_glass_cfg(nd, main_cfg)
+        let sfp = nd.sf_props.clone()
+        sfp.x = nd.x
+        sfp.y = nd.y
+        sfp.collapsed_width = nd.w
+        sfp.height = nd.h
+        sfp.font_family = font_family
+        sfp.refraction_strength = eff.refraction_strength
+        sfp.bevel_width_px = eff.bevel_width_px
+        sfp.blur_mix = eff.blur_mix
+        sfp.dispersion = eff.dispersion
+        sfp.clarity = eff.clarity
+        sfp.tint_alpha = eff.tint_alpha
+        if !nd.use_custom_glass {
+            sfp.glass_variant = main_cfg.variant
+        }
+        let cx = nd.x + nd.w * 0.5
+        if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+            sfp.backdrop_luma = if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+        }
+        let si = find_sf_idx(rt, nd.id.clone())
+        let state = if si >= 0 {
+            rt.searchfields[si.to_u64()].clone()
+        } else {
+            let st = vitro_basic_glass.searchfield.searchfield_new(
+                nd.id.clone(), nd.x, nd.y, nd.w, sfp.expanded_width, nd.h,
+                sfp.placeholder.clone(),
+            )
+            st.field.font_family = font_family
+            st
+        }
+        if rt.preview_mode && si >= 0 {
+            // Preserve live interaction state & springs during Preview mode
+            // (never overwrite focused/text/caret/recent/hovered/keyboard or springs).
+            state.field.x = nd.x
+            state.field.y = nd.y
+            state.field.height = vitro_basic_glass.searchfield.effective_searchfield_height(nd.h)
+            state.field.font_family = font_family
+            state.field.skip_register_node = true
+            state.field.is_pill = true
+            state.field.left_pad_extra = 22.0
+            let (cw, ew) = vitro_basic_glass.searchfield.effective_searchfield_widths(sfp.collapsed_width, sfp.expanded_width)
+            state.cfg.collapsed_width = cw
+            state.cfg.expanded_width = ew
+            state.cfg.max_length = if sfp.max_length < 1 { 1 } else if sfp.max_length > 256 { 256 } else { sfp.max_length }
+            state.cfg.text_dir = if sfp.text_dir == 1 { 1 } else { 0 }
+            state.cfg.disabled = sfp.disabled
+            state.cfg.error = sfp.error
+            state.cfg.placeholder = sfp.placeholder.clone()
+            vitro_basic_glass.searchfield.set_searchfield_material(mut state, sfp.glass_variant)
+            vitro_basic_glass.searchfield.set_searchfield_tint(mut state, sfp.use_custom_tint, sfp.custom_tint_r, sfp.custom_tint_g, sfp.custom_tint_b)
+            state.glass_enabled = sfp.glass_enabled
+            state.show_recent_popover = sfp.show_recent_popover
+            state.max_recent_items = if sfp.max_recent_items < 0 { 0 } else if sfp.max_recent_items > 8 { 8 } else { sfp.max_recent_items }
+            state.popover_header_h = clamp_f32(sfp.popover_header_h, 18.0, 44.0)
+            state.popover_row_h = clamp_f32(sfp.popover_row_h, 22.0, 48.0)
+            state.popover_bottom_pad = clamp_f32(sfp.popover_bottom_pad, 2.0, 20.0)
+            state.popover_radius = clamp_f32(sfp.popover_radius, 6.0, 28.0)
+            state.popover_neck_k = clamp_f32(sfp.popover_neck_k, 0.0, 36.0)
+            state.popover_header_text = sfp.popover_header_text.clone()
+            state.popover_header_scale = clamp_f32(sfp.popover_header_scale, 0.7, 1.6)
+            state.popover_row_scale = clamp_f32(sfp.popover_row_scale, 0.7, 1.8)
+            state.clear_text_shadow = sfp.clear_text_shadow
+            state.damage_pad_px = clamp_f32(sfp.damage_pad_px, 4.0, 32.0)
+        } else {
+            vitro_basic_glass.searchfield.apply_searchfield_editor_props(mut state, sfp)
+            state.field.skip_register_node = true
+            state.field.is_pill = true
+            state.field.left_pad_extra = 22.0
+            state.field.focus_spring.value = if state.field.focused { 1.0 } else { 0.0 }
+            state.field.focus_spring.target = state.field.focus_spring.value
+            state.field.focus_spring.velocity = 0.0
+            state.field.hover_spring.value = if state.field.hovered { 1.0 } else { 0.0 }
+            state.field.hover_spring.target = state.field.hover_spring.value
+            state.field.hover_spring.velocity = 0.0
+            state.field.error_spring.value = if state.cfg.error { 1.0 } else { 0.0 }
+            state.field.error_spring.target = state.field.error_spring.value
+            state.field.error_spring.velocity = 0.0
+            state.field.clear_spring.value = if state.field.cfg.text.len() > 0 && !state.cfg.disabled { 1.0 } else { 0.0 }
+            state.field.clear_spring.target = state.field.clear_spring.value
+            state.field.clear_spring.velocity = 0.0
+            state.merge_spring.value = 0.0
+            state.merge_spring.target = 0.0
+            state.merge_spring.velocity = 0.0
+        }
+        next_sfs.push(state)
+    }
+    rt.searchfields = move next_sfs
+}
+
+fn sync_stepper_pool(
+    mut rt: SandboxRuntime,
+    main_cfg: vitro_basic.meta.GlassSurfaceConfig,
+    font_family: i32,
+    win_w: f32,
+) {
+    let next_st: Vec<vitro_basic_glass.stepper.GlassStepperState> = []
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i].clone()
+        if nd.kind != "GlassStepper" { continue }
+        let stp = nd.stepper_props.clone()
+        let si = find_stepper_idx(rt, nd.id.clone())
+        let state = if si >= 0 {
+            rt.steppers[si.to_u64()].clone()
+        } else {
+            vitro_basic_glass.stepper.stepper_new(
+                nd.id, stp.label, nd.x, nd.y, nd.w, nd.h,
+                stp.min_val, stp.max_val, stp.step, stp.value, stp.disabled,
+            )
+        }
+        state.x = nd.x
+        state.y = nd.y
+        state.width = nd.w
+        state.height = nd.h
+        state.label = stp.label
+        state.font_family = font_family
+        state.size_preset = stp.size_preset
+        state.show_value = stp.show_value
+        state.autorepeat = stp.autorepeat
+        state.wraps = stp.wraps
+        state.cfg.min_val = stp.min_val
+        state.cfg.max_val = stp.max_val
+        state.cfg.step = if stp.step > 0.001 { stp.step } else { 1.0 }
+        state.cfg.disabled = stp.disabled
+        state.glass_variant = if nd.use_custom_glass { stp.glass_variant } else { main_cfg.variant }
+        state.glass_enabled = stp.glass_enabled
+        state.use_custom_tint = stp.use_custom_tint
+        state.custom_tint_r = stp.custom_tint_r
+        state.custom_tint_g = stp.custom_tint_g
+        state.custom_tint_b = stp.custom_tint_b
+        state.clear_text_shadow = stp.clear_text_shadow
+        state.reduce_transparency = stp.reduce_transparency
+        state.increase_contrast = stp.increase_contrast
+        state.reduce_motion = stp.reduce_motion
+        state.tinted_mode = stp.tinted_mode
+        let cx = nd.x + nd.w * 0.5
+        if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+            state.backdrop_luma = if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+            state.dark_ink = state.backdrop_luma > 0.56
+            state.use_env_luma = true
+        } else {
+            state.backdrop_luma = stp.backdrop_luma
+            state.dark_ink = stp.backdrop_luma > 0.56
+            state.use_env_luma = true
+        }
+        if !rt.preview_mode {
+            state.cfg.value = clamp_f32(stp.value, state.cfg.min_val, state.cfg.max_val)
+            state.prev_value = state.cfg.value
+            state.hovered_side = if stp.hovered_minus { -1 } else if stp.hovered_plus { 1 } else { 0 }
+            state.focused = stp.focused
+            state.hover_spring.value = if stp.hovered_minus || stp.hovered_plus { 1.0 } else { 0.0 }
+            state.hover_spring.target = state.hover_spring.value
+            state.minus_hover_spring.value = if stp.hovered_minus { 1.0 } else { 0.0 }
+            state.plus_hover_spring.value = if stp.hovered_plus { 1.0 } else { 0.0 }
+            state.minus_press_spring.value = if stp.pressed_minus { 1.0 } else { 0.0 }
+            state.plus_press_spring.value = if stp.pressed_plus { 1.0 } else { 0.0 }
+            state.focus_spring.value = if stp.focused { 1.0 } else { 0.0 }
+            state.focus_spring.target = state.focus_spring.value
+        }
+        next_st.push(state)
+    }
+    rt.steppers = move next_st
+}
+
+fn sync_jbtn_pool(mut rt: SandboxRuntime) {
+    let next_j: Vec<vitro_basic_glass.merge_buttons.JoinButtonState> = []
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i]
+        if nd.kind != "GlassJoinButton" { continue }
+        let ji = find_jbtn_idx(rt, nd.id.clone())
+        let state = if ji >= 0 {
+            rt.join_btns[ji.to_u64()].clone()
+        } else {
+            vitro_basic_glass.merge_buttons.join_button_state_new(nd.id.clone())
+        }
+        next_j.push(state)
+    }
+    rt.join_btns = move next_j
+}
+
+// Compute nearest neighbor distance among OTHER GlassJoinButtons with the EXACT SAME group_id.
+fn nearest_same_group_neighbor(doc: SandboxDocument, self_id: str, gid: i32, sx: f32, sy: f32, sw: f32, sh: f32) -> (f32, f32, f32) {
+    let best_d: f32 = 1000000.0
+    let ax = sx + sw * 0.5
+    let ay = sy + sh * 0.5
+    for i in 0..doc.nodes.len() {
+        let o = doc.nodes[i]
+        if o.kind != "GlassJoinButton" || o.id == self_id || o.join_props.group_id != gid { continue }
+        let d = vitro_basic_glass.merge_buttons.rect_edge_dist(sx, sy, sw, sh, o.x, o.y, o.w, o.h)
+        if d < best_d {
+            best_d = d
+            ax = o.x + o.w * 0.5
+            ay = o.y + o.h * 0.5
+        }
+    }
+    (best_d, ax, ay)
+}
+
+fn draw_group_selection_outline(nd: SandboxNode, font_family: i32) needs { vitro_host.host.VitroHost } {
+    let pad: f32 = 6.0
+    push_rect(nd.x - pad, nd.y - pad, nd.w + pad * 2.0, nd.h + pad * 2.0, 14.0,
+              0.0, 0.0, 0.0, 0.0, 1.5, 0.98, 0.72, 0.22, 0.88)
+    let badge = "${nd.id} · Group"
+    let bw = vitro_basic.text.measure_text_width_for(font_family, 0.90, badge) + 14.0
+    push_rect(nd.x, nd.y - 24.0, bw, 18.0, 6.0, 0.72, 0.44, 0.08, 0.92, 0.0, 0.0, 0.0, 0.0, 0.0)
+    vitro_host.host.draw_text(nd.x + 7.0, nd.y - 20.0, 0.90, badge, 1.0, 1.0, 1.0, 0.98)
+}
+
+fn hit_resize_handle(inp: vitro_host.host.VitroInput, nd: SandboxNode) -> i32 {
+    if nd.kind == "ButtonGroup" { return 0 }
+    let sm = if nd.w < nd.h { nd.w } else { nd.h }
+    let r = clamp_f32(sm * 0.28, 7.0, 12.0)
+    if hit_rect(inp, nd.x - r, nd.y - r, r * 2.0, r * 2.0) { return 1 }
+    if hit_rect(inp, nd.x + nd.w - r, nd.y - r, r * 2.0, r * 2.0) { return 2 }
+    if hit_rect(inp, nd.x - r, nd.y + nd.h - r, r * 2.0, r * 2.0) { return 3 }
+    if hit_rect(inp, nd.x + nd.w - r, nd.y + nd.h - r, r * 2.0, r * 2.0) { return 4 }
+    0
+}
+
+fn compute_snap_move(
+    doc: SandboxDocument,
+    drag_id: str,
+    raw_x: f32,
+    raw_y: f32,
+    w: f32,
+    h: f32,
+    canvas_x: f32,
+    canvas_y: f32,
+    canvas_w: f32,
+    canvas_h: f32,
+) -> (f32, f32, bool, f32, bool, f32) {
+    let sx = raw_x
+    let sy = raw_y
+    let gx = false
+    let gx_pos: f32 = 0.0
+    let gy = false
+    let gy_pos: f32 = 0.0
+    let thresh: f32 = 8.0
+
+    let c_cx = canvas_x + canvas_w * 0.5
+    let c_cy = canvas_y + canvas_h * 0.5
+    if abs_f32((raw_x + w * 0.5) - c_cx) <= thresh {
+        sx = c_cx - w * 0.5
+        gx = true
+        gx_pos = c_cx
+    }
+    if abs_f32((raw_y + h * 0.5) - c_cy) <= thresh {
+        sy = c_cy - h * 0.5
+        gy = true
+        gy_pos = c_cy
+    }
+
+    for i in 0..doc.nodes.len() {
+        let o = doc.nodes[i]
+        if o.id == drag_id { continue }
+        if !gx && abs_f32(raw_x - o.x) <= thresh {
+            sx = o.x; gx = true; gx_pos = o.x
+        }
+        if !gy && abs_f32(raw_y - o.y) <= thresh {
+            sy = o.y; gy = true; gy_pos = o.y
+        }
+    }
+    (sx, sy, gx, gx_pos, gy, gy_pos)
+}
+
+fn draw_snap_guides(rt: SandboxRuntime, cx: f32, cy: f32, cw: f32, ch: f32) needs { vitro_host.host.VitroHost } {
+    if rt.snap_x_active {
+        push_rect(rt.snap_x_pos, cy, 1.0, ch, 0.0, 0.24, 0.72, 1.0, 0.85, 0.0, 0.0, 0.0, 0.0, 0.0)
+    }
+    if rt.snap_y_active {
+        push_rect(cx, rt.snap_y_pos, cw, 1.0, 0.0, 0.24, 0.72, 1.0, 0.85, 0.0, 0.0, 0.0, 0.0, 0.0)
+    }
+}
+
+fn draw_selection_chrome(nd: SandboxNode, font_family: i32, active_handle: i32) needs { vitro_host.host.VitroHost } {
+    if nd.kind == "ButtonGroup" {
+        draw_group_selection_outline(nd, font_family)
+        return
+    }
+    let pad: f32 = 4.0
+    let cr = if nd.kind == "GlassButton" { nd.button_props.corner_radius }
+        else if nd.kind == "GlassJoinButton" { nd.join_props.corner_radius }
+        else if nd.kind == "GlassToggle" { nd.h * 0.5 }
+        else if nd.kind == "SegmentedControl" { nd.h * 0.5 }
+        else if nd.kind == "GlassTabBar" { nd.h * 0.5 }
+        else if nd.kind == "GlassStepper" { nd.h * 0.5 }
+        else if nd.kind == "TextField" { vitro_basic_glass.textfield.textfield_corner_radius(nd.h, nd.tf_props.is_pill) }
+        else if nd.kind == "SearchField" { nd.h * 0.5 }
+        else if nd.kind == "GlassSlider" { 8.0 }
+        else { nd.surface_props.corner_radius }
+    push_rect(nd.x - pad, nd.y - pad, nd.w + pad * 2.0, nd.h + pad * 2.0, cr + pad,
+              0.0, 0.0, 0.0, 0.0, 1.5, 0.28, 0.72, 1.0, 0.92)
+    let hs: f32 = 8.0
+    let hh = hs * 0.5
+    let hx0 = nd.x - hh
+    let hx1 = nd.x + nd.w - hh
+    let hy0 = nd.y - hh
+    let hy1 = nd.y + nd.h - hh
+    let c1: f32 = if active_handle == 1 { 0.30 } else { 1.0 }
+    let c2: f32 = if active_handle == 2 { 0.30 } else { 1.0 }
+    let c3: f32 = if active_handle == 3 { 0.30 } else { 1.0 }
+    let c4: f32 = if active_handle == 4 { 0.30 } else { 1.0 }
+    push_rect(hx0, hy0, hs, hs, 2.0, 1.0, 1.0, 1.0, c1, 1.2, 0.14, 0.52, 1.0, 1.0)
+    push_rect(hx1, hy0, hs, hs, 2.0, 1.0, 1.0, 1.0, c2, 1.2, 0.14, 0.52, 1.0, 1.0)
+    push_rect(hx0, hy1, hs, hs, 2.0, 1.0, 1.0, 1.0, c3, 1.2, 0.14, 0.52, 1.0, 1.0)
+    push_rect(hx1, hy1, hs, hs, 2.0, 1.0, 1.0, 1.0, c4, 1.2, 0.14, 0.52, 1.0, 1.0)
+    let tag_mode = if nd.use_custom_glass { "Custom" } else { "Main" }
+    let badge = "${nd.id} · ${tag_mode}"
+    let bw = vitro_basic.text.measure_text_width_for(font_family, 0.90, badge) + 14.0
+    push_rect(nd.x, nd.y - 24.0, bw, 18.0, 6.0, 0.08, 0.42, 0.92, 0.92, 0.0, 0.0, 0.0, 0.0, 0.0)
+    vitro_host.host.draw_text(nd.x + 7.0, nd.y - 20.0, 0.90, badge, 1.0, 1.0, 1.0, 0.98)
+}
+
+pub fn update_and_draw_sandbox(
+    mut rt: SandboxRuntime,
+    cfg: vitro_basic.meta.GlassSurfaceConfig,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    canvas_x: f32,
+    canvas_y: f32,
+    canvas_w: f32,
+    canvas_h: f32,
+    font_family: i32,
+) -> (bool, str) needs { vitro_host.host.VitroHost } {
+    let win_w = inp.window_width.to_f32()
+    let dt = if inp.dt_sec > 0.0005 { inp.dt_sec } else { 0.016 }
+    rt.anim_time += dt
+
+    // Smooth pointer velocity (px/sec) for LiquidLens stretch & toggle/slider flick inertia
+    if rt.has_prev_mouse {
+        let raw_vx = clamp_f32((inp.mouse_x - rt.prev_mouse_x) / dt, -2600.0, 2600.0)
+        let raw_vy = clamp_f32((inp.mouse_y - rt.prev_mouse_y) / dt, -2600.0, 2600.0)
+        rt.vel_x = rt.vel_x * 0.45 + raw_vx * 0.55
+        rt.vel_y = rt.vel_y * 0.45 + raw_vy * 0.55
+    } else {
+        rt.vel_x = 0.0
+        rt.vel_y = 0.0
+        rt.has_prev_mouse = true
+    }
+    rt.prev_mouse_x = inp.mouse_x
+    rt.prev_mouse_y = inp.mouse_y
+
+    layout_button_groups(mut rt.doc)
+    sync_surface_pool(mut rt, cfg, mcfg, font_family, win_w)
+    sync_button_pool(mut rt, cfg, mcfg, font_family, win_w)
+    sync_jbtn_pool(mut rt)
+    sync_toggle_pool(mut rt, cfg, font_family, win_w)
+    sync_slider_pool(mut rt, cfg, font_family, win_w)
+    sync_segmented_pool(mut rt, cfg, font_family, win_w)
+    sync_tabbar_pool(mut rt, cfg, font_family, win_w)
+    sync_textfield_pool(mut rt, cfg, font_family)
+    sync_searchfield_pool(mut rt, cfg, font_family, win_w)
+    sync_stepper_pool(mut rt, cfg, font_family, win_w)
+
+    let consumed = false
+    let toast: str = ""
+    rt.snap_x_active = false
+    rt.snap_y_active = false
+
+    rt.hover_id = ""
+    if !ui_consumed {
+        let k = rt.doc.nodes.len()
+        while k > 0 {
+            k -= 1
+            let nd = rt.doc.nodes[k]
+            // Invisible ButtonGroup controller is selected via Layers (never blocks clicking buttons)
+            if nd.kind == "ButtonGroup" { continue }
+            if hit_rect(inp, nd.x, nd.y, nd.w, nd.h) {
+                rt.hover_id = nd.id.clone()
+                break
+            }
+        }
+    }
+
+    if rt.preview_mode {
+        rt.dragging_id = ""
+        rt.resizing_id = ""
+        rt.resize_handle = 0
+        for i in 0..rt.doc.nodes.len() {
+            let nd = rt.doc.nodes[i].clone()
+            let eff = effective_glass_cfg(nd, cfg)
+            if nd.kind == "GlassSurface" {
+                let si = find_surf_idx(rt, nd.id.clone())
+                if si >= 0 {
+                    let sp = nd.surface_props.clone()
+                    sp.x = nd.x; sp.y = nd.y; sp.width = nd.w; sp.height = nd.h
+                    sp.refraction_strength = eff.refraction_strength
+                    sp.bevel_width_px = eff.bevel_width_px
+                    sp.blur_mix = eff.blur_mix
+                    sp.rim_intensity = eff.rim_intensity
+                    sp.dispersion = eff.dispersion
+                    sp.tint_alpha = eff.tint_alpha
+                    sp.clarity = eff.clarity
+                    if !nd.use_custom_glass { sp.variant = cfg.variant }
+                    let act = vitro_basic_glass.surface.surface_update_with_editor_props(mut rt.surfaces[si.to_u64()], inp, ui_consumed, sp)
+                    if act {
+                        consumed = true
+                        toast = "Clicked ${nd.id} (#${rt.surfaces[si.to_u64()].click_count})"
+                    }
+                }
+            } else if nd.kind == "GlassButton" {
+                let bi = find_btn_idx(rt, nd.id.clone())
+                if bi >= 0 {
+                    let bp = nd.button_props.clone()
+                    bp.cx = nd.x + nd.w * 0.5; bp.cy = nd.y + nd.h * 0.5
+                    bp.width = nd.w; bp.height = nd.h
+                    bp.draggable = false
+                    bp.refraction_strength = eff.refraction_strength
+                    bp.bevel_width_px = eff.bevel_width_px
+                    bp.blur_mix = eff.blur_mix
+                    bp.rim_intensity = eff.rim_intensity
+                    bp.dispersion = eff.dispersion
+                    bp.tint_alpha = eff.tint_alpha
+                    bp.clarity = eff.clarity
+                    if !nd.use_custom_glass { bp.variant = cfg.variant }
+                    let (act, _) = vitro_basic_glass.button.button_update_with_editor_props(mut rt.buttons[bi.to_u64()], inp, ui_consumed, 0.0, 0.0, bp)
+                    if act {
+                        consumed = true
+                        toast = "Clicked ${nd.id} (#${rt.buttons[bi.to_u64()].click_count})"
+                    }
+                }
+            } else if nd.kind == "GlassJoinButton" {
+                let ji = find_jbtn_idx(rt, nd.id.clone())
+                if ji >= 0 {
+                    let ju = ji.to_u64()
+                    let gid = nd.join_props.group_id
+                    let gidx = find_group_node_index(rt.doc, gid)
+                    let gp = if gidx >= 0 { rt.doc.nodes[gidx.to_u64()].group_props } else { vitro_basic_glass.merge_buttons.default_button_group_props(gid) }
+                    let hw = max_f32(nd.w, 44.0) * 0.5
+                    let hh = max_f32(nd.h, 44.0) * 0.5
+                    let cx_n = nd.x + nd.w * 0.5
+                    let cy_n = nd.y + nd.h * 0.5
+                    let inside = !ui_consumed && inp.mouse_x >= cx_n - hw && inp.mouse_x <= cx_n + hw && inp.mouse_y >= cy_n - hh && inp.mouse_y <= cy_n + hh
+                    let ready = !nd.join_props.disabled && !nd.join_props.loading
+                    rt.join_btns[ju].hovered = ready && (inside || rt.join_btns[ju].dragging)
+                    if ready && inside && inp.mouse_just_pressed != 0 {
+                        rt.join_btns[ju].pressed = true
+                        rt.join_btns[ju].dragging = true
+                        rt.join_btns[ju].press_start_x = inp.mouse_x
+                        rt.join_btns[ju].press_start_y = inp.mouse_y
+                        rt.join_btns[ju].drag_off_x = inp.mouse_x - nd.x
+                        rt.join_btns[ju].drag_off_y = inp.mouse_y - nd.y
+                        consumed = true
+                    }
+                    if rt.join_btns[ju].dragging && inp.mouse_down != 0 {
+                        if gp.stack_mode == vitro_basic_glass.merge_buttons.STACK_FREE {
+                            let travel = abs_f32(inp.mouse_x - rt.join_btns[ju].press_start_x) + abs_f32(inp.mouse_y - rt.join_btns[ju].press_start_y)
+                            if travel > 5.0 {
+                                let raw_x = inp.mouse_x - rt.join_btns[ju].drag_off_x
+                                let raw_y = inp.mouse_y - rt.join_btns[ju].drag_off_y
+                                let (ndist, ax, ay) = nearest_same_group_neighbor(rt.doc, nd.id.clone(), gid, nd.x, nd.y, nd.w, nd.h)
+                                let (rx, ry) = vitro_basic_glass.merge_buttons.apply_pull_resistance(raw_x, raw_y, ax - nd.w * 0.5, ay - nd.h * 0.5, ndist, gp)
+                                let _ = move_node(mut rt.doc, nd.id.clone(), rx, ry, canvas_x + 8.0, canvas_y + 8.0, canvas_x + canvas_w - 8.0, canvas_y + canvas_h - 8.0)
+                                rt.dirty = true
+                            }
+                        }
+                        consumed = true
+                    }
+                    if rt.join_btns[ju].dragging && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+                        let travel = abs_f32(inp.mouse_x - rt.join_btns[ju].press_start_x) + abs_f32(inp.mouse_y - rt.join_btns[ju].press_start_y)
+                        if travel <= 5.0 && inside && ready {
+                            rt.join_btns[ju].click_count += 1
+                            toast = "Clicked ${nd.id} (G${gid} #${rt.join_btns[ju].click_count})"
+                        }
+                        rt.join_btns[ju].dragging = false
+                        rt.join_btns[ju].pressed = false
+                        consumed = true
+                    }
+                    vitro_basic.spring.retarget(mut rt.join_btns[ju].hover_spring, if rt.join_btns[ju].hovered { 1.0 } else { 0.0 })
+                    vitro_basic.spring.retarget(mut rt.join_btns[ju].press_spring, if rt.join_btns[ju].pressed { 1.0 } else { 0.0 })
+                    vitro_basic.spring.retarget(mut rt.join_btns[ju].focus_spring, if nd.join_props.focused { 1.0 } else { 0.0 })
+                    vitro_basic.spring.step(mut rt.join_btns[ju].hover_spring, dt)
+                    vitro_basic.spring.step(mut rt.join_btns[ju].press_spring, dt)
+                    vitro_basic.spring.step(mut rt.join_btns[ju].focus_spring, dt)
+                    if nd.join_props.loading {
+                        rt.join_btns[ju].loading_phase += dt * 5.2
+                        if rt.join_btns[ju].loading_phase > 62.83185 { rt.join_btns[ju].loading_phase -= 62.83185 }
+                    } else {
+                        rt.join_btns[ju].loading_phase = 0.0
+                    }
+                }
+            } else if nd.kind == "GlassToggle" {
+                let ti = find_toggle_idx(rt, nd.id.clone())
+                if ti >= 0 {
+                    let tu = ti.to_u64()
+                    let (chg, tcons) = vitro_basic_glass.toggle.update_toggle(mut rt.toggles[tu], inp, ui_consumed, rt.vel_x, mcfg)
+                    if tcons {
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd.id.clone()
+                            rt.focused_node_id = nd.id.clone()
+                            rt.toggles[tu].focused = true
+                        }
+                    } else if inp.mouse_just_pressed != 0 && !ui_consumed {
+                        rt.toggles[tu].focused = false
+                    }
+                    if chg {
+                        rt.doc.nodes[i].toggle_props.value = rt.toggles[tu].value
+                        rt.doc.nodes[i].value = if rt.toggles[tu].value { 1.0 } else { 0.0 }
+                        rt.dirty = true
+                        let state_txt = if rt.toggles[tu].value { "ON" } else { "OFF" }
+                        toast = "${nd.id}: ${state_txt}"
+                    }
+                }
+            } else if nd.kind == "GlassSlider" {
+                let si = find_slider_idx(rt, nd.id.clone())
+                if si >= 0 {
+                    let su = si.to_u64()
+                    let (chg, scons) = vitro_basic_glass.slider.update_slider(mut rt.sliders[su], inp, ui_consumed, rt.vel_x, mcfg)
+                    if scons {
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd.id.clone()
+                            rt.focused_node_id = nd.id.clone()
+                            rt.sliders[su].focused = true
+                        }
+                    } else if inp.mouse_just_pressed != 0 && !ui_consumed {
+                        rt.sliders[su].focused = false
+                    }
+                    if chg {
+                        rt.doc.nodes[i].slider_props.value = rt.sliders[su].cfg.value
+                        rt.doc.nodes[i].value = rt.sliders[su].cfg.value
+                        rt.dirty = true
+                        let val_txt = vitro_basic_glass.slider.format_slider_value_range(
+                            rt.sliders[su].cfg.value,
+                            rt.sliders[su].cfg.min_val,
+                            rt.sliders[su].cfg.max_val,
+                            rt.sliders[su].cfg.step,
+                            rt.sliders[su].unit,
+                        )
+                        toast = "${nd.id}: ${val_txt}"
+                    }
+                }
+            } else if nd.kind == "SegmentedControl" {
+                let gi = find_seg_idx(rt, nd.id.clone())
+                if gi >= 0 {
+                    let gu = gi.to_u64()
+                    let (chg, scons) = vitro_basic_glass.segmented.update_segmented(mut rt.segmenteds[gu], inp, ui_consumed, rt.vel_x, mcfg)
+                    if scons {
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd.id.clone()
+                            rt.focused_node_id = nd.id.clone()
+                            rt.segmenteds[gu].focused = true
+                        }
+                    } else if inp.mouse_just_pressed != 0 && !ui_consumed {
+                        rt.segmenteds[gu].focused = false
+                    }
+                    if chg {
+                        let sidx = rt.segmenteds[gu].cfg.selected_index
+                        rt.doc.nodes[i].seg_props.selected_index = sidx
+                        rt.doc.nodes[i].value = sidx.to_f32()
+                        rt.dirty = true
+                        let slbl = if sidx >= 0 && sidx.to_u64() < rt.segmenteds[gu].items.len() {
+                            rt.segmenteds[gu].items[sidx.to_u64()].label.clone()
+                        } else {
+                            "${sidx}"
+                        }
+                        toast = "${nd.id}: ${slbl}"
+                    }
+                }
+            } else if nd.kind == "GlassTabBar" {
+                let ti = find_tabbar_idx(rt, nd.id.clone())
+                if ti >= 0 {
+                    let tu = ti.to_u64()
+                    let (chg, tcons) = vitro_basic_glass.tabbar.update_tabbar(mut rt.tabbars[tu], inp, ui_consumed, rt.vel_x, mcfg)
+                    if tcons {
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd.id.clone()
+                            rt.focused_node_id = nd.id.clone()
+                            rt.tabbars[tu].focused = true
+                        }
+                    } else if inp.mouse_just_pressed != 0 && !ui_consumed {
+                        rt.tabbars[tu].focused = false
+                    }
+                    if chg {
+                        let tidx = rt.tabbars[tu].cfg.selected_index
+                        rt.doc.nodes[i].tabbar_props.selected_index = tidx
+                        rt.doc.nodes[i].value = tidx.to_f32()
+                        rt.dirty = true
+                        let tlbl = if tidx >= 0 && tidx.to_u64() < rt.tabbars[tu].tabs.len() {
+                            rt.tabbars[tu].tabs[tidx.to_u64()].label.clone()
+                        } else {
+                            "${tidx}"
+                        }
+                        toast = "${nd.id}: ${tlbl}"
+                    }
+                    if rt.tabbars[tu].minimized != rt.doc.nodes[i].tabbar_props.minimized {
+                        rt.doc.nodes[i].tabbar_props.minimized = rt.tabbars[tu].minimized
+                        rt.dirty = true
+                    }
+                }
+            } else if nd.kind == "TextField" {
+                let ti = find_tf_idx(rt, nd.id.clone())
+                if ti >= 0 {
+                    let tu = ti.to_u64()
+                    let tfp = nd.tf_props.clone()
+                    let cx = nd.x + nd.w * 0.5
+                    let luma = if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+                        if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+                    } else {
+                        tfp.backdrop_luma
+                    }
+                    let env = vitro_basic_glass.material.GlassAppearanceEnv {
+                        backdrop_luma: luma,
+                        reduce_transparency: tfp.reduce_transparency,
+                        increase_contrast: tfp.increase_contrast,
+                        reduce_motion: tfp.reduce_motion,
+                        tinted_mode: tfp.tinted_mode,
+                    }
+                    let (chg, tcons, _) = vitro_basic_glass.textfield.update_textfield_env(mut rt.textfields[tu], inp, ui_consumed, "", env)
+                    if tcons {
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd.id.clone()
+                            rt.focused_node_id = nd.id.clone()
+                        }
+                    }
+                    if chg {
+                        rt.doc.nodes[i].tf_props.text = rt.textfields[tu].cfg.text.clone()
+                        rt.dirty = true
+                    }
+                    if rt.textfields[tu].just_submitted {
+                        toast = "Submitted ${nd.id}: ${rt.textfields[tu].cfg.text}"
+                    }
+                }
+            } else if nd.kind == "SearchField" {
+                let si = find_sf_idx(rt, nd.id.clone())
+                if si >= 0 {
+                    let su = si.to_u64()
+                    let sfp = nd.sf_props.clone()
+                    let cx = nd.x + nd.w * 0.5
+                    let luma = if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+                        if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+                    } else {
+                        sfp.backdrop_luma
+                    }
+                    let env = vitro_basic_glass.material.GlassAppearanceEnv {
+                        backdrop_luma: luma,
+                        reduce_transparency: sfp.reduce_transparency,
+                        increase_contrast: sfp.increase_contrast,
+                        reduce_motion: sfp.reduce_motion,
+                        tinted_mode: sfp.tinted_mode,
+                    }
+                    let (chg, scons) = vitro_basic_glass.searchfield.update_searchfield_host(mut rt.searchfields[su], inp, ui_consumed, env)
+                    if scons {
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd.id.clone()
+                            rt.focused_node_id = nd.id.clone()
+                        }
+                    }
+                    if chg {
+                        let snap = vitro_basic_glass.searchfield.snapshot_searchfield_editor_props(rt.searchfields[su])
+                        rt.doc.nodes[i].sf_props.text = snap.text.clone()
+                        rt.doc.nodes[i].sf_props.recent_items = snap.recent_items.clone()
+                        rt.doc.nodes[i].label = snap.text.clone()
+                        rt.dirty = true
+                    }
+                    if rt.searchfields[su].just_submitted {
+                        toast = "Search: ${rt.searchfields[su].submitted_query}"
+                    }
+                }
+            } else if nd.kind == "GlassStepper" {
+                let si = find_stepper_idx(rt, nd.id.clone())
+                if si >= 0 {
+                    let su = si.to_u64()
+                    let (chg, scons) = vitro_basic_glass.stepper.update_stepper(mut rt.steppers[su], inp, ui_consumed)
+                    if scons {
+                        consumed = true
+                        if inp.mouse_just_pressed != 0 {
+                            rt.doc.selected_id = nd.id.clone()
+                            rt.focused_node_id = nd.id.clone()
+                            rt.steppers[su].focused = true
+                        }
+                    } else if inp.mouse_just_pressed != 0 && !ui_consumed {
+                        rt.steppers[su].focused = false
+                    }
+                    if chg {
+                        rt.doc.nodes[i].stepper_props.value = rt.steppers[su].cfg.value
+                        rt.doc.nodes[i].value = rt.steppers[su].cfg.value
+                        rt.dirty = true
+                        let vtxt = vitro_basic_glass.stepper.format_stepper_value(rt.steppers[su].cfg.value, rt.steppers[su].cfg.step)
+                        toast = "${nd.id}: ${vtxt}"
+                    }
+                }
+            }
+        }
+    } else {
+        if inp.mouse_just_pressed != 0 && !ui_consumed {
+            let started_resize = false
+            if rt.doc.selected_id.len() > 0 {
+                let sidx = find_node_index(rt.doc, rt.doc.selected_id.clone())
+                if sidx >= 0 {
+                    let snd = rt.doc.nodes[sidx.to_u64()].clone()
+                    let h = hit_resize_handle(inp, snd)
+                    if h > 0 {
+                        rt.resizing_id = snd.id.clone()
+                        rt.resize_handle = h
+                        rt.resize_start_mx = inp.mouse_x
+                        rt.resize_start_my = inp.mouse_y
+                        rt.resize_orig_x = snd.x
+                        rt.resize_orig_y = snd.y
+                        rt.resize_orig_w = snd.w
+                        rt.resize_orig_h = snd.h
+                        started_resize = true
+                        consumed = true
+                    }
+                }
+            }
+            if !started_resize && hit_rect(inp, canvas_x, canvas_y, canvas_w, canvas_h) {
+                if rt.hover_id.len() > 0 {
+                    let idx = find_node_index(rt.doc, rt.hover_id.clone())
+                    if idx >= 0 {
+                        let u = idx.to_u64()
+                        rt.doc.selected_id = rt.doc.nodes[u].id.clone()
+                        reg.selected_id = rt.doc.selected_id.clone()
+                        rt.dragging_id = rt.doc.nodes[u].id.clone()
+                        rt.drag_offset_x = inp.mouse_x - rt.doc.nodes[u].x
+                        rt.drag_offset_y = inp.mouse_y - rt.doc.nodes[u].y
+                        rt.drag_moved = false
+                        consumed = true
+                    }
+                } else {
+                    rt.doc.selected_id = ""
+                    reg.selected_id = ""
+                }
+            }
+        }
+
+        if rt.resizing_id.len() > 0 && inp.mouse_down != 0 {
+            let ridx = find_node_index(rt.doc, rt.resizing_id.clone())
+            if ridx >= 0 {
+                let rkind = rt.doc.nodes[ridx.to_u64()].kind.clone()
+                let (min_w, max_w, min_h, max_h) = node_size_bounds(rkind, canvas_w - 16.0, canvas_h - 16.0)
+                let dmx = inp.mouse_x - rt.resize_start_mx
+                let dmy = inp.mouse_y - rt.resize_start_my
+                let nx = rt.resize_orig_x
+                let ny = rt.resize_orig_y
+                let nw = rt.resize_orig_w
+                let nh = rt.resize_orig_h
+                if rt.resize_handle == 1 {
+                    nw = clamp_f32(rt.resize_orig_w - dmx, min_w, max_w)
+                    nh = clamp_f32(rt.resize_orig_h - dmy, min_h, max_h)
+                    nx = rt.resize_orig_x + (rt.resize_orig_w - nw)
+                    ny = rt.resize_orig_y + (rt.resize_orig_h - nh)
+                } else if rt.resize_handle == 2 {
+                    nw = clamp_f32(rt.resize_orig_w + dmx, min_w, max_w)
+                    nh = clamp_f32(rt.resize_orig_h - dmy, min_h, max_h)
+                    ny = rt.resize_orig_y + (rt.resize_orig_h - nh)
+                } else if rt.resize_handle == 3 {
+                    nw = clamp_f32(rt.resize_orig_w - dmx, min_w, max_w)
+                    nh = clamp_f32(rt.resize_orig_h + dmy, min_h, max_h)
+                    nx = rt.resize_orig_x + (rt.resize_orig_w - nw)
+                } else if rt.resize_handle == 4 {
+                    nw = clamp_f32(rt.resize_orig_w + dmx, min_w, max_w)
+                    nh = clamp_f32(rt.resize_orig_h + dmy, min_h, max_h)
+                }
+                if resize_node(mut rt.doc, rt.resizing_id.clone(), nx, ny, nw, nh, canvas_x + 8.0, canvas_y + 8.0, canvas_x + canvas_w - 8.0, canvas_y + canvas_h - 8.0) {
+                    rt.dirty = true
+                    consumed = true
+                }
+            }
+        }
+
+        if rt.dragging_id.len() > 0 && inp.mouse_down != 0 {
+            let idx = find_node_index(rt.doc, rt.dragging_id.clone())
+            if idx >= 0 {
+                let nd = rt.doc.nodes[idx.to_u64()].clone()
+                let raw_x = inp.mouse_x - rt.drag_offset_x
+                let raw_y = inp.mouse_y - rt.drag_offset_y
+                if nd.kind == "GlassJoinButton" {
+                    let gid = nd.join_props.group_id
+                    let gidx = find_group_node_index(rt.doc, gid)
+                    if gidx >= 0 {
+                        let gp = rt.doc.nodes[gidx.to_u64()].group_props
+                        if gp.stack_mode == vitro_basic_glass.merge_buttons.STACK_FREE {
+                            let (ndist, ax, ay) = nearest_same_group_neighbor(rt.doc, nd.id.clone(), gid, nd.x, nd.y, nd.w, nd.h)
+                            let (rx, ry) = vitro_basic_glass.merge_buttons.apply_pull_resistance(raw_x, raw_y, ax - nd.w * 0.5, ay - nd.h * 0.5, ndist, gp)
+                            raw_x = rx
+                            raw_y = ry
+                        }
+                    }
+                }
+                let (sx, sy, gx_on, gx_pos, gy_on, gy_pos) = compute_snap_move(
+                    rt.doc, rt.dragging_id.clone(), raw_x, raw_y, nd.w, nd.h,
+                    canvas_x, canvas_y, canvas_w, canvas_h,
+                )
+                rt.snap_x_active = gx_on
+                rt.snap_x_pos = gx_pos
+                rt.snap_y_active = gy_on
+                rt.snap_y_pos = gy_pos
+                if move_node(mut rt.doc, rt.dragging_id.clone(), sx, sy, canvas_x + 8.0, canvas_y + 8.0, canvas_x + canvas_w - 8.0, canvas_y + canvas_h - 8.0) {
+                    if abs_f32(sx - nd.x) > 0.1 || abs_f32(sy - nd.y) > 0.1 {
+                        rt.drag_moved = true
+                    }
+                    rt.dirty = true
+                    consumed = true
+                }
+            }
+        }
+
+        if inp.mouse_just_released != 0 || inp.mouse_down == 0 {
+            if rt.resizing_id.len() > 0 { toast = "Resized ${rt.resizing_id}" }
+            else if rt.dragging_id.len() > 0 && rt.drag_moved { toast = "Moved ${rt.dragging_id}" }
+            rt.dragging_id = ""
+            rt.drag_moved = false
+            rt.resizing_id = ""
+            rt.resize_handle = 0
+        }
+
+        if !ui_consumed && rt.doc.selected_id.len() > 0 {
+            if inp.key_delete != 0 {
+                let dead = rt.doc.selected_id.clone()
+                if delete_node(mut rt.doc, dead.clone()) {
+                    rt.dirty = true
+                    consumed = true
+                    toast = "Deleted ${dead}"
+                }
+            } else if inp.key_duplicate != 0 {
+                let nid = duplicate_node(mut rt.doc, rt.doc.selected_id.clone())
+                if nid.len() > 0 {
+                    rt.dirty = true
+                    consumed = true
+                    toast = "Duplicated -> ${nid}"
+                }
+            }
+        }
+
+        // In Design mode, still honor Inspector preview toggles (hovered/pressed/focused/loading)
+        for i in 0..rt.doc.nodes.len() {
+            let nd = rt.doc.nodes[i].clone()
+            if nd.kind == "GlassSurface" {
+                let si = find_surf_idx(rt, nd.id.clone())
+                if si >= 0 {
+                    let sp = nd.surface_props.clone()
+                    let u = si.to_u64()
+                    rt.surfaces[u].hover_spring.value = if sp.hovered { 1.0 } else { 0.0 }
+                    rt.surfaces[u].press_spring.value = if sp.pressed { 1.0 } else { 0.0 }
+                    rt.surfaces[u].focus_spring.value = if sp.focused { 1.0 } else { 0.0 }
+                    if sp.loading {
+                        rt.surfaces[u].loading_phase += dt * 5.2
+                        if rt.surfaces[u].loading_phase > 62.83185 {
+                            rt.surfaces[u].loading_phase -= 62.83185
+                        }
+                    }
+                }
+            } else if nd.kind == "GlassButton" {
+                let bi = find_btn_idx(rt, nd.id.clone())
+                if bi >= 0 {
+                    let bp = nd.button_props.clone()
+                    let u = bi.to_u64()
+                    rt.buttons[u].hover_spring.value = if bp.hovered { 1.0 } else { 0.0 }
+                    rt.buttons[u].press_spring.value = if bp.pressed { 1.0 } else { 0.0 }
+                    rt.buttons[u].focus_spring.value = if bp.focused { 1.0 } else { 0.0 }
+                    if bp.loading {
+                        rt.buttons[u].loading_phase += dt * 5.2
+                        if rt.buttons[u].loading_phase > 62.83185 {
+                            rt.buttons[u].loading_phase -= 62.83185
+                        }
+                    }
+                }
+            } else if nd.kind == "GlassJoinButton" {
+                let ji = find_jbtn_idx(rt, nd.id.clone())
+                if ji >= 0 {
+                    let jp = nd.join_props.clone()
+                    let u = ji.to_u64()
+                    rt.join_btns[u].hover_spring.value = if jp.hovered { 1.0 } else { 0.0 }
+                    rt.join_btns[u].press_spring.value = if jp.pressed { 1.0 } else { 0.0 }
+                    rt.join_btns[u].focus_spring.value = if jp.focused { 1.0 } else { 0.0 }
+                    if jp.loading {
+                        rt.join_btns[u].loading_phase += dt * 5.2
+                        if rt.join_btns[u].loading_phase > 62.83185 {
+                            rt.join_btns[u].loading_phase -= 62.83185
+                        }
+                    }
+                }
+            } else if nd.kind == "GlassToggle" {
+                let ti = find_toggle_idx(rt, nd.id.clone())
+                if ti >= 0 {
+                    let tp = nd.toggle_props.clone()
+                    let u = ti.to_u64()
+                    rt.toggles[u].hover_spring.value = if tp.hovered { 1.0 } else { 0.0 }
+                    rt.toggles[u].lens_spring.value = if tp.pressed { 1.0 } else { 0.0 }
+                    rt.toggles[u].focus_spring.value = if tp.focused { 1.0 } else { 0.0 }
+                }
+            } else if nd.kind == "GlassSlider" {
+                let si = find_slider_idx(rt, nd.id.clone())
+                if si >= 0 {
+                    let slp = nd.slider_props.clone()
+                    let u = si.to_u64()
+                    rt.sliders[u].hover_spring.value = if slp.hovered { 1.0 } else { 0.0 }
+                    rt.sliders[u].lens_spring.value = if slp.pressed { 1.0 } else { 0.0 }
+                    rt.sliders[u].focus_spring.value = if slp.focused { 1.0 } else { 0.0 }
+                    rt.sliders[u].bubble_spring.value = if slp.show_bubble && (slp.pressed || slp.focused) { 1.0 } else { 0.0 }
+                }
+            }
+        }
+    }
+
+    layout_button_groups(mut rt.doc)
+    sync_surface_pool(mut rt, cfg, mcfg, font_family, win_w)
+    sync_button_pool(mut rt, cfg, mcfg, font_family, win_w)
+    sync_jbtn_pool(mut rt)
+    sync_toggle_pool(mut rt, cfg, font_family, win_w)
+    sync_slider_pool(mut rt, cfg, font_family, win_w)
+    sync_segmented_pool(mut rt, cfg, font_family, win_w)
+    sync_tabbar_pool(mut rt, cfg, font_family, win_w)
+    sync_textfield_pool(mut rt, cfg, font_family)
+    sync_searchfield_pool(mut rt, cfg, font_family, win_w)
+    sync_stepper_pool(mut rt, cfg, font_family, win_w)
+
+    // Pass 1: Draw unified Solid Bar shells for any H / V ButtonGroup using Auto or Solid Bar merge_type.
+    // (Clean single pill/rounded-rect bar split into hitboxes — NOT water/metaball shape!)
+    for gi in 0..rt.doc.nodes.len() {
+        let gn = rt.doc.nodes[gi].clone()
+        if gn.kind != "ButtonGroup" { continue }
+        let gp = gn.group_props
+        let eff_m = vitro_basic_glass.merge_buttons.resolve_effective_merge_type(gp)
+        if eff_m != vitro_basic_glass.merge_buttons.MERGE_SOLID_BAR { continue }
+        let g_eff_cfg = effective_glass_cfg(gn, cfg)
+        let luma: f32 = if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+            if is_bright_backdrop_at(rt.doc.wallpaper_id, gn.x + gn.w * 0.5, win_w) { 0.85 } else { 0.18 }
+        } else { 0.18 }
+        vitro_basic_glass.merge_buttons.draw_unified_group_bar_shell(
+            gn.x, gn.y, gn.w, gn.h, gp.bar_corner_radius,
+            g_eff_cfg.variant, true, luma, false, false, false, g_eff_cfg,
+        )
+        // Draw hairline hitbox dividers inside unified H / V bar
+        if gp.show_dividers {
+            let member_i: i32 = 0
+            let light_bg = luma > 0.56
+            let dr: f32 = if light_bg { 0.08 } else { 1.0 }
+            let dg: f32 = if light_bg { 0.10 } else { 1.0 }
+            let db: f32 = if light_bg { 0.14 } else { 1.0 }
+            for mi in 0..rt.doc.nodes.len() {
+                let mn = rt.doc.nodes[mi]
+                if mn.kind != "GlassJoinButton" || mn.join_props.group_id != gp.group_id { continue }
+                if member_i > 0 {
+                    if gp.stack_mode == vitro_basic_glass.merge_buttons.STACK_V {
+                        push_rect(mn.x + 8.0, mn.y, max_f32(mn.w - 16.0, 4.0), 1.0, 0.0, dr, dg, db, 0.22, 0.0, 0.0, 0.0, 0.0, 0.0)
+                    } else {
+                        push_rect(mn.x, mn.y + 8.0, 1.0, max_f32(mn.h - 16.0, 4.0), 0.0, dr, dg, db, 0.22, 0.0, 0.0, 0.0, 0.0, 0.0)
+                    }
+                }
+                member_i += 1
+            }
+        }
+    }
+
+    // Pass 2: Draw all visible components
+    for i in 0..rt.doc.nodes.len() {
+        let nd = rt.doc.nodes[i].clone()
+        if nd.kind == "ButtonGroup" { continue } // Invisible auto-summoned controller!
+        let eff = effective_glass_cfg(nd, cfg)
+        let cx = nd.x + nd.w * 0.5
+        if nd.kind == "GlassSurface" {
+            let si = find_surf_idx(rt, nd.id.clone())
+            if si >= 0 {
+                let sp = nd.surface_props.clone()
+                sp.x = nd.x; sp.y = nd.y; sp.width = nd.w; sp.height = nd.h
+                sp.font_family = font_family
+                sp.refraction_strength = eff.refraction_strength
+                sp.bevel_width_px = eff.bevel_width_px
+                sp.blur_mix = eff.blur_mix
+                sp.rim_intensity = eff.rim_intensity
+                sp.dispersion = eff.dispersion
+                sp.tint_alpha = eff.tint_alpha
+                sp.clarity = eff.clarity
+                if !nd.use_custom_glass { sp.variant = cfg.variant }
+                if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+                    sp.backdrop_luma = if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+                }
+                vitro_basic_glass.surface.surface_draw_with_editor_props_ex(rt.surfaces[si.to_u64()], sp, mut reg, nd.spinner_style)
+            }
+        } else if nd.kind == "GlassButton" {
+            let bi = find_btn_idx(rt, nd.id.clone())
+            if bi >= 0 {
+                let bp = nd.button_props.clone()
+                bp.cx = nd.x + nd.w * 0.5; bp.cy = nd.y + nd.h * 0.5
+                bp.width = nd.w; bp.height = nd.h
+                bp.font_family = font_family
+                bp.refraction_strength = eff.refraction_strength
+                bp.bevel_width_px = eff.bevel_width_px
+                bp.blur_mix = eff.blur_mix
+                bp.rim_intensity = eff.rim_intensity
+                bp.dispersion = eff.dispersion
+                bp.tint_alpha = eff.tint_alpha
+                bp.clarity = eff.clarity
+                if !nd.use_custom_glass { bp.variant = cfg.variant }
+                if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+                    bp.backdrop_luma = if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+                }
+                vitro_basic_glass.button.button_draw_with_editor_props_ex(rt.buttons[bi.to_u64()], bp, mut reg, win_w, inp.mouse_x, inp.mouse_y, nd.spinner_style)
+            }
+        } else if nd.kind == "GlassJoinButton" {
+            let ji = find_jbtn_idx(rt, nd.id.clone())
+            if ji >= 0 {
+                let ju = ji.to_u64()
+                let jp = nd.join_props.clone()
+                let gid = jp.group_id
+                let gidx = find_group_node_index(rt.doc, gid)
+                let gp = if gidx >= 0 { rt.doc.nodes[gidx.to_u64()].group_props } else { vitro_basic_glass.merge_buttons.default_button_group_props(gid) }
+                // Inheritance order: button custom -> group custom -> Main Glass
+                let j_eff = if nd.use_custom_glass {
+                    nd.custom_glass
+                } else if gidx >= 0 && rt.doc.nodes[gidx.to_u64()].use_custom_glass {
+                    rt.doc.nodes[gidx.to_u64()].custom_glass
+                } else {
+                    cfg
+                }
+                if !nd.use_custom_glass { jp.variant = j_eff.variant }
+                if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+                    jp.backdrop_luma = if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+                }
+                let eff_m = vitro_basic_glass.merge_buttons.resolve_effective_merge_type(gp)
+                if eff_m == vitro_basic_glass.merge_buttons.MERGE_SOLID_BAR {
+                    // Unified H/V Solid Bar mode: shell already drawn once above; draw hitbox highlight + content only!
+                    vitro_basic.hit_test.register_node(mut reg, nd.id, "GlassJoinButton", nd.x, nd.y, nd.w, nd.h)
+                    let hv = rt.join_btns[ju].hover_spring.value
+                    let pv = rt.join_btns[ju].press_spring.value
+                    if hv > 0.02 || pv > 0.02 {
+                        push_rect(nd.x + 3.0, nd.y + 3.0, max_f32(nd.w - 6.0, 4.0), max_f32(nd.h - 6.0, 4.0),
+                                  max_f32(gp.bar_corner_radius - 3.0, 4.0), 1.0, 1.0, 1.0, clamp_f32(hv * 0.10 + pv * 0.14, 0.0, 0.24),
+                                  0.0, 0.0, 0.0, 0.0, 0.0)
+                    }
+                    let env = vitro_basic_glass.material.GlassAppearanceEnv {
+                        backdrop_luma: jp.backdrop_luma, reduce_transparency: jp.reduce_transparency,
+                        increase_contrast: jp.increase_contrast, reduce_motion: jp.reduce_motion, tinted_mode: jp.tinted_mode,
+                    }
+                    let is_pd = jp.variant == 2 || jp.variant == 3
+                    let (fg_r, fg_g, fg_b) = vitro_basic_glass.material.adaptive_foreground_rgb(is_pd, env)
+                    let alpha: f32 = if jp.disabled { 0.44 } else { 0.98 }
+                    let clear_sh = jp.clear_text_shadow && jp.variant == 1 && fg_r > 0.5 && !jp.disabled
+                    vitro_basic_glass.merge_buttons.draw_join_button_content(
+                        nd.x, nd.y, nd.w, nd.h, 0.0, jp, font_family, fg_r, fg_g, fg_b, alpha, clear_sh, true, rt.join_btns[ju].loading_phase,
+                    )
+                } else {
+                    // Liquid (strict group ID isolation!) or Separate mode
+                    let (ndist, _, _) = nearest_same_group_neighbor(rt.doc, nd.id.clone(), gid, nd.x, nd.y, nd.w, nd.h)
+                    let eff_k = vitro_basic_glass.merge_buttons.compute_effective_smooth_k(ndist, gp)
+                    let gpu_gid: i32 = if eff_m == vitro_basic_glass.merge_buttons.MERGE_LIQUID && eff_k > 0.5 {
+                        vitro_basic_glass.merge_buttons.gpu_group_id_for(gid)
+                    } else {
+                        0
+                    }
+                    vitro_basic_glass.merge_buttons.draw_single_join_button_pill(
+                        nd.id.clone(), nd.x, nd.y, nd.w, nd.h, rt.join_btns[ju], jp, j_eff, eff_k, gpu_gid, mut reg, font_family, nd.spinner_style,
+                    )
+                }
+            }
+        } else if nd.kind == "GlassToggle" {
+            let ti = find_toggle_idx(rt, nd.id.clone())
+            if ti >= 0 {
+                let tu = ti.to_u64()
+                let lbl_x = nd.x + nd.w + 14.0
+                vitro_basic_glass.toggle.draw_toggle_styled(rt.toggles[tu], nd.toggle_style, eff, mcfg, mut reg, lbl_x)
+            }
+        } else if nd.kind == "GlassSlider" {
+            let si = find_slider_idx(rt, nd.id.clone())
+            if si >= 0 {
+                let su = si.to_u64()
+                vitro_basic_glass.slider.draw_slider_styled(rt.sliders[su], nd.slider_style, eff, mcfg, mut reg)
+            }
+        } else if nd.kind == "SegmentedControl" {
+            let gi = find_seg_idx(rt, nd.id.clone())
+            if gi >= 0 {
+                let gu = gi.to_u64()
+                vitro_basic_glass.segmented.draw_segmented_styled(rt.segmenteds[gu], nd.seg_style, eff, mcfg, rt.segmenteds[gu].env, mut reg)
+            }
+        } else if nd.kind == "GlassTabBar" {
+            let ti = find_tabbar_idx(rt, nd.id.clone())
+            if ti >= 0 {
+                let tu = ti.to_u64()
+                vitro_basic_glass.tabbar.draw_tabbar_styled(rt.tabbars[tu], nd.tabbar_style, eff, mcfg, rt.tabbars[tu].env, mut reg)
+            }
+        } else if nd.kind == "TextField" {
+            let ti = find_tf_idx(rt, nd.id.clone())
+            if ti >= 0 {
+                let tu = ti.to_u64()
+                let tfp = nd.tf_props.clone()
+                let luma = if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+                    if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+                } else {
+                    tfp.backdrop_luma
+                }
+                let env = vitro_basic_glass.material.GlassAppearanceEnv {
+                    backdrop_luma: luma,
+                    reduce_transparency: tfp.reduce_transparency,
+                    increase_contrast: tfp.increase_contrast,
+                    reduce_motion: tfp.reduce_motion,
+                    tinted_mode: tfp.tinted_mode,
+                }
+                vitro_basic_glass.textfield.draw_textfield_styled(rt.textfields[tu], nd.tf_style, eff, env, mut reg)
+            }
+        } else if nd.kind == "SearchField" {
+            let si = find_sf_idx(rt, nd.id.clone())
+            if si >= 0 {
+                let su = si.to_u64()
+                let sfp = nd.sf_props.clone()
+                let luma = if rt.doc.wallpaper_id == 2 || rt.doc.wallpaper_id == 1 {
+                    if is_bright_backdrop_at(rt.doc.wallpaper_id, cx, win_w) { 0.85 } else { 0.18 }
+                } else {
+                    sfp.backdrop_luma
+                }
+                let env = vitro_basic_glass.material.GlassAppearanceEnv {
+                    backdrop_luma: luma,
+                    reduce_transparency: sfp.reduce_transparency,
+                    increase_contrast: sfp.increase_contrast,
+                    reduce_motion: sfp.reduce_motion,
+                    tinted_mode: sfp.tinted_mode,
+                }
+                vitro_basic_glass.searchfield.draw_searchfield_env(rt.searchfields[su], eff, env, mut reg)
+            }
+        } else if nd.kind == "GlassStepper" {
+            let si = find_stepper_idx(rt, nd.id.clone())
+            if si >= 0 {
+                let su = si.to_u64()
+                vitro_basic_glass.stepper.draw_stepper_styled(rt.steppers[su], nd.stepper_style, eff, mut reg)
+            }
+        }
+    }
+
+    if !rt.preview_mode {
+        draw_snap_guides(rt, canvas_x, canvas_y, canvas_w, canvas_h)
+        if rt.doc.selected_id.len() > 0 {
+            let idx = find_node_index(rt.doc, rt.doc.selected_id.clone())
+            if idx >= 0 {
+                draw_selection_chrome(rt.doc.nodes[idx.to_u64()], font_family, rt.resize_handle)
+            }
+        }
+    }
+
+    (consumed, toast)
+}

@@ -1,0 +1,1766 @@
+namespace vitro_solid.solid_sidebar
+
+// TEMP STUDIO CHROME PLACEHOLDER (Owner Correction #1):
+// Replaced and deleted as each finished Solid twin lands in vitro_solid.
+
+// Component #24: SolidSidebar (Ship Round 7, Stage 4 -- Separate macOS Sequoia Solid Twin)
+// Separate macOS Sequoia (macOS 15) / iOS 18 opaque source-list navigation sidebar:
+// - 100% opaque Sequoia / iOS 18 style across 4 semantic variants:
+//   Default (#F2F2F7/#242426 Finder opaque source-list + crisp neutral-lifted active pill & System Blue icons),
+//   Elevated (#FFFFFF/#2C2C2E floating inspector card + System Blue active pill + shadow),
+//   Prominent (accent-tinted opaque sidebar + System Blue active pill + tinted hover wash),
+//   Plain (borderless flat docked source-list strip with solid active/hover fills).
+// - Vibrancy-free: ZERO VitroHost.push_pill glass passes, ZERO LENS_ROLE_CAPSULE refraction,
+//   ZERO backdrop blur/dispersion/GlassEffectContainer smooth-min liquid necking, ZERO pointer shimmer.
+// - Proportions: HIG macOS Sequoia Finder source-list geometry (216px default expanded / 58px icon rail,
+//   14px shell corner radius, 8px inner selection radius, 30px rows, 33px pitch, 40px top chrome with
+//   28x26px collapse button that smoothly centers in icon-rail mode, 22px collapsible section headers,
+//   10px section gap), optical vertical text centering, clipped hit-test guard & bottom overflow edge cue.
+// - Rows & Sections: per-row disabled state (solid_sidebar_item_ex + solid_sidebar_item), tail ellipsis
+//   truncation respecting badge width budget, 999+ Finder count badge pills + collapsed rail unread dots,
+//   full 13-glyph SF-style vector icon set, interactive spring-collapsible sections with RTL-aware
+//   disclosure chevrons (v / > / <), and 1px adaptive icon-rail section dividers.
+// - States & Accessibility: full SolidAppearanceEnv (Dark/Light backdrop_luma > 0.56, Reduce Transparency,
+//   Increase Contrast 1.5px crisp borders + dual outer Focus Ring, Reduce Motion critical damping & zero
+//   velocity stretch), macOS Sequoia inactive window desaturation (window_active), full RTL mirroring,
+//   safe disabled- & collapsed-section-skipping keyboard navigation (Up/Down, Home/End, Enter/Space,
+//   RTL-mirrored Left/Right rail toggle, Escape blur).
+// - Complete Unity-style SolidSidebarEditorProps & JSON bridges (72 properties across 10 groups).
+
+pub const SOLID_SIDEBAR_MIN_EXPANDED_WIDTH: f32 = 140.0
+pub const SOLID_SIDEBAR_MAX_EXPANDED_WIDTH: f32 = 360.0
+pub const SOLID_SIDEBAR_DEFAULT_EXPANDED_WIDTH: f32 = 216.0
+pub const SOLID_SIDEBAR_MIN_RAIL_WIDTH: f32 = 44.0
+pub const SOLID_SIDEBAR_MAX_RAIL_WIDTH: f32 = 96.0
+pub const SOLID_SIDEBAR_DEFAULT_RAIL_WIDTH: f32 = 58.0
+pub const SOLID_SIDEBAR_MIN_HEIGHT: f32 = 160.0
+
+pub struct SolidSidebarItem {
+    pub id: str,
+    pub label: str,
+    pub icon: str,
+    pub section: str,        // non-empty starts a collapsible section header above this row
+    pub badge_count: i32,
+    pub disabled: bool,
+}
+
+pub struct SolidSidebarState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub height: f32,
+    pub cfg: vitro_basic.meta.SolidSidebarConfig,
+    pub items: Vec<SolidSidebarItem>,
+    pub hovered_index: i32,
+    pub pressed_index: i32,
+    pub focused: bool,
+    pub just_selected_id: str,
+    pub font_family: i32,
+    // SwiftUI duration/bounce springs (zero LiquidLens lens_spring or GlassEffectContainer merge_spring)
+    pub selection_spring: vitro_basic.spring.Spring1D,
+    pub collapse_spring: vitro_basic.spring.Spring1D,
+    pub width_spring: vitro_basic.spring.Spring1D,
+    pub focus_spring: vitro_basic.spring.Spring1D,
+    pub hover_spring: vitro_basic.spring.Spring1D,
+    pub press_spring: vitro_basic.spring.Spring1D,
+    pub toggle_hover_spring: vitro_basic.spring.Spring1D,
+    pub toggle_press_spring: vitro_basic.spring.Spring1D,
+    pub section_collapsed: Vec<bool>,
+    pub section_springs: Vec<vitro_basic.spring.Spring1D>,
+    // Interactive state flags
+    pub disabled: bool,
+    pub toggle_hovered: bool,
+    pub toggle_pressed: bool,
+    pub hovered_section: i32,
+    pub pressed_section: i32,
+    // Geometry & behavior tuning
+    pub corner_radius: f32,
+    pub inner_capsule_radius: f32,
+    pub header_height_px: f32,
+    pub row_height_px: f32,
+    pub row_pitch_px: f32,
+    pub section_height_px: f32,
+    pub section_gap_px: f32,
+    pub toggle_button_width_px: f32,
+    pub collapsible_sections: bool,
+    pub show_collapse_toggle: bool,
+    pub show_badges: bool,
+    pub show_overflow_fade: bool,
+    pub rtl: bool,
+    pub window_active: bool,
+    // Typography & Icons
+    pub row_label_scale: f32,
+    pub section_label_scale: f32,
+    pub badge_label_scale: f32,
+    pub icon_size_px: f32,
+    // Sequoia solid surface, tint, springs & shadow
+    pub solid_enabled: bool,
+    pub use_custom_tint: bool,
+    pub custom_tint_r: f32,
+    pub custom_tint_g: f32,
+    pub custom_tint_b: f32,
+    pub use_custom_springs: bool,
+    pub selection_duration: f32,
+    pub selection_bounce: f32,
+    pub collapse_duration: f32,
+    pub collapse_bounce: f32,
+    pub width_duration: f32,
+    pub width_bounce: f32,
+    pub section_duration: f32,
+    pub section_bounce: f32,
+    pub hover_duration: f32,
+    pub hover_bounce: f32,
+    pub press_duration: f32,
+    pub press_bounce: f32,
+    pub focus_duration: f32,
+    pub focus_bounce: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    // SolidAppearanceEnv & damage rect
+    pub env: vitro_solid.solid_material.SolidAppearanceEnv,
+    pub damage_pad_px: f32,
+}
+
+fn clamp_ssb_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn clamp_ssb_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_ssb_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_ssb_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn abs_ssb_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+pub fn solid_sidebar_item_ex(
+    id: str,
+    label: str,
+    icon: str,
+    section: str,
+    badge_count: i32,
+    disabled: bool,
+) -> SolidSidebarItem {
+    SolidSidebarItem {
+        id: id.clone(),
+        label: label.clone(),
+        icon: icon.clone(),
+        section: section.clone(),
+        badge_count: if badge_count < 0 { 0 } else { badge_count },
+        disabled: disabled,
+    }
+}
+
+pub fn solid_sidebar_item(
+    id: str,
+    label: str,
+    icon: str,
+    section: str,
+    badge_count: i32,
+) -> SolidSidebarItem {
+    solid_sidebar_item_ex(id, label, icon, section, badge_count, false)
+}
+
+pub fn default_solid_sidebar_items() -> Vec<SolidSidebarItem> {
+    let items: Vec<SolidSidebarItem> = []
+    items.push(solid_sidebar_item("home", "Home", "home", "Favorites", 0))
+    items.push(solid_sidebar_item("recents", "Recents", "clock", "", 0))
+    items.push(solid_sidebar_item("inbox", "Inbox", "inbox", "", 12))
+    items.push(solid_sidebar_item("layers", "Layers", "layers", "Workspace", 0))
+    items.push(solid_sidebar_item("assets", "Assets", "folder", "", 3))
+    items.push(solid_sidebar_item("settings", "Settings", "gear", "", 0))
+    items
+}
+
+fn build_ssb_section_collapsed(n: u64) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for _ in 0..n {
+        out.push(false)
+    }
+    out
+}
+
+fn build_ssb_section_springs(n: u64) -> Vec<vitro_basic.spring.Spring1D> {
+    let out: Vec<vitro_basic.spring.Spring1D> = []
+    for _ in 0..n {
+        out.push(vitro_basic.spring.preset_sidebar_section(1.0))
+    }
+    out
+}
+
+fn rebuild_ssb_section_collapsed(
+    cur: Vec<bool>,
+    n: u64,
+    toggle_idx: i32,
+    set_idx: i32,
+    set_val: bool,
+) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for i in 0..n {
+        let prev = if i < cur.len() { cur[i] } else { false }
+        let v = if set_idx >= 0 && i == set_idx.to_u64() {
+            set_val
+        } else if toggle_idx >= 0 && i == toggle_idx.to_u64() {
+            !prev
+        } else {
+            prev
+        }
+        out.push(v)
+    }
+    out
+}
+
+fn step_ssb_section_springs(
+    cur: Vec<vitro_basic.spring.Spring1D>,
+    collapsed: Vec<bool>,
+    n: u64,
+    dt_sec: f32,
+    dur: f32,
+    bounce: f32,
+    reduce_motion: bool,
+) -> Vec<vitro_basic.spring.Spring1D> {
+    let out: Vec<vitro_basic.spring.Spring1D> = []
+    for i in 0..n {
+        let is_col = if i < collapsed.len() { collapsed[i] } else { false }
+        let target: f32 = if is_col { 0.0 } else { 1.0 }
+        let sp = if i < cur.len() {
+            cur[i]
+        } else {
+            vitro_basic.spring.preset_sidebar_section(target)
+        }
+        vitro_basic.spring.retune_accessible(mut sp, dur, bounce, reduce_motion)
+        vitro_basic.spring.retarget(mut sp, target)
+        vitro_basic.spring.step(mut sp, dt_sec)
+        out.push(sp)
+    }
+    out
+}
+
+pub fn solid_sidebar_new(
+    id: str,
+    x: f32,
+    y: f32,
+    height: f32,
+    expanded_w: f32,
+    rail_w: f32,
+    solid_variant: i32,
+    move items: Vec<SolidSidebarItem>,
+) -> SolidSidebarState {
+    let cfg = vitro_basic.meta.default_solid_sidebar_config()
+    let eff_exp = if expanded_w > 0.0 {
+        clamp_ssb_f32(expanded_w, SOLID_SIDEBAR_MIN_EXPANDED_WIDTH, SOLID_SIDEBAR_MAX_EXPANDED_WIDTH)
+    } else {
+        cfg.expanded_width
+    }
+    let eff_rail = if rail_w > 0.0 {
+        clamp_ssb_f32(rail_w, SOLID_SIDEBAR_MIN_RAIL_WIDTH, SOLID_SIDEBAR_MAX_RAIL_WIDTH)
+    } else {
+        cfg.rail_width
+    }
+    let eff_h = max_ssb_f32(height, SOLID_SIDEBAR_MIN_HEIGHT)
+    cfg.expanded_width = eff_exp
+    cfg.rail_width = eff_rail
+    cfg.solid_variant = clamp_ssb_i32(solid_variant, 0, 3)
+    let n = items.len()
+    let sec_col = build_ssb_section_collapsed(n)
+    let sec_spr = build_ssb_section_springs(n)
+    SolidSidebarState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        height: eff_h,
+        cfg: cfg,
+        items: move items,
+        hovered_index: -1,
+        pressed_index: -1,
+        focused: false,
+        just_selected_id: "",
+        font_family: 0,
+        selection_spring: vitro_basic.spring.preset_sidebar_selection(0.0),
+        collapse_spring: vitro_basic.spring.preset_sidebar_collapse(0.0),
+        width_spring: vitro_basic.spring.preset_sidebar_width(eff_exp),
+        focus_spring: vitro_basic.spring.preset_focus_ring(0.0),
+        hover_spring: vitro_basic.spring.preset_sidebar_hover(0.0),
+        press_spring: vitro_basic.spring.preset_sidebar_press(0.0),
+        toggle_hover_spring: vitro_basic.spring.preset_sidebar_hover(0.0),
+        toggle_press_spring: vitro_basic.spring.preset_sidebar_press(0.0),
+        section_collapsed: move sec_col,
+        section_springs: move sec_spr,
+        disabled: false,
+        toggle_hovered: false,
+        toggle_pressed: false,
+        hovered_section: -1,
+        pressed_section: -1,
+        corner_radius: 14.0,
+        inner_capsule_radius: 8.0,
+        header_height_px: 40.0,
+        row_height_px: 30.0,
+        row_pitch_px: 33.0,
+        section_height_px: 22.0,
+        section_gap_px: 10.0,
+        toggle_button_width_px: 28.0,
+        collapsible_sections: true,
+        show_collapse_toggle: true,
+        show_badges: true,
+        show_overflow_fade: true,
+        rtl: false,
+        window_active: true,
+        row_label_scale: 1.12,
+        section_label_scale: 0.88,
+        badge_label_scale: 0.90,
+        icon_size_px: 14.0,
+        solid_enabled: true,
+        use_custom_tint: false,
+        custom_tint_r: vitro_solid.solid_material.ACCENT_DARK_R,
+        custom_tint_g: vitro_solid.solid_material.ACCENT_DARK_G,
+        custom_tint_b: vitro_solid.solid_material.ACCENT_DARK_B,
+        use_custom_springs: false,
+        selection_duration: 0.24,
+        selection_bounce: 0.16,
+        collapse_duration: 0.28,
+        collapse_bounce: 0.12,
+        width_duration: 0.28,
+        width_bounce: 0.12,
+        section_duration: 0.24,
+        section_bounce: 0.12,
+        hover_duration: 0.18,
+        hover_bounce: 0.12,
+        press_duration: 0.16,
+        press_bounce: 0.20,
+        focus_duration: 0.26,
+        focus_bounce: 0.0,
+        shadow_enabled: true,
+        shadow_ambient_opacity: vitro_solid.solid_material.SOLID_SHADOW_AMB_OPACITY,
+        shadow_ambient_spread_px: vitro_solid.solid_material.SOLID_SHADOW_AMB_SPREAD_PX,
+        shadow_ambient_offset_y_px: vitro_solid.solid_material.SOLID_SHADOW_AMB_OFFSET_Y_PX,
+        shadow_contact_opacity: vitro_solid.solid_material.SOLID_SHADOW_CON_OPACITY,
+        shadow_contact_offset_y_px: vitro_solid.solid_material.SOLID_SHADOW_CON_OFFSET_Y_PX,
+        env: vitro_solid.solid_material.default_solid_env(),
+        damage_pad_px: 12.0,
+    }
+}
+
+pub fn set_solid_sidebar_env(mut sb: SolidSidebarState, env: vitro_solid.solid_material.SolidAppearanceEnv) {
+    sb.env = env
+}
+
+pub fn set_solid_sidebar_variant(mut sb: SolidSidebarState, variant: i32) {
+    sb.cfg.solid_variant = clamp_ssb_i32(variant, 0, 3)
+}
+
+pub fn set_solid_sidebar_tint(mut sb: SolidSidebarState, use_custom: bool, r: f32, g: f32, b: f32) {
+    sb.use_custom_tint = use_custom
+    sb.custom_tint_r = clamp_ssb_f32(r, 0.0, 1.0)
+    sb.custom_tint_g = clamp_ssb_f32(g, 0.0, 1.0)
+    sb.custom_tint_b = clamp_ssb_f32(b, 0.0, 1.0)
+}
+
+pub fn set_solid_sidebar_rtl(mut sb: SolidSidebarState, rtl: bool) {
+    sb.rtl = rtl
+}
+
+pub fn set_solid_sidebar_window_active(mut sb: SolidSidebarState, active: bool) {
+    sb.window_active = active
+}
+
+pub fn set_solid_sidebar_disabled(mut sb: SolidSidebarState, disabled: bool) {
+    sb.disabled = disabled
+    if disabled {
+        sb.focused = false
+        sb.hovered_index = -1
+        sb.pressed_index = -1
+        sb.toggle_hovered = false
+        sb.toggle_pressed = false
+        sb.hovered_section = -1
+        sb.pressed_section = -1
+    }
+}
+
+pub fn reposition_solid_sidebar(mut sb: SolidSidebarState, x: f32, y: f32, height: f32) {
+    sb.x = x
+    sb.y = y
+    sb.height = max_ssb_f32(height, SOLID_SIDEBAR_MIN_HEIGHT)
+}
+
+pub fn toggle_solid_sidebar_collapse(mut sb: SolidSidebarState) {
+    sb.cfg.collapsed = !sb.cfg.collapsed
+}
+
+pub fn solid_sidebar_section_owner(sb: SolidSidebarState, idx: u64) -> i32 {
+    if sb.items.len() == 0 || idx >= sb.items.len() {
+        return -1
+    }
+    let owner: i32 = -1
+    for j in 0..idx + 1 {
+        if sb.items[j].section.len() > 0 {
+            owner = j.to_i32()
+        }
+    }
+    owner
+}
+
+pub fn is_solid_sidebar_section_collapsed(sb: SolidSidebarState, owner_idx: i32) -> bool {
+    if owner_idx < 0 {
+        return false
+    }
+    let u = owner_idx.to_u64()
+    if u >= sb.section_collapsed.len() {
+        return false
+    }
+    sb.section_collapsed[u]
+}
+
+pub fn solid_sidebar_section_open_factor(sb: SolidSidebarState, owner_idx: i32) -> f32 {
+    if owner_idx < 0 {
+        return 1.0
+    }
+    let u = owner_idx.to_u64()
+    if u >= sb.section_springs.len() {
+        return if is_solid_sidebar_section_collapsed(sb, owner_idx) { 0.0 } else { 1.0 }
+    }
+    clamp_ssb_f32(sb.section_springs[u].value, 0.0, 1.0)
+}
+
+pub fn is_solid_sidebar_item_visible(sb: SolidSidebarState, idx: u64) -> bool {
+    if idx >= sb.items.len() {
+        return false
+    }
+    let owner = solid_sidebar_section_owner(sb, idx)
+    !is_solid_sidebar_section_collapsed(sb, owner)
+}
+
+pub fn toggle_solid_sidebar_section(mut sb: SolidSidebarState, owner_idx: i32) {
+    if !sb.collapsible_sections || owner_idx < 0 || owner_idx.to_u64() >= sb.items.len() {
+        return
+    }
+    if sb.items[owner_idx.to_u64()].section.len() == 0 {
+        return
+    }
+    sb.section_collapsed = rebuild_ssb_section_collapsed(sb.section_collapsed, sb.items.len(), owner_idx, -1, false)
+}
+
+pub fn set_solid_sidebar_section_collapsed(mut sb: SolidSidebarState, owner_idx: i32, collapsed: bool) {
+    if owner_idx < 0 || owner_idx.to_u64() >= sb.items.len() {
+        return
+    }
+    if sb.items[owner_idx.to_u64()].section.len() == 0 {
+        return
+    }
+    sb.section_collapsed = rebuild_ssb_section_collapsed(sb.section_collapsed, sb.items.len(), -1, owner_idx, collapsed)
+}
+
+pub fn is_solid_sidebar_animating(sb: SolidSidebarState) -> bool {
+    if vitro_basic.spring.is_moving(sb.selection_spring) ||
+       vitro_basic.spring.is_moving(sb.collapse_spring) ||
+       vitro_basic.spring.is_moving(sb.width_spring) ||
+       vitro_basic.spring.is_moving(sb.focus_spring) ||
+       vitro_basic.spring.is_moving(sb.hover_spring) ||
+       vitro_basic.spring.is_moving(sb.press_spring) ||
+       vitro_basic.spring.is_moving(sb.toggle_hover_spring) ||
+       vitro_basic.spring.is_moving(sb.toggle_press_spring) {
+        return true
+    }
+    for i in 0..sb.section_springs.len() {
+        if vitro_basic.spring.is_moving(sb.section_springs[i]) {
+            return true
+        }
+    }
+    false
+}
+
+// HIG macOS Sequoia Finder source-list proportions
+pub fn solid_sidebar_row_height() -> f32 { 30.0 }
+pub fn solid_sidebar_row_pitch() -> f32 { 33.0 }
+pub fn solid_sidebar_header_height() -> f32 { 40.0 }
+pub fn solid_sidebar_section_height() -> f32 { 22.0 }
+pub fn solid_sidebar_section_gap() -> f32 { 10.0 }
+
+fn eff_ssb_header_h(sb: SolidSidebarState) -> f32 {
+    if sb.show_collapse_toggle { clamp_ssb_f32(sb.header_height_px, 28.0, 56.0) } else { 8.0 }
+}
+
+fn eff_ssb_row_h(sb: SolidSidebarState) -> f32 {
+    clamp_ssb_f32(sb.row_height_px, 24.0, 44.0)
+}
+
+fn eff_ssb_row_pitch(sb: SolidSidebarState) -> f32 {
+    max_ssb_f32(clamp_ssb_f32(sb.row_pitch_px, 26.0, 52.0), eff_ssb_row_h(sb) + 2.0)
+}
+
+fn eff_ssb_section_height(sb: SolidSidebarState, col_t: f32) -> f32 {
+    let base_h = clamp_ssb_f32(sb.section_height_px, 16.0, 32.0)
+    base_h * (1.0 - col_t) + 10.0 * col_t
+}
+
+fn eff_ssb_section_gap(sb: SolidSidebarState, col_t: f32) -> f32 {
+    let base_g = clamp_ssb_f32(sb.section_gap_px, 4.0, 24.0)
+    base_g * (1.0 - col_t) + 6.0 * col_t
+}
+
+pub fn solid_sidebar_corner_radius(sb: SolidSidebarState) -> f32 {
+    if sb.cfg.solid_variant == vitro_solid.solid_tokens_active.SOLID_SIDEBAR_PLAIN && sb.corner_radius <= 0.5 {
+        return 0.0
+    }
+    min_ssb_f32(clamp_ssb_f32(sb.corner_radius, 0.0, 24.0), sb.width_spring.value * 0.34)
+}
+
+pub fn solid_sidebar_toggle_rect(sb: SolidSidebarState) -> (f32, f32, f32, f32) {
+    let cur_w = sb.width_spring.value
+    let col_t = clamp_ssb_f32(sb.collapse_spring.value, 0.0, 1.0)
+    let btn_w = clamp_ssb_f32(sb.toggle_button_width_px, 22.0, 40.0)
+    let btn_h: f32 = 26.0
+    let exp_x = if sb.rtl {
+        sb.x + 10.0
+    } else {
+        sb.x + cur_w - 10.0 - btn_w
+    }
+    let rail_x = sb.x + (cur_w - btn_w) * 0.5
+    let bx = exp_x + (rail_x - exp_x) * col_t
+    let by = sb.y + (eff_ssb_header_h(sb) - btn_h) * 0.5
+    (bx, by, btn_w, btn_h)
+}
+
+pub fn solid_sidebar_bounds(sb: SolidSidebarState) -> (f32, f32, f32, f32) {
+    (sb.x, sb.y, sb.width_spring.value, sb.height)
+}
+
+pub fn solid_sidebar_content_height(sb: SolidSidebarState) -> f32 {
+    if sb.items.len() == 0 {
+        return 0.0
+    }
+    let col_t = clamp_ssb_f32(sb.collapse_spring.value, 0.0, 1.0)
+    let sec_h = eff_ssb_section_height(sb, col_t)
+    let sec_gap = eff_ssb_section_gap(sb, col_t)
+    let pitch = eff_ssb_row_pitch(sb)
+    let h: f32 = 0.0
+    let cur_owner: i32 = -1
+    for i in 0..sb.items.len() {
+        if sb.items[i].section.len() > 0 {
+            if i > 0 {
+                h = h + sec_gap
+            }
+            cur_owner = i.to_i32()
+            h = h + sec_h
+        }
+        let open_t = solid_sidebar_section_open_factor(sb, cur_owner)
+        h = h + pitch * open_t
+    }
+    h
+}
+
+pub fn solid_sidebar_damage_rect(sb: SolidSidebarState) -> (f32, f32, f32, f32) {
+    let extra_pad: f32 = if sb.focus_spring.value > 0.01 { 4.0 } else { 0.0 }
+    let pad = clamp_ssb_f32(sb.damage_pad_px, 4.0, 32.0) + extra_pad
+    let (bx, by, bw, bh) = solid_sidebar_bounds(sb)
+    (bx - pad, by - pad, bw + pad * 2.0, bh + pad * 2.0)
+}
+
+pub fn solid_sidebar_section_header_y(sb: SolidSidebarState, idx: u64) -> f32 {
+    let col_t = clamp_ssb_f32(sb.collapse_spring.value, 0.0, 1.0)
+    let sec_h = eff_ssb_section_height(sb, col_t)
+    let sec_gap = eff_ssb_section_gap(sb, col_t)
+    let pitch = eff_ssb_row_pitch(sb)
+    let y = sb.y + eff_ssb_header_h(sb)
+    let cur_owner: i32 = -1
+    for i in 0..idx + 1 {
+        if i < sb.items.len() && sb.items[i].section.len() > 0 {
+            if i > 0 {
+                y = y + sec_gap
+            }
+            cur_owner = i.to_i32()
+            if i == idx {
+                return y
+            }
+            y = y + sec_h
+        }
+        if i < idx {
+            let open_t = solid_sidebar_section_open_factor(sb, cur_owner)
+            y = y + pitch * open_t
+        }
+    }
+    y
+}
+
+pub fn solid_sidebar_row_y(sb: SolidSidebarState, idx: u64) -> f32 {
+    let col_t = clamp_ssb_f32(sb.collapse_spring.value, 0.0, 1.0)
+    let sec_h = eff_ssb_section_height(sb, col_t)
+    let sec_gap = eff_ssb_section_gap(sb, col_t)
+    let pitch = eff_ssb_row_pitch(sb)
+    let y = sb.y + eff_ssb_header_h(sb)
+    let cur_owner: i32 = -1
+    for i in 0..idx + 1 {
+        if i < sb.items.len() && sb.items[i].section.len() > 0 {
+            if i > 0 {
+                y = y + sec_gap
+            }
+            cur_owner = i.to_i32()
+            y = y + sec_h
+        }
+        if i < idx {
+            let open_t = solid_sidebar_section_open_factor(sb, cur_owner)
+            y = y + pitch * open_t
+        }
+    }
+    y
+}
+
+fn next_enabled_ssb_index(sb: SolidSidebarState, cur: i32, dir: i32) -> i32 {
+    let n = sb.items.len().to_i32()
+    if n <= 0 {
+        return -1
+    }
+    let idx = if cur < 0 || cur >= n {
+        if dir > 0 { 0 } else { n - 1 }
+    } else {
+        (cur + dir + n) % n
+    }
+    for _ in 0..n {
+        let u = idx.to_u64()
+        if !sb.items[u].disabled && is_solid_sidebar_item_visible(sb, u) {
+            return idx
+        }
+        idx = (idx + dir + n) % n
+    }
+    -1
+}
+
+pub fn update_solid_sidebar(
+    mut sb: SolidSidebarState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+) -> (bool, bool) {
+    let env_c = sb.env
+    update_solid_sidebar_env(mut sb, inp, ui_consumed, env_c)
+}
+
+pub fn update_solid_sidebar_env(
+    mut sb: SolidSidebarState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) -> (bool, bool) {
+    sb.env = env
+    sb.just_selected_id = ""
+    sb.hovered_index = -1
+    sb.pressed_index = -1
+    sb.toggle_hovered = false
+    sb.toggle_pressed = false
+    sb.hovered_section = -1
+    sb.pressed_section = -1
+    let changed = false
+    let consumed = false
+
+    let n_items = sb.items.len()
+    if sb.section_collapsed.len() != n_items {
+        sb.section_collapsed = rebuild_ssb_section_collapsed(sb.section_collapsed, n_items, -1, -1, false)
+    }
+
+    // Accessibility-aware SwiftUI spring retuning (Reduce Motion -> critical damping, zero bounce)
+    let sel_d = if sb.use_custom_springs { sb.selection_duration } else { 0.24 }
+    let sel_b = if sb.use_custom_springs { sb.selection_bounce } else { 0.16 }
+    let col_d = if sb.use_custom_springs { sb.collapse_duration } else { 0.28 }
+    let col_b = if sb.use_custom_springs { sb.collapse_bounce } else { 0.12 }
+    let wid_d = if sb.use_custom_springs { sb.width_duration } else { 0.28 }
+    let wid_b = if sb.use_custom_springs { sb.width_bounce } else { 0.12 }
+    let sec_d = if sb.use_custom_springs { sb.section_duration } else { 0.24 }
+    let sec_b = if sb.use_custom_springs { sb.section_bounce } else { 0.12 }
+    let hov_d = if sb.use_custom_springs { sb.hover_duration } else { 0.18 }
+    let hov_b = if sb.use_custom_springs { sb.hover_bounce } else { 0.12 }
+    let prs_d = if sb.use_custom_springs { sb.press_duration } else { 0.16 }
+    let prs_b = if sb.use_custom_springs { sb.press_bounce } else { 0.20 }
+    let foc_d = if sb.use_custom_springs { sb.focus_duration } else { 0.26 }
+    let foc_b = if sb.use_custom_springs { sb.focus_bounce } else { 0.0 }
+
+    vitro_basic.spring.retune_accessible(mut sb.selection_spring, sel_d, sel_b, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut sb.collapse_spring, col_d, col_b, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut sb.width_spring, wid_d, wid_b, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut sb.focus_spring, foc_d, foc_b, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut sb.hover_spring, hov_d, hov_b, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut sb.press_spring, prs_d, prs_b, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut sb.toggle_hover_spring, hov_d, hov_b, env.reduce_motion)
+    vitro_basic.spring.retune_accessible(mut sb.toggle_press_spring, prs_d, prs_b, env.reduce_motion)
+
+    let cur_w = sb.width_spring.value
+    let col_t = clamp_ssb_f32(sb.collapse_spring.value, 0.0, 1.0)
+    let label_a = clamp_ssb_f32(1.0 - col_t * 1.45, 0.0, 1.0)
+    let inside = !ui_consumed && !sb.disabled &&
+        inp.mouse_x >= sb.x && inp.mouse_x <= sb.x + cur_w &&
+        inp.mouse_y >= sb.y && inp.mouse_y <= sb.y + sb.height
+
+    let (tbtn_x, tbtn_y, tbtn_w, tbtn_h) = solid_sidebar_toggle_rect(sb)
+    let in_toggle = sb.show_collapse_toggle && !ui_consumed && !sb.disabled &&
+        inp.mouse_x >= tbtn_x && inp.mouse_x <= tbtn_x + tbtn_w &&
+        inp.mouse_y >= tbtn_y && inp.mouse_y <= tbtn_y + tbtn_h
+
+    if in_toggle {
+        sb.toggle_hovered = true
+        if inp.mouse_down != 0 {
+            sb.toggle_pressed = true
+        }
+        if inp.mouse_just_pressed != 0 {
+            toggle_solid_sidebar_collapse(mut sb)
+            changed = true
+            consumed = true
+        }
+    } else if inside {
+        let list_top = sb.y + eff_ssb_header_h(sb)
+        let list_bottom = sb.y + sb.height - 4.0
+        let sec_h = eff_ssb_section_height(sb, col_t)
+        let pitch = eff_ssb_row_pitch(sb)
+        let in_list = inp.mouse_y >= list_top && inp.mouse_y <= list_bottom
+
+        // 1. Hit-test collapsible section headers when expanded
+        if in_list && sb.collapsible_sections && label_a > 0.25 {
+            for i in 0..sb.items.len() {
+                if sb.items[i].section.len() > 0 {
+                    let sy = solid_sidebar_section_header_y(sb, i)
+                    let vis_top = max_ssb_f32(sy, list_top)
+                    let vis_bot = min_ssb_f32(sy + sec_h, list_bottom)
+                    if inp.mouse_y >= vis_top && inp.mouse_y < vis_bot {
+                        sb.hovered_section = i.to_i32()
+                        if inp.mouse_down != 0 {
+                            sb.pressed_section = i.to_i32()
+                        }
+                        if inp.mouse_just_pressed != 0 {
+                            sb.focused = true
+                            toggle_solid_sidebar_section(mut sb, i.to_i32())
+                            changed = true
+                            consumed = true
+                        }
+                        break
+                    }
+                }
+            }
+        }
+
+        // 2. Hit-test visible, enabled rows within clipped list bounds
+        if in_list && !consumed {
+            for i in 0..sb.items.len() {
+                if !sb.items[i].disabled && is_solid_sidebar_item_visible(sb, i) {
+                    let owner = solid_sidebar_section_owner(sb, i)
+                    let open_t = solid_sidebar_section_open_factor(sb, owner)
+                    if open_t > 0.5 {
+                        let ry = solid_sidebar_row_y(sb, i)
+                        let vis_top = max_ssb_f32(ry, list_top)
+                        let vis_bot = min_ssb_f32(ry + pitch, list_bottom)
+                        if inp.mouse_y >= vis_top && inp.mouse_y < vis_bot {
+                            sb.hovered_index = i.to_i32()
+                            if inp.mouse_down != 0 {
+                                sb.pressed_index = i.to_i32()
+                            }
+                            if inp.mouse_just_pressed != 0 {
+                                sb.focused = true
+                                sb.cfg.selected_index = i.to_i32()
+                                sb.just_selected_id = sb.items[i].id.clone()
+                                changed = true
+                                consumed = true
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        if inp.mouse_just_pressed != 0 && !consumed {
+            sb.focused = true
+            consumed = true
+        }
+    } else if inp.mouse_just_pressed != 0 && !ui_consumed {
+        sb.focused = false
+    }
+
+    // Keyboard navigation when focused (skips disabled & collapsed-section items;
+    // supports Up/Down, Home/End, Enter/Space, RTL-mirrored Left/Right rail toggle, Escape blur)
+    if !sb.disabled && sb.focused && !consumed && !ui_consumed {
+        if inp.key_escape != 0 {
+            sb.focused = false
+            consumed = true
+        } else if (if sb.rtl { inp.key_right != 0 } else { inp.key_left != 0 }) && !sb.cfg.collapsed {
+            sb.cfg.collapsed = true
+            changed = true
+            consumed = true
+        } else if (if sb.rtl { inp.key_left != 0 } else { inp.key_right != 0 }) && sb.cfg.collapsed {
+            sb.cfg.collapsed = false
+            changed = true
+            consumed = true
+        } else if inp.key_home != 0 {
+            let first = next_enabled_ssb_index(sb, -1, 1)
+            if first >= 0 {
+                sb.cfg.selected_index = first
+                sb.just_selected_id = sb.items[first.to_u64()].id.clone()
+                changed = true
+                consumed = true
+            }
+        } else if inp.key_end != 0 {
+            let last = next_enabled_ssb_index(sb, -1, -1)
+            if last >= 0 {
+                sb.cfg.selected_index = last
+                sb.just_selected_id = sb.items[last.to_u64()].id.clone()
+                changed = true
+                consumed = true
+            }
+        } else if inp.key_down != 0 {
+            let nxt = next_enabled_ssb_index(sb, sb.cfg.selected_index, 1)
+            if nxt >= 0 {
+                sb.cfg.selected_index = nxt
+                sb.just_selected_id = sb.items[nxt.to_u64()].id.clone()
+                changed = true
+                consumed = true
+            }
+        } else if inp.key_up != 0 {
+            let prv = next_enabled_ssb_index(sb, sb.cfg.selected_index, -1)
+            if prv >= 0 {
+                sb.cfg.selected_index = prv
+                sb.just_selected_id = sb.items[prv.to_u64()].id.clone()
+                changed = true
+                consumed = true
+            }
+        } else if inp.key_enter != 0 || inp.key_activate != 0 {
+            let sel_i = sb.cfg.selected_index
+            if sel_i >= 0 && sel_i.to_u64() < sb.items.len() {
+                let su = sel_i.to_u64()
+                if !sb.items[su].disabled && is_solid_sidebar_item_visible(sb, su) {
+                    sb.just_selected_id = sb.items[su].id.clone()
+                    changed = true
+                    consumed = true
+                }
+            }
+        }
+    }
+
+    let target_col: f32 = if sb.cfg.collapsed { 1.0 } else { 0.0 }
+    let target_w = if sb.cfg.collapsed { sb.cfg.rail_width } else { sb.cfg.expanded_width }
+    let clamped_sel: f32 = if sb.items.len() > 0 {
+        clamp_ssb_f32(sb.cfg.selected_index.to_f32(), 0.0, (sb.items.len() - 1).to_f32())
+    } else {
+        0.0
+    }
+    vitro_basic.spring.retarget(mut sb.selection_spring, clamped_sel)
+    vitro_basic.spring.retarget(mut sb.collapse_spring, target_col)
+    vitro_basic.spring.retarget(mut sb.width_spring, target_w)
+    vitro_basic.spring.retarget(mut sb.focus_spring, if sb.focused && !sb.disabled { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut sb.hover_spring, if sb.hovered_index >= 0 || sb.hovered_section >= 0 { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut sb.press_spring, if sb.pressed_index >= 0 || sb.pressed_section >= 0 { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut sb.toggle_hover_spring, if sb.toggle_hovered { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut sb.toggle_press_spring, if sb.toggle_pressed { 1.0 } else { 0.0 })
+
+    vitro_basic.spring.step(mut sb.selection_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut sb.collapse_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut sb.width_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut sb.focus_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut sb.hover_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut sb.press_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut sb.toggle_hover_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut sb.toggle_press_spring, inp.dt_sec)
+    sb.section_springs = step_ssb_section_springs(
+        sb.section_springs, sb.section_collapsed, n_items, inp.dt_sec, sec_d, sec_b, env.reduce_motion,
+    )
+
+    (changed, consumed)
+}
+
+fn push_ssb_rect(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: x, y: y, w: w, h: h, radius: rad,
+        r: r, g: g, b: b, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+fn draw_solid_sidebar_toggle_glyph(cx: f32, cy: f32, collapsed: bool, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    // Classic macOS SF-Symbol `sidebar.left` icon
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: cx - 6.5, y: cy - 4.8, w: 13.0, h: 9.6, radius: 2.2,
+        r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+        border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+    })
+    push_ssb_rect(cx - 2.4, cy - 4.4, 1.3, 8.8, 0.5, r, g, b, a)
+    if !collapsed {
+        push_ssb_rect(cx - 5.0, cy - 2.2, 1.8, 1.2, 0.5, r, g, b, a * 0.85)
+        push_ssb_rect(cx - 5.0, cy + 0.6, 1.8, 1.2, 0.5, r, g, b, a * 0.85)
+    }
+}
+
+fn draw_solid_disclosure_chevron(cx: f32, cy: f32, collapsed: bool, rtl: bool, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    if collapsed {
+        if rtl {
+            // SF chevron.left (`<`) for RTL collapsed sections
+            push_ssb_rect(cx + 0.4, cy - 3.2, 1.4, 1.4, 0.7, r, g, b, a)
+            push_ssb_rect(cx - 0.8, cy - 2.0, 1.4, 1.4, 0.7, r, g, b, a)
+            push_ssb_rect(cx - 2.0, cy - 0.7, 1.4, 1.4, 0.7, r, g, b, a)
+            push_ssb_rect(cx - 0.8, cy + 0.6, 1.4, 1.4, 0.7, r, g, b, a)
+            push_ssb_rect(cx + 0.4, cy + 1.8, 1.4, 1.4, 0.7, r, g, b, a)
+        } else {
+            // SF chevron.right (`>`)
+            push_ssb_rect(cx - 1.8, cy - 3.2, 1.4, 1.4, 0.7, r, g, b, a)
+            push_ssb_rect(cx - 0.6, cy - 2.0, 1.4, 1.4, 0.7, r, g, b, a)
+            push_ssb_rect(cx + 0.6, cy - 0.7, 1.4, 1.4, 0.7, r, g, b, a)
+            push_ssb_rect(cx - 0.6, cy + 0.6, 1.4, 1.4, 0.7, r, g, b, a)
+            push_ssb_rect(cx - 1.8, cy + 1.8, 1.4, 1.4, 0.7, r, g, b, a)
+        }
+    } else {
+        // SF chevron.down (`v`)
+        push_ssb_rect(cx - 3.2, cy - 1.8, 1.4, 1.4, 0.7, r, g, b, a)
+        push_ssb_rect(cx - 2.0, cy - 0.6, 1.4, 1.4, 0.7, r, g, b, a)
+        push_ssb_rect(cx - 0.7, cy + 0.6, 1.4, 1.4, 0.7, r, g, b, a)
+        push_ssb_rect(cx + 0.6, cy - 0.6, 1.4, 1.4, 0.7, r, g, b, a)
+        push_ssb_rect(cx + 1.8, cy - 1.8, 1.4, 1.4, 0.7, r, g, b, a)
+    }
+}
+
+// Expanded 13-glyph SF-style vector icon set (1:1 parity with NavigationSidebar)
+fn draw_solid_sidebar_vector_icon(tag: str, cx: f32, cy: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_host.host.VitroHost } {
+    if tag == "*" || tag == "H" || tag == "home" || tag == "canvas" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 5.0, y: cy - 4.5, w: 10.0, h: 9.0, radius: 2.2,
+            r: r, g: g, b: b, a: a * 0.16,
+            border_px: 1.4, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_ssb_rect(cx - 2.4, cy - 1.8, 4.8, 3.6, 1.0, r, g, b, a * 0.85)
+    } else if tag == "=" || tag == "layers" {
+        push_ssb_rect(cx - 5.0, cy - 4.2, 10.0, 2.0, 1.0, r, g, b, a)
+        push_ssb_rect(cx - 4.2, cy - 1.0, 8.4, 2.0, 1.0, r, g, b, a * 0.82)
+        push_ssb_rect(cx - 3.4, cy + 2.2, 6.8, 2.0, 1.0, r, g, b, a * 0.64)
+    } else if tag == "#" || tag == "G" || tag == "tokens" || tag == "grid" {
+        push_ssb_rect(cx - 4.6, cy - 4.6, 4.0, 4.0, 1.2, r, g, b, a)
+        push_ssb_rect(cx + 0.6, cy - 4.6, 4.0, 4.0, 1.2, r, g, b, a * 0.72)
+        push_ssb_rect(cx - 4.6, cy + 0.6, 4.0, 4.0, 1.2, r, g, b, a * 0.72)
+        push_ssb_rect(cx + 0.6, cy + 0.6, 4.0, 4.0, 1.2, r, g, b, a)
+    } else if tag == "+" || tag == "F" || tag == "folder" || tag == "assets" {
+        push_ssb_rect(cx - 5.0, cy - 4.6, 4.6, 2.2, 0.9, r, g, b, a)
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 5.0, y: cy - 3.0, w: 10.0, h: 7.4, radius: 1.8,
+            r: r, g: g, b: b, a: a * 0.22,
+            border_px: 1.4, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+    } else if tag == "R" || tag == "clock" || tag == "recents" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.8, y: cy - 4.8, w: 9.6, h: 9.6, radius: 4.8,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.4, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_ssb_rect(cx - 0.65, cy - 3.0, 1.3, 3.6, 0.65, r, g, b, a)
+        push_ssb_rect(cx - 0.65, cy - 0.65, 3.0, 1.3, 0.65, r, g, b, a)
+    } else if tag == "S" || tag == "star" || tag == "favorites" {
+        push_ssb_rect(cx - 1.1, cy - 4.8, 2.2, 9.6, 1.1, r, g, b, a)
+        push_ssb_rect(cx - 4.8, cy - 1.1, 9.6, 2.2, 1.1, r, g, b, a)
+        push_ssb_rect(cx - 2.6, cy - 2.6, 5.2, 5.2, 1.6, r, g, b, a * 0.92)
+    } else if tag == "T" || tag == "tag" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.6, y: cy - 3.4, w: 9.2, h: 6.8, radius: 2.0,
+            r: r, g: g, b: b, a: a * 0.18,
+            border_px: 1.35, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_ssb_rect(cx - 2.6, cy - 1.0, 2.0, 2.0, 1.0, r, g, b, a)
+    } else if tag == "?" || tag == "Q" || tag == "search" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.4, y: cy - 4.4, w: 6.6, h: 6.6, radius: 3.3,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.4, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_ssb_rect(cx + 1.2, cy + 1.2, 1.5, 1.5, 0.75, r, g, b, a)
+        push_ssb_rect(cx + 2.2, cy + 2.2, 1.5, 1.5, 0.75, r, g, b, a)
+        push_ssb_rect(cx + 3.1, cy + 3.1, 1.5, 1.5, 0.75, r, g, b, a)
+    } else if tag == "D" || tag == "doc" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 3.8, y: cy - 4.6, w: 7.6, h: 9.2, radius: 1.6,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.35, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_ssb_rect(cx - 1.9, cy - 1.4, 3.8, 1.2, 0.6, r, g, b, a * 0.85)
+        push_ssb_rect(cx - 1.9, cy + 1.0, 2.8, 1.2, 0.6, r, g, b, a * 0.85)
+    } else if tag == "I" || tag == "inbox" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 4.8, y: cy - 3.6, w: 9.6, h: 7.6, radius: 1.8,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.35, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_ssb_rect(cx - 4.0, cy + 0.4, 8.0, 1.3, 0.6, r, g, b, a * 0.82)
+        push_ssb_rect(cx - 1.6, cy + 0.4, 3.2, 2.2, 0.8, r, g, b, a * 0.35)
+    } else if tag == "X" || tag == "!" || tag == "trash" {
+        push_ssb_rect(cx - 1.6, cy - 4.6, 3.2, 1.2, 0.6, r, g, b, a)
+        push_ssb_rect(cx - 4.4, cy - 3.0, 8.8, 1.3, 0.65, r, g, b, a)
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 3.5, y: cy - 1.4, w: 7.0, h: 6.0, radius: 1.2,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.35, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_ssb_rect(cx - 1.3, cy + 0.0, 1.0, 3.0, 0.5, r, g, b, a * 0.85)
+        push_ssb_rect(cx + 0.4, cy + 0.0, 1.0, 3.0, 0.5, r, g, b, a * 0.85)
+    } else if tag == "C" || tag == "gear" || tag == "settings" {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 3.6, y: cy - 3.6, w: 7.2, h: 7.2, radius: 3.6,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.5, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_ssb_rect(cx - 0.8, cy - 5.0, 1.6, 2.0, 0.7, r, g, b, a)
+        push_ssb_rect(cx - 0.8, cy + 3.0, 1.6, 2.0, 0.7, r, g, b, a)
+        push_ssb_rect(cx - 5.0, cy - 0.8, 2.0, 1.6, 0.7, r, g, b, a)
+        push_ssb_rect(cx + 3.0, cy - 0.8, 2.0, 1.6, 0.7, r, g, b, a)
+    } else {
+        push_ssb_rect(cx - 4.4, cy - 0.4, 1.4, 5.0, 0.7, r, g, b, a)
+        push_ssb_rect(cx + 3.0, cy - 0.4, 1.4, 5.0, 0.7, r, g, b, a)
+        push_ssb_rect(cx - 4.4, cy + 3.2, 8.8, 1.4, 0.7, r, g, b, a)
+        push_ssb_rect(cx - 0.7, cy - 4.6, 1.4, 5.6, 0.7, r, g, b, a)
+        push_ssb_rect(cx - 2.3, cy - 3.2, 1.4, 1.4, 0.7, r, g, b, a)
+        push_ssb_rect(cx - 1.5, cy - 4.0, 1.4, 1.4, 0.7, r, g, b, a)
+        push_ssb_rect(cx + 0.1, cy - 4.0, 1.4, 1.4, 0.7, r, g, b, a)
+        push_ssb_rect(cx + 0.9, cy - 3.2, 1.4, 1.4, 0.7, r, g, b, a)
+    }
+}
+
+fn format_ssb_badge_count(count: i32) -> str {
+    if count > 999 {
+        "999+"
+    } else {
+        "${count}"
+    }
+}
+
+// 100% Opaque macOS Sequoia sliding selection capsule (vibrancy-free, zero LiquidLens refraction)
+fn draw_solid_selection_capsule(
+    sb: SolidSidebarState,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    prs: f32,
+    disabled: bool,
+    tokens: vitro_solid.solid_tokens_active.SolidSidebarTokens,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    let rad = clamp_ssb_f32(sb.inner_capsule_radius, 4.0, 14.0)
+    if sb.shadow_enabled && tokens.sel_has_shadow && !disabled {
+        vitro_solid.solid_material.push_solid_shadow_tuned(
+            x, y, w, h, rad,
+            0.0, prs, disabled, env,
+            true,
+            sb.shadow_ambient_opacity * 0.70,
+            sb.shadow_ambient_spread_px * 0.70,
+            sb.shadow_ambient_offset_y_px * 0.60,
+            sb.shadow_contact_opacity * 0.80,
+            sb.shadow_contact_offset_y_px * 0.70,
+        )
+    }
+    let dim = 1.0 - clamp_ssb_f32(prs, 0.0, 1.0) * 0.08
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: x, y: y, w: w, h: h, radius: rad,
+        r: tokens.sel_r * dim, g: tokens.sel_g * dim, b: tokens.sel_b * dim,
+        a: if disabled { 0.55 } else { tokens.sel_a },
+        border_px: tokens.sel_border_px,
+        br: tokens.sel_border_r, bg: tokens.sel_border_g, bb: tokens.sel_border_b,
+        ba: if disabled { tokens.sel_border_a * 0.45 } else { tokens.sel_border_a },
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+pub fn draw_solid_sidebar(
+    sb: SolidSidebarState,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_solid_sidebar_env(sb, sb.env, mut reg)
+}
+
+pub fn draw_solid_sidebar_env(
+    sb: SolidSidebarState,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+    mut reg: vitro_basic.hit_test.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    let cur_w = sb.width_spring.value
+    let col_t = clamp_ssb_f32(sb.collapse_spring.value, 0.0, 1.0)
+    let label_a = clamp_ssb_f32(1.0 - col_t * 1.45, 0.0, 1.0)
+    let foc = clamp_ssb_f32(sb.focus_spring.value, 0.0, 1.0)
+    let hov = clamp_ssb_f32(sb.hover_spring.value, 0.0, 1.0)
+    let prs = clamp_ssb_f32(sb.press_spring.value, 0.0, 1.0)
+    let t_hov = clamp_ssb_f32(sb.toggle_hover_spring.value, 0.0, 1.0)
+    let t_prs = clamp_ssb_f32(sb.toggle_press_spring.value, 0.0, 1.0)
+
+    vitro_basic.hit_test.register_node(mut reg, sb.id, "SolidSidebar", sb.x, sb.y, cur_w, sb.height)
+
+    let tokens = vitro_solid.solid_tokens_active.resolve_solid_sidebar_tokens(
+        sb.cfg.solid_variant,
+        sb.use_custom_tint,
+        sb.custom_tint_r,
+        sb.custom_tint_g,
+        sb.custom_tint_b,
+        sb.cfg.border_width_px,
+        sb.cfg.border_opacity,
+        sb.cfg.top_highlight_alpha,
+        sb.window_active,
+        sb.disabled,
+        env,
+    )
+
+    let (sys_ar, sys_ag, sys_ab) = vitro_solid.solid_material.system_accent_rgb(env)
+    let fr = if sb.use_custom_tint { sb.custom_tint_r } else { sys_ar }
+    let fg = if sb.use_custom_tint { sb.custom_tint_g } else { sys_ag }
+    let fb = if sb.use_custom_tint { sb.custom_tint_b } else { sys_ab }
+
+    // 1. Opaque macOS Sequoia Source-List Shell Panel (vibrancy-free, zero push_pill)
+    let shell_rad = solid_sidebar_corner_radius(sb)
+    if sb.solid_enabled {
+        if sb.shadow_enabled && tokens.shell_has_shadow {
+            let win_sh: f32 = if sb.window_active { 1.0 } else { 0.55 }
+            vitro_solid.solid_material.push_solid_shadow_tuned(
+                sb.x, sb.y, cur_w, sb.height, shell_rad,
+                hov * 0.15, prs * 0.10, sb.disabled, env,
+                true,
+                sb.shadow_ambient_opacity * win_sh,
+                sb.shadow_ambient_spread_px,
+                sb.shadow_ambient_offset_y_px,
+                sb.shadow_contact_opacity * win_sh,
+                sb.shadow_contact_offset_y_px,
+            )
+        }
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: sb.x, y: sb.y, w: cur_w, h: sb.height, radius: shell_rad,
+            r: tokens.shell_r, g: tokens.shell_g, b: tokens.shell_b, a: tokens.shell_a,
+            border_px: tokens.shell_border_px,
+            br: tokens.shell_border_r, bg: tokens.shell_border_g, bb: tokens.shell_border_b, ba: tokens.shell_border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if tokens.shell_top_highlight_a > 0.004 && cur_w > 24.0 && !sb.disabled {
+            let hl_inset = min_ssb_f32(shell_rad * 0.55, cur_w * 0.20)
+            push_ssb_rect(
+                sb.x + hl_inset,
+                sb.y + 1.0,
+                max_ssb_f32(cur_w - hl_inset * 2.0, 4.0),
+                1.0,
+                0.5,
+                1.0, 1.0, 1.0, tokens.shell_top_highlight_a,
+            )
+        }
+    }
+    vitro_solid.solid_material.push_solid_focus_ring_tinted(
+        sb.x, sb.y, cur_w, sb.height, shell_rad, foc, fr, fg, fb, false, env,
+    )
+
+    // 2. Top Finder chrome + opaque Sequoia collapse toggle button + crisp header hairline
+    let header_h = eff_ssb_header_h(sb)
+    if sb.show_collapse_toggle {
+        let (tbtn_x, tbtn_y, tbtn_w, tbtn_h) = solid_sidebar_toggle_rect(sb)
+        vitro_basic.hit_test.register_node(mut reg, "${sb.id}_collapse", "SolidSidebarCollapseButton", tbtn_x, tbtn_y, tbtn_w, tbtn_h)
+        let t_rad = min_ssb_f32(7.0, tbtn_h * 0.35)
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: tbtn_x, y: tbtn_y, w: tbtn_w, h: tbtn_h, radius: t_rad,
+            r: tokens.toggle_r, g: tokens.toggle_g, b: tokens.toggle_b,
+            a: if sb.disabled { 0.55 } else { tokens.toggle_a },
+            border_px: tokens.toggle_border_px,
+            br: tokens.toggle_border_r, bg: tokens.toggle_border_g, bb: tokens.toggle_border_b,
+            ba: if sb.disabled { tokens.toggle_border_a * 0.45 } else { tokens.toggle_border_a },
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if (t_hov > 0.01 || t_prs > 0.01) && !sb.disabled {
+            let wr = if t_prs > 0.05 { tokens.press_r } else { tokens.hover_r }
+            let wg = if t_prs > 0.05 { tokens.press_g } else { tokens.hover_g }
+            let wb = if t_prs > 0.05 { tokens.press_b } else { tokens.hover_b }
+            let wa = if t_prs > 0.05 { tokens.press_a * t_prs } else { tokens.hover_a * t_hov }
+            push_ssb_rect(tbtn_x, tbtn_y, tbtn_w, tbtn_h, t_rad, wr, wg, wb, wa)
+        }
+        draw_solid_sidebar_toggle_glyph(
+            tbtn_x + tbtn_w * 0.5,
+            tbtn_y + tbtn_h * 0.5,
+            sb.cfg.collapsed,
+            tokens.fg_r, tokens.fg_g, tokens.fg_b,
+            if sb.disabled { 0.36 } else { (0.86 + t_hov * 0.12) * (if sb.window_active { 1.0 } else { 0.72 }) },
+        )
+        push_ssb_rect(
+            sb.x + 12.0,
+            sb.y + header_h - 1.0,
+            max_ssb_f32(cur_w - 24.0, 8.0),
+            1.0,
+            0.5,
+            tokens.div_r, tokens.div_g, tokens.div_b, tokens.div_a,
+        )
+    }
+
+    // 3. Clipped source-list viewport: sliding solid selection pill + collapsible sections + rows + badges
+    let list_top = sb.y + header_h
+    let list_h = max_ssb_f32(sb.height - header_h - 4.0, 0.0)
+    vitro_host.host.VitroHost.set_ui_clip(sb.x + 4.0, list_top, max_ssb_f32(cur_w - 8.0, 0.0), list_h)
+
+    let row_scale = clamp_ssb_f32(sb.row_label_scale, 0.70, 1.8)
+    let sec_scale = clamp_ssb_f32(sb.section_label_scale, 0.60, 1.5)
+    let badge_scale = clamp_ssb_f32(sb.badge_label_scale, 0.60, 1.4)
+    let row_cap = vitro_basic.text.text_cap_height_for(sb.font_family, row_scale)
+    let row_opt = vitro_basic.text.text_optical_y_offset_for(sb.font_family, row_scale)
+    let sec_cap = vitro_basic.text.text_cap_height_for(sb.font_family, sec_scale)
+    let sec_opt = vitro_basic.text.text_optical_y_offset_for(sb.font_family, sec_scale)
+    let badge_cap = vitro_basic.text.text_cap_height_for(sb.font_family, badge_scale)
+    let badge_opt = vitro_basic.text.text_optical_y_offset_for(sb.font_family, badge_scale)
+    let sec_h = eff_ssb_section_height(sb, col_t)
+    let row_h = eff_ssb_row_h(sb)
+    let inner_rad = clamp_ssb_f32(sb.inner_capsule_radius, 4.0, 14.0)
+
+    // Sliding opaque Sequoia selection capsule (hidden cleanly if selected row's section is collapsed)
+    let sel_i = sb.cfg.selected_index
+    let sel_valid = sb.items.len() > 0 && sel_i >= 0 && sel_i.to_u64() < sb.items.len() && is_solid_sidebar_item_visible(sb, sel_i.to_u64())
+    if sel_valid {
+        let max_i = (sb.items.len() - 1).to_f32()
+        let sf = clamp_ssb_f32(sb.selection_spring.value, 0.0, max_i)
+        let i0 = sf.to_i64().to_u64()
+        let i1 = if i0 + 1 < sb.items.len() { i0 + 1 } else { i0 }
+        let frac = sf - i0.to_f32()
+        let y0 = solid_sidebar_row_y(sb, i0)
+        let y1 = solid_sidebar_row_y(sb, i1)
+        let drop_y = y0 + (y1 - y0) * frac
+        // Respect Reduce Motion: zero elastic velocity stretch when reduce_motion is enabled
+        let vel_stretch: f32 = if env.reduce_motion {
+            0.0
+        } else {
+            clamp_ssb_f32(abs_ssb_f32(sb.selection_spring.velocity) * 0.32, 0.0, 3.0)
+        }
+        let drop_h = row_h + vel_stretch
+        let drop_w = max_ssb_f32(cur_w - 16.0, 12.0)
+        let sel_prs: f32 = if sb.pressed_index == sel_i { prs } else { 0.0 }
+        let cap_y = drop_y - vel_stretch * 0.5
+        let list_bottom = sb.y + sb.height - 4.0
+        if cap_y + drop_h > list_top && cap_y < list_bottom {
+            draw_solid_selection_capsule(
+                sb,
+                sb.x + 8.0,
+                cap_y,
+                drop_w,
+                drop_h,
+                sel_prs,
+                sb.disabled || sb.items[sel_i.to_u64()].disabled,
+                tokens,
+                env,
+            )
+        }
+    }
+
+    for i in 0..sb.items.len() {
+        let it = sb.items[i]
+
+        // 3a. Section header (collapsible with RTL-aware chevron when expanded; 1px divider in icon rail)
+        if it.section.len() > 0 {
+            let sy = solid_sidebar_section_header_y(sb, i)
+            let sec_col_flag = is_solid_sidebar_section_collapsed(sb, i.to_i32())
+            if label_a > 0.05 {
+                let sec_w = max_ssb_f32(cur_w - 16.0, 0.0)
+                vitro_basic.hit_test.register_node(mut reg, "${sb.id}_sec_${i}", "SolidSidebarSectionHeader", sb.x + 8.0, sy, sec_w, sec_h)
+                let is_sec_hov = sb.hovered_section == i.to_i32()
+                let is_sec_prs = sb.pressed_section == i.to_i32()
+                if is_sec_hov && sb.collapsible_sections && !sb.disabled {
+                    let wr = if is_sec_prs { tokens.press_r } else { tokens.hover_r }
+                    let wg = if is_sec_prs { tokens.press_g } else { tokens.hover_g }
+                    let wb = if is_sec_prs { tokens.press_b } else { tokens.hover_b }
+                    let wa = (if is_sec_prs { tokens.press_a * prs } else { tokens.hover_a * hov }) * label_a
+                    push_ssb_rect(sb.x + 8.0, sy + 1.0, sec_w, max_ssb_f32(sec_h - 2.0, 12.0), 6.0, wr, wg, wb, wa)
+                }
+                let max_sec_w = max_ssb_f32(cur_w - 44.0, 12.0)
+                let drawn_sec = vitro_basic.text.truncate_text_for(sb.font_family, sec_scale, it.section, max_sec_w)
+                let sec_cy = sy + sec_h * 0.5
+                let sec_a: f32 = (if sb.disabled { 0.34 } else if is_sec_hov { 0.94 } else { 0.74 }) * label_a
+                let sec_tx = if sb.rtl {
+                    let sec_w_txt = vitro_basic.text.measure_text_width_for(sb.font_family, sec_scale, drawn_sec)
+                    sb.x + cur_w - 14.0 - sec_w_txt
+                } else {
+                    sb.x + 14.0
+                }
+                vitro_host.host.draw_text(
+                    sec_tx, sec_cy - sec_cap * 0.5 + sec_opt, sec_scale, drawn_sec,
+                    tokens.sec_fg_r, tokens.sec_fg_g, tokens.sec_fg_b, sec_a,
+                )
+                if sb.collapsible_sections {
+                    let chev_a: f32 = if sb.disabled {
+                        0.28 * label_a
+                    } else if sec_col_flag || is_sec_hov {
+                        0.90 * label_a
+                    } else {
+                        0.46 * label_a
+                    }
+                    let chev_cx = if sb.rtl { sb.x + 18.0 } else { sb.x + cur_w - 18.0 }
+                    draw_solid_disclosure_chevron(chev_cx, sec_cy, sec_col_flag, sb.rtl, tokens.sec_fg_r, tokens.sec_fg_g, tokens.sec_fg_b, chev_a)
+                }
+            } else if col_t > 0.35 && i > 0 {
+                let div_fade = clamp_ssb_f32((col_t - 0.35) / 0.65, 0.0, 1.0)
+                push_ssb_rect(
+                    sb.x + 12.0, sy + sec_h * 0.5, max_ssb_f32(cur_w - 24.0, 8.0), 1.0, 0.5,
+                    tokens.div_r, tokens.div_g, tokens.div_b, tokens.div_a * div_fade,
+                )
+            }
+        }
+
+        // 3b. Row rendering (fades cleanly with section_open_factor when section collapses)
+        let owner = solid_sidebar_section_owner(sb, i)
+        let open_t = solid_sidebar_section_open_factor(sb, owner)
+        if open_t > 0.04 {
+            let ry = solid_sidebar_row_y(sb, i)
+            let row_w = max_ssb_f32(cur_w - 16.0, 12.0)
+            vitro_basic.hit_test.register_node(mut reg, "${sb.id}_${it.id}", "SolidSidebarRow", sb.x + 8.0, ry, row_w, row_h)
+
+            let is_sel = sb.cfg.selected_index == i.to_i32()
+            let is_hov = sb.hovered_index == i.to_i32()
+            let is_prs = sb.pressed_index == i.to_i32()
+            let row_dis = sb.disabled || it.disabled
+
+            // Subtle opaque hover / press wash for non-selected enabled rows
+            if is_hov && !is_sel && !row_dis {
+                let wr = if is_prs { tokens.press_r } else { tokens.hover_r }
+                let wg = if is_prs { tokens.press_g } else { tokens.hover_g }
+                let wb = if is_prs { tokens.press_b } else { tokens.hover_b }
+                let wa = (if is_prs { tokens.press_a * prs } else { tokens.hover_a * hov }) * open_t
+                push_ssb_rect(sb.x + 8.0, ry, row_w, row_h, inner_rad, wr, wg, wb, wa)
+            }
+
+            let icon_r = if is_sel { tokens.sel_icon_r } else { tokens.icon_r }
+            let icon_g = if is_sel { tokens.sel_icon_g } else { tokens.icon_g }
+            let icon_b = if is_sel { tokens.sel_icon_b } else { tokens.icon_b }
+            let txt_r = if is_sel { tokens.sel_fg_r } else { tokens.fg_r }
+            let txt_g = if is_sel { tokens.sel_fg_g } else { tokens.fg_g }
+            let txt_b = if is_sel { tokens.sel_fg_b } else { tokens.fg_b }
+            let win_alpha: f32 = if sb.window_active { 1.0 } else { 0.80 }
+            let item_a: f32 = (if row_dis { 0.36 } else if is_sel { 1.0 } else { 0.92 }) * open_t * win_alpha
+
+            // Vector icon smoothly centers when collapsed to icon rail (RTL-mirrored when expanded)
+            let icon_cx_exp = if sb.rtl { sb.x + cur_w - 22.0 } else { sb.x + 22.0 }
+            let icon_cx_rail = sb.x + cur_w * 0.5
+            let icon_cx = icon_cx_exp + (icon_cx_rail - icon_cx_exp) * col_t
+            let row_cy = ry + row_h * 0.5
+            draw_solid_sidebar_vector_icon(it.icon, icon_cx, row_cy, icon_r, icon_g, icon_b, item_a)
+
+            // Expanded label with tail ellipsis truncation + Finder count badge pill (RTL-mirrored)
+            if label_a > 0.05 {
+                let badge_reserve: f32 = 0.0
+                let bstr = ""
+                let bw_txt: f32 = 0.0
+                let pill_w: f32 = 0.0
+                if sb.show_badges && it.badge_count > 0 {
+                    bstr = format_ssb_badge_count(it.badge_count)
+                    bw_txt = vitro_basic.text.measure_text_width_for(sb.font_family, badge_scale, bstr)
+                    pill_w = max_ssb_f32(bw_txt + 12.0, 20.0)
+                    badge_reserve = pill_w + 8.0
+                }
+                let max_lbl_w = max_ssb_f32(cur_w - 52.0 - badge_reserve, 12.0)
+                let drawn_lbl = vitro_basic.text.truncate_text_for(sb.font_family, row_scale, it.label, max_lbl_w)
+                let lbl_x = if sb.rtl {
+                    let lbl_w_txt = vitro_basic.text.measure_text_width_for(sb.font_family, row_scale, drawn_lbl)
+                    sb.x + cur_w - 38.0 - lbl_w_txt
+                } else {
+                    sb.x + 38.0
+                }
+                let ty = row_cy - row_cap * 0.5 + row_opt
+                vitro_host.host.draw_text(
+                    lbl_x, ty, row_scale, drawn_lbl,
+                    txt_r, txt_g, txt_b,
+                    item_a * label_a,
+                )
+
+                if sb.show_badges && it.badge_count > 0 {
+                    let badge_h: f32 = 18.0
+                    let bx = if sb.rtl { sb.x + 14.0 } else { sb.x + cur_w - 14.0 - pill_w }
+                    let by = row_cy - badge_h * 0.5
+                    let br_f = if is_sel { tokens.badge_sel_r } else { tokens.badge_r }
+                    let bg_f = if is_sel { tokens.badge_sel_g } else { tokens.badge_g }
+                    let bb_f = if is_sel { tokens.badge_sel_b } else { tokens.badge_b }
+                    let ba_f = (if is_sel { tokens.badge_sel_a } else { tokens.badge_a }) * (if row_dis { 0.45 } else { 1.0 }) * label_a * open_t
+                    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                        x: bx, y: by, w: pill_w, h: badge_h, radius: badge_h * 0.5,
+                        r: br_f, g: bg_f, b: bb_f, a: ba_f,
+                        border_px: tokens.badge_border_px,
+                        br: tokens.badge_border_r, bg: tokens.badge_border_g, bb: tokens.badge_border_b,
+                        ba: tokens.badge_border_a * label_a * open_t,
+                        _pad0: 0.0, _pad1: 0.0,
+                    })
+                    let bt_r = if is_sel { tokens.badge_sel_fg_r } else { tokens.badge_fg_r }
+                    let bt_g = if is_sel { tokens.badge_sel_fg_g } else { tokens.badge_fg_g }
+                    let bt_b = if is_sel { tokens.badge_sel_fg_b } else { tokens.badge_fg_b }
+                    vitro_host.host.draw_text(
+                        bx + (pill_w - bw_txt) * 0.5,
+                        by + (badge_h - badge_cap) * 0.5 + badge_opt,
+                        badge_scale,
+                        bstr,
+                        bt_r, bt_g, bt_b,
+                        (if row_dis { 0.36 } else if is_sel { 0.98 } else { 0.86 }) * label_a * open_t * win_alpha,
+                    )
+                }
+            } else if sb.show_badges && col_t > 0.45 && it.badge_count > 0 {
+                let dot_fade = clamp_ssb_f32((col_t - 0.45) / 0.55, 0.0, 1.0)
+                let dot_r = if is_sel { tokens.sel_icon_r } else { tokens.dot_r }
+                let dot_g = if is_sel { tokens.sel_icon_g } else { tokens.dot_g }
+                let dot_b = if is_sel { tokens.sel_icon_b } else { tokens.dot_b }
+                let dot_x = if sb.rtl { icon_cx - 11.0 } else { icon_cx + 5.5 }
+                push_ssb_rect(
+                    dot_x, row_cy - 7.5, 5.5, 5.5, 2.75,
+                    dot_r, dot_g, dot_b,
+                    (if row_dis { 0.36 } else { 0.95 }) * dot_fade * open_t * win_alpha,
+                )
+            }
+        }
+    }
+
+    // 4. Subtle bottom scroll-overflow edge cue when content exceeds clipped list height (0 rects when fitting)
+    if sb.show_overflow_fade && solid_sidebar_content_height(sb) > list_h + 1.0 && list_h > 16.0 {
+        push_ssb_rect(
+            sb.x + 8.0,
+            sb.y + sb.height - 10.0,
+            max_ssb_f32(cur_w - 16.0, 8.0),
+            6.0,
+            3.0,
+            tokens.fade_r, tokens.fade_g, tokens.fade_b, tokens.fade_a,
+        )
+    }
+
+    vitro_host.host.VitroHost.clear_ui_clip()
+}
+
+// --- Unity-style SolidSidebarEditorProps & JSON Bridges (72 properties across 10 groups) ---
+
+fn join_ssb_labels(items: Vec<SolidSidebarItem>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 { out = "${out}|${items[i].label}" } else { out = items[i].label.clone() }
+    }
+    out
+}
+
+fn join_ssb_icons(items: Vec<SolidSidebarItem>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 { out = "${out}|${items[i].icon}" } else { out = items[i].icon.clone() }
+    }
+    out
+}
+
+fn join_ssb_sections(items: Vec<SolidSidebarItem>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 { out = "${out}|${items[i].section}" } else { out = items[i].section.clone() }
+    }
+    out
+}
+
+fn join_ssb_badges(items: Vec<SolidSidebarItem>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 { out = "${out}|${items[i].badge_count}" } else { out = "${items[i].badge_count}" }
+    }
+    out
+}
+
+fn split_pipe_preserve_ssb(raw: str, max_n: i32) -> Vec<str> {
+    let out: Vec<str> = []
+    if max_n <= 0 || raw.len() == 0 {
+        return out
+    }
+    let cur = ""
+    for i in 0..raw.len() {
+        let ch = raw[i..i + 1]
+        if ch == "|" {
+            if out.len().to_i32() < max_n {
+                out.push(cur.clone())
+            }
+            cur = ""
+        } else {
+            cur = "${cur}${ch}"
+        }
+    }
+    if out.len().to_i32() < max_n {
+        out.push(cur.clone())
+    }
+    out
+}
+
+fn parse_nonneg_i32_ssb(raw: str) -> i32 {
+    if raw.len() == 0 {
+        return 0
+    }
+    let acc: i32 = 0
+    for i in 0..raw.len() {
+        let b = raw.byte(i).to_i32()
+        if b >= 48 && b <= 57 {
+            acc = acc * 10 + (b - 48)
+            if acc > 9999 {
+                return 9999
+            }
+        }
+    }
+    acc
+}
+
+fn rebuild_solid_sb_items(
+    existing: Vec<SolidSidebarItem>,
+    raw_labels: str,
+    raw_icons: str,
+    raw_sections: str,
+    raw_badges: str,
+) -> Vec<SolidSidebarItem> {
+    let labels = split_pipe_preserve_ssb(raw_labels, 32)
+    let icons = split_pipe_preserve_ssb(raw_icons, 32)
+    let sections = split_pipe_preserve_ssb(raw_sections, 32)
+    let badges = split_pipe_preserve_ssb(raw_badges, 32)
+    if labels.len() == 0 {
+        return existing.clone()
+    }
+    let out: Vec<SolidSidebarItem> = []
+    for i in 0..labels.len() {
+        let lbl = if labels[i].len() > 0 { labels[i].clone() } else { "Item ${i}" }
+        let ic = if i < icons.len() && icons[i].len() > 0 {
+            icons[i].clone()
+        } else if i < existing.len() {
+            existing[i].icon.clone()
+        } else {
+            "doc"
+        }
+        let sec = if i < sections.len() {
+            sections[i].clone()
+        } else {
+            ""
+        }
+        let bc = if i < badges.len() {
+            parse_nonneg_i32_ssb(badges[i])
+        } else if i < existing.len() {
+            existing[i].badge_count
+        } else {
+            0
+        }
+        if i < existing.len() {
+            let e = existing[i]
+            out.push(solid_sidebar_item_ex(e.id, lbl, ic, sec, bc, e.disabled))
+        } else {
+            out.push(solid_sidebar_item_ex("sb_${i}", lbl, ic, sec, bc, false))
+        }
+    }
+    out
+}
+
+pub fn solid_sidebar_to_editor_props(sb: SolidSidebarState) -> vitro_basic.meta.SolidSidebarEditorProps {
+    vitro_basic.meta.SolidSidebarEditorProps {
+        expanded_width: sb.cfg.expanded_width,
+        rail_width: sb.cfg.rail_width,
+        height: sb.height,
+        corner_radius: sb.corner_radius,
+        inner_capsule_radius: sb.inner_capsule_radius,
+        header_height_px: sb.header_height_px,
+        row_height_px: sb.row_height_px,
+        row_pitch_px: sb.row_pitch_px,
+        section_height_px: sb.section_height_px,
+        section_gap_px: sb.section_gap_px,
+        toggle_button_width_px: sb.toggle_button_width_px,
+        selected_index: sb.cfg.selected_index,
+        collapsed: sb.cfg.collapsed,
+        collapsible_sections: sb.collapsible_sections,
+        show_collapse_toggle: sb.show_collapse_toggle,
+        show_badges: sb.show_badges,
+        show_overflow_fade: sb.show_overflow_fade,
+        rtl: sb.rtl,
+        window_active: sb.window_active,
+        item_labels: join_ssb_labels(sb.items),
+        item_icons: join_ssb_icons(sb.items),
+        item_sections: join_ssb_sections(sb.items),
+        item_badges: join_ssb_badges(sb.items),
+        solid_variant: sb.cfg.solid_variant,
+        solid_enabled: sb.solid_enabled,
+        border_width_px: sb.cfg.border_width_px,
+        border_opacity: sb.cfg.border_opacity,
+        top_highlight_alpha: sb.cfg.top_highlight_alpha,
+        use_custom_tint: sb.use_custom_tint,
+        custom_tint_r: sb.custom_tint_r,
+        custom_tint_g: sb.custom_tint_g,
+        custom_tint_b: sb.custom_tint_b,
+        font_family: sb.font_family,
+        row_label_scale: sb.row_label_scale,
+        section_label_scale: sb.section_label_scale,
+        badge_label_scale: sb.badge_label_scale,
+        icon_size_px: sb.icon_size_px,
+        disabled: sb.disabled,
+        focused: sb.focused,
+        hovered_index: sb.hovered_index,
+        pressed_index: sb.pressed_index,
+        hovered_section: sb.hovered_section,
+        toggle_hovered: sb.toggle_hovered,
+        toggle_pressed: sb.toggle_pressed,
+        use_custom_springs: sb.use_custom_springs,
+        selection_duration: sb.selection_duration,
+        selection_bounce: sb.selection_bounce,
+        collapse_duration: sb.collapse_duration,
+        collapse_bounce: sb.collapse_bounce,
+        width_duration: sb.width_duration,
+        width_bounce: sb.width_bounce,
+        section_duration: sb.section_duration,
+        section_bounce: sb.section_bounce,
+        hover_duration: sb.hover_duration,
+        hover_bounce: sb.hover_bounce,
+        press_duration: sb.press_duration,
+        press_bounce: sb.press_bounce,
+        focus_duration: sb.focus_duration,
+        focus_bounce: sb.focus_bounce,
+        shadow_enabled: sb.shadow_enabled,
+        shadow_ambient_opacity: sb.shadow_ambient_opacity,
+        shadow_ambient_spread_px: sb.shadow_ambient_spread_px,
+        shadow_ambient_offset_y_px: sb.shadow_ambient_offset_y_px,
+        shadow_contact_opacity: sb.shadow_contact_opacity,
+        shadow_contact_offset_y_px: sb.shadow_contact_offset_y_px,
+        backdrop_luma: sb.env.backdrop_luma,
+        reduce_transparency: sb.env.reduce_transparency,
+        increase_contrast: sb.env.increase_contrast,
+        reduce_motion: sb.env.reduce_motion,
+        x: sb.x,
+        y: sb.y,
+        damage_pad_px: sb.damage_pad_px,
+    }
+}
+
+pub fn solid_sidebar_apply_editor_props(
+    mut sb: SolidSidebarState,
+    p: vitro_basic.meta.SolidSidebarEditorProps,
+) {
+    sb.x = clamp_ssb_f32(p.x, -4096.0, 4096.0)
+    sb.y = clamp_ssb_f32(p.y, -4096.0, 4096.0)
+    sb.cfg.expanded_width = clamp_ssb_f32(p.expanded_width, SOLID_SIDEBAR_MIN_EXPANDED_WIDTH, SOLID_SIDEBAR_MAX_EXPANDED_WIDTH)
+    sb.cfg.rail_width = clamp_ssb_f32(p.rail_width, SOLID_SIDEBAR_MIN_RAIL_WIDTH, SOLID_SIDEBAR_MAX_RAIL_WIDTH)
+    sb.height = clamp_ssb_f32(p.height, SOLID_SIDEBAR_MIN_HEIGHT, 1440.0)
+    sb.corner_radius = clamp_ssb_f32(p.corner_radius, 0.0, 24.0)
+    sb.inner_capsule_radius = clamp_ssb_f32(p.inner_capsule_radius, 4.0, 14.0)
+    sb.header_height_px = clamp_ssb_f32(p.header_height_px, 28.0, 56.0)
+    sb.row_height_px = clamp_ssb_f32(p.row_height_px, 24.0, 44.0)
+    sb.row_pitch_px = clamp_ssb_f32(p.row_pitch_px, 26.0, 52.0)
+    sb.section_height_px = clamp_ssb_f32(p.section_height_px, 16.0, 32.0)
+    sb.section_gap_px = clamp_ssb_f32(p.section_gap_px, 4.0, 24.0)
+    sb.toggle_button_width_px = clamp_ssb_f32(p.toggle_button_width_px, 22.0, 40.0)
+
+    sb.items = rebuild_solid_sb_items(
+        sb.items,
+        p.item_labels.clone(),
+        p.item_icons.clone(),
+        p.item_sections.clone(),
+        p.item_badges.clone(),
+    )
+    let n_items = sb.items.len()
+    if sb.section_collapsed.len() != n_items {
+        sb.section_collapsed = rebuild_ssb_section_collapsed(sb.section_collapsed, n_items, -1, -1, false)
+    }
+    if sb.section_springs.len() != n_items {
+        sb.section_springs = build_ssb_section_springs(n_items)
+    }
+
+    sb.cfg.selected_index = clamp_ssb_i32(p.selected_index, 0, max_ssb_f32((n_items.to_i32() - 1).to_f32(), 0.0).to_i64().to_i32())
+    sb.cfg.collapsed = p.collapsed
+    sb.collapsible_sections = p.collapsible_sections
+    sb.show_collapse_toggle = p.show_collapse_toggle
+    sb.show_badges = p.show_badges
+    sb.show_overflow_fade = p.show_overflow_fade
+    set_solid_sidebar_rtl(mut sb, p.rtl)
+    set_solid_sidebar_window_active(mut sb, p.window_active)
+
+    set_solid_sidebar_variant(mut sb, p.solid_variant)
+    sb.solid_enabled = p.solid_enabled
+    sb.cfg.border_width_px = clamp_ssb_f32(p.border_width_px, 0.0, 4.0)
+    sb.cfg.border_opacity = clamp_ssb_f32(p.border_opacity, 0.0, 1.0)
+    sb.cfg.top_highlight_alpha = clamp_ssb_f32(p.top_highlight_alpha, 0.0, 0.35)
+
+    set_solid_sidebar_tint(mut sb, p.use_custom_tint, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+
+    sb.font_family = clamp_ssb_i32(p.font_family, 0, 1)
+    sb.row_label_scale = clamp_ssb_f32(p.row_label_scale, 0.70, 1.8)
+    sb.section_label_scale = clamp_ssb_f32(p.section_label_scale, 0.60, 1.5)
+    sb.badge_label_scale = clamp_ssb_f32(p.badge_label_scale, 0.60, 1.4)
+    sb.icon_size_px = clamp_ssb_f32(p.icon_size_px, 10.0, 24.0)
+
+    sb.disabled = p.disabled
+    sb.focused = !p.disabled && p.focused
+    sb.hovered_index = clamp_ssb_i32(p.hovered_index, -1, n_items.to_i32() - 1)
+    sb.pressed_index = clamp_ssb_i32(p.pressed_index, -1, n_items.to_i32() - 1)
+    sb.hovered_section = clamp_ssb_i32(p.hovered_section, -1, n_items.to_i32() - 1)
+    sb.toggle_hovered = !p.disabled && p.toggle_hovered
+    sb.toggle_pressed = !p.disabled && p.toggle_pressed
+
+    sb.use_custom_springs = p.use_custom_springs
+    sb.selection_duration = clamp_ssb_f32(p.selection_duration, 0.08, 0.60)
+    sb.selection_bounce = clamp_ssb_f32(p.selection_bounce, -0.50, 0.60)
+    sb.collapse_duration = clamp_ssb_f32(p.collapse_duration, 0.08, 0.60)
+    sb.collapse_bounce = clamp_ssb_f32(p.collapse_bounce, -0.50, 0.60)
+    sb.width_duration = clamp_ssb_f32(p.width_duration, 0.08, 0.60)
+    sb.width_bounce = clamp_ssb_f32(p.width_bounce, -0.50, 0.60)
+    sb.section_duration = clamp_ssb_f32(p.section_duration, 0.08, 0.60)
+    sb.section_bounce = clamp_ssb_f32(p.section_bounce, -0.50, 0.60)
+    sb.hover_duration = clamp_ssb_f32(p.hover_duration, 0.08, 0.60)
+    sb.hover_bounce = clamp_ssb_f32(p.hover_bounce, -0.50, 0.60)
+    sb.press_duration = clamp_ssb_f32(p.press_duration, 0.08, 0.50)
+    sb.press_bounce = clamp_ssb_f32(p.press_bounce, -0.50, 0.60)
+    sb.focus_duration = clamp_ssb_f32(p.focus_duration, 0.08, 0.50)
+    sb.focus_bounce = clamp_ssb_f32(p.focus_bounce, -0.50, 0.40)
+
+    sb.shadow_enabled = p.shadow_enabled
+    sb.shadow_ambient_opacity = clamp_ssb_f32(p.shadow_ambient_opacity, 0.0, 0.40)
+    sb.shadow_ambient_spread_px = clamp_ssb_f32(p.shadow_ambient_spread_px, 0.0, 12.0)
+    sb.shadow_ambient_offset_y_px = clamp_ssb_f32(p.shadow_ambient_offset_y_px, 0.0, 16.0)
+    sb.shadow_contact_opacity = clamp_ssb_f32(p.shadow_contact_opacity, 0.0, 0.45)
+    sb.shadow_contact_offset_y_px = clamp_ssb_f32(p.shadow_contact_offset_y_px, 0.0, 6.0)
+
+    let new_env = vitro_solid.solid_material.SolidAppearanceEnv {
+        backdrop_luma: clamp_ssb_f32(p.backdrop_luma, 0.0, 1.0),
+        reduce_transparency: p.reduce_transparency,
+        increase_contrast: p.increase_contrast,
+        reduce_motion: p.reduce_motion,
+    }
+    set_solid_sidebar_env(mut sb, new_env)
+    sb.damage_pad_px = clamp_ssb_f32(p.damage_pad_px, 4.0, 32.0)
+
+    let target_w = if sb.cfg.collapsed { sb.cfg.rail_width } else { sb.cfg.expanded_width }
+    vitro_basic.spring.retarget(mut sb.selection_spring, sb.cfg.selected_index.to_f32())
+    vitro_basic.spring.retarget(mut sb.collapse_spring, if sb.cfg.collapsed { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut sb.width_spring, target_w)
+    vitro_basic.spring.retarget(mut sb.focus_spring, if sb.focused { 1.0 } else { 0.0 })
+}
+
+pub fn solid_sidebar_from_editor_props(
+    id: str,
+    p: vitro_basic.meta.SolidSidebarEditorProps,
+) -> SolidSidebarState {
+    let items = default_solid_sidebar_items()
+    let sb = solid_sidebar_new(id, p.x, p.y, p.height, p.expanded_width, p.rail_width, p.solid_variant, move items)
+    solid_sidebar_apply_editor_props(mut sb, p)
+    sb
+}
+
+pub fn solid_sidebar_get_editor_prop(sb: SolidSidebarState, key: str) -> f32 {
+    let p = solid_sidebar_to_editor_props(sb)
+    vitro_basic.meta.get_solid_sidebar_editor_prop(p, key)
+}
+
+pub fn solid_sidebar_set_editor_prop(mut sb: SolidSidebarState, key: str, val: f32) -> bool {
+    let p = solid_sidebar_to_editor_props(sb)
+    if !vitro_basic.meta.set_solid_sidebar_editor_prop(mut p, key, val) {
+        return false
+    }
+    solid_sidebar_apply_editor_props(mut sb, p)
+    true
+}
+
+pub fn solid_sidebar_get_editor_str(sb: SolidSidebarState, key: str) -> str {
+    let p = solid_sidebar_to_editor_props(sb)
+    vitro_basic.meta.get_solid_sidebar_editor_str(p, key)
+}
+
+pub fn solid_sidebar_set_editor_str(mut sb: SolidSidebarState, key: str, val: str) -> bool {
+    let p = solid_sidebar_to_editor_props(sb)
+    if !vitro_basic.meta.set_solid_sidebar_editor_str(mut p, key, val) {
+        return false
+    }
+    solid_sidebar_apply_editor_props(mut sb, p)
+    true
+}
+
+pub fn solid_sidebar_editor_props_json(sb: SolidSidebarState) -> str {
+    vitro_basic.meta.dump_solid_sidebar_editor_props_json(solid_sidebar_to_editor_props(sb))
+}
+
+pub fn solid_sidebar_dump_meta_json() -> str {
+    vitro_basic.meta.dump_solid_sidebar_meta_json()
+}

@@ -1,0 +1,446 @@
+namespace vitro_basic_glass.rim
+
+// Liquid Glass specular rim, pointer shimmer, prominent interaction wash, and scroll edge effect.
+// Extracted from material.blood in Phase 1.
+
+pub const SCROLL_EDGE_SOFT: i32 = 0
+pub const SCROLL_EDGE_HARD: i32 = 1
+pub const SCROLL_EDGE_NONE: i32 = 2
+
+// macOS 26 Liquid Glass WWDC25 concentric corner geometry:
+
+pub fn push_specular_rim(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    rim_intensity: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    let rim = vitro_basic.math.clamp_f32(rim_intensity, 0.0, 2.2)
+    if rim <= 0.01 {
+        return
+    }
+    let hov = vitro_basic.math.clamp_f32(hover_v, 0.0, 1.2)
+    let prs = vitro_basic.math.clamp_f32(press_v, 0.0, 1.2)
+    let dis_scale: f32 = if disabled { 0.45 } else { 1.0 }
+    let light_bg = vitro_basic_glass.material.is_light_backdrop(env)
+
+    // Top specular catch-light lobe (inset along top bevel, stops cleanly before corner curves)
+    let curve_inset = vitro_basic.math.min_f32(radius * 0.72, w * 0.28)
+    let top_w = vitro_basic.math.max_f32(w - curve_inset * 2.0, w * 0.34)
+    let top_x = x + (w - top_w) * 0.5
+    let top_h: f32 = 1.5
+    let top_a = vitro_basic.math.clamp_f32((0.32 + 0.14 * hov + 0.16 * prs) * (rim / 1.15) * dis_scale, 0.0, 0.72)
+    if top_a > 0.008 && top_w > 4.0 {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: top_x,
+            y: y + 1.0,
+            w: top_w,
+            h: top_h,
+            radius: top_h * 0.5,
+            r: 1.0, g: 1.0, b: 1.0, a: if light_bg { top_a * 1.12 } else { top_a },
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // Bottom counter-light specular reflection (gentler bounce light along lower rim)
+    let bot_w = vitro_basic.math.max_f32(w - curve_inset * 2.3, w * 0.28)
+    let bot_x = x + (w - bot_w) * 0.5
+    let bot_h: f32 = 1.2
+    let bot_a = top_a * 0.38
+    if bot_a > 0.008 && bot_w > 4.0 {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: bot_x,
+            y: y + h - bot_h - 1.0,
+            w: bot_w,
+            h: bot_h,
+            radius: bot_h * 0.5,
+            r: 0.94, g: 0.97, b: 1.0, a: bot_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // Crisp outer hairline edge when Increase Contrast is active (or subtle separation on light bg)
+    if env.increase_contrast {
+        let br: f32 = if light_bg { 0.04 } else { 1.0 }
+        let bg: f32 = if light_bg { 0.05 } else { 1.0 }
+        let bb: f32 = if light_bg { 0.08 } else { 1.0 }
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: x,
+            y: y,
+            w: w,
+            h: h,
+            radius: radius,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.5,
+            br: br, bg: bg, bb: bb, ba: 0.85 * dis_scale,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+// Stage 2: Pointer-driven / touch-point illumination shimmer for SwiftUI .interactive().
+// Emits ZERO rects at idle (hover_v <= 0.02 && press_v <= 0.02) to preserve <1% idle GPU.
+
+pub fn push_pointer_shimmer(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    ptr_norm_x: f32,
+    ptr_norm_y: f32,
+    hover_v: f32,
+    press_v: f32,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    if hover_v <= 0.02 && press_v <= 0.02 {
+        return
+    }
+    if env.reduce_motion && press_v <= 0.02 {
+        return
+    }
+    let nx = vitro_basic.math.clamp_f32(ptr_norm_x, 0.08, 0.92)
+    let ny = vitro_basic.math.clamp_f32(ptr_norm_y, 0.12, 0.88)
+    let px = x + nx * w
+    let py = y + ny * h
+
+    let base_d = vitro_basic.math.clamp_f32(vitro_basic.math.min_f32(w, h) * (1.15 + press_v * 0.45), 24.0, 96.0)
+    let shimmer_a = vitro_basic.math.clamp_f32(hover_v * 0.075 + press_v * 0.145, 0.0, 0.24)
+    if shimmer_a <= 0.006 {
+        return
+    }
+
+    vitro_host.host.VitroHost.set_ui_clip(x + 1.0, y + 1.0, vitro_basic.math.max_f32(w - 2.0, 0.0), vitro_basic.math.max_f32(h - 2.0, 0.0))
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: px - base_d * 0.5,
+        y: py - base_d * 0.5,
+        w: base_d,
+        h: base_d,
+        radius: base_d * 0.5,
+        r: 1.0, g: 1.0, b: 1.0, a: shimmer_a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    vitro_host.host.VitroHost.clear_ui_clip()
+}
+
+// Stage 2: Prominent / Destructive hover & press luminous wash (0 rects at rest).
+
+pub fn push_prominent_interaction_overlay(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+) needs { vitro_host.host.VitroHost } {
+    if disabled || (hover_v <= 0.01 && press_v <= 0.01) {
+        return
+    }
+    let wash_a = vitro_basic.math.clamp_f32(hover_v * 0.075 + press_v * 0.135, 0.0, 0.24)
+    if wash_a <= 0.005 {
+        return
+    }
+    let inset: f32 = 1.0
+    let iw = if w > inset * 2.0 { w - inset * 2.0 } else { w }
+    let ih = if h > inset * 2.0 { h - inset * 2.0 } else { h }
+    let ir = if radius > inset { radius - inset } else { radius }
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: x + inset,
+        y: y + inset,
+        w: iw,
+        h: ih,
+        radius: ir,
+        r: 1.0, g: 1.0, b: 1.0, a: wash_a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+// Stage 2: Contrast-safe concentric Apple HIG outer focus ring.
+// Adds a crisp 1px white separator halo on Prominent blue buttons & Increase Contrast mode
+// so the blue focus ring never blends into a blue CTA or light wallpaper. Emits 0 rects at rest.
+
+pub fn push_specular_rim_tuned(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    rim_intensity: f32,
+    hover_v: f32,
+    press_v: f32,
+    disabled: bool,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+    top_lobe_alpha: f32,
+    bottom_lobe_ratio: f32,
+) needs { vitro_host.host.VitroHost } {
+    let rim = vitro_basic.math.clamp_f32(rim_intensity, 0.0, 2.2)
+    if rim <= 0.01 {
+        return
+    }
+    let hov = vitro_basic.math.clamp_f32(hover_v, 0.0, 1.2)
+    let prs = vitro_basic.math.clamp_f32(press_v, 0.0, 1.2)
+    let dis_scale: f32 = if disabled { 0.45 } else { 1.0 }
+    let light_bg = vitro_basic_glass.material.is_light_backdrop(env)
+
+    let curve_inset = vitro_basic.math.min_f32(radius * 0.72, w * 0.28)
+    let top_w = vitro_basic.math.max_f32(w - curve_inset * 2.0, w * 0.34)
+    let top_x = x + (w - top_w) * 0.5
+    let top_h: f32 = 1.5
+    let base_top = vitro_basic.math.clamp_f32(top_lobe_alpha, 0.0, 0.72)
+    let top_a = vitro_basic.math.clamp_f32((base_top + 0.14 * hov + 0.16 * prs) * (rim / 1.15) * dis_scale, 0.0, 0.78)
+    if top_a > 0.008 && top_w > 4.0 {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: top_x,
+            y: y + 1.0,
+            w: top_w,
+            h: top_h,
+            radius: top_h * 0.5,
+            r: 1.0, g: 1.0, b: 1.0, a: if light_bg { top_a * 1.12 } else { top_a },
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    let bot_w = vitro_basic.math.max_f32(w - curve_inset * 2.3, w * 0.28)
+    let bot_x = x + (w - bot_w) * 0.5
+    let bot_h: f32 = 1.2
+    let bot_ratio = vitro_basic.math.clamp_f32(bottom_lobe_ratio, 0.0, 1.0)
+    let bot_a = top_a * bot_ratio
+    if bot_a > 0.008 && bot_w > 4.0 {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: bot_x,
+            y: y + h - bot_h - 1.0,
+            w: bot_w,
+            h: bot_h,
+            radius: bot_h * 0.5,
+            r: 0.94, g: 0.97, b: 1.0, a: bot_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    if env.increase_contrast {
+        let br: f32 = if light_bg { 0.04 } else { 1.0 }
+        let bg: f32 = if light_bg { 0.05 } else { 1.0 }
+        let bb: f32 = if light_bg { 0.08 } else { 1.0 }
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: x,
+            y: y,
+            w: w,
+            h: h,
+            radius: radius,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.5,
+            br: br, bg: bg, bb: bb, ba: 0.85 * dis_scale,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+
+pub fn push_pointer_shimmer_tuned(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    ptr_norm_x: f32,
+    ptr_norm_y: f32,
+    hover_v: f32,
+    press_v: f32,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+    shimmer_enabled: bool,
+    shimmer_strength: f32,
+) needs { vitro_host.host.VitroHost } {
+    if !shimmer_enabled || shimmer_strength <= 0.01 {
+        return
+    }
+    if hover_v <= 0.02 && press_v <= 0.02 {
+        return
+    }
+    if env.reduce_motion && press_v <= 0.02 {
+        return
+    }
+    let nx = vitro_basic.math.clamp_f32(ptr_norm_x, 0.08, 0.92)
+    let ny = vitro_basic.math.clamp_f32(ptr_norm_y, 0.12, 0.88)
+    let px = x + nx * w
+    let py = y + ny * h
+
+    let str_mult = vitro_basic.math.clamp_f32(shimmer_strength, 0.0, 2.0)
+    let base_d = vitro_basic.math.clamp_f32(vitro_basic.math.min_f32(w, h) * (1.15 + press_v * 0.45), 24.0, 96.0)
+    let shimmer_a = vitro_basic.math.clamp_f32((hover_v * 0.075 + press_v * 0.145) * str_mult, 0.0, 0.36)
+    if shimmer_a <= 0.006 {
+        return
+    }
+
+    vitro_host.host.VitroHost.set_ui_clip(x + 1.0, y + 1.0, vitro_basic.math.max_f32(w - 2.0, 0.0), vitro_basic.math.max_f32(h - 2.0, 0.0))
+    vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+        x: px - base_d * 0.5,
+        y: py - base_d * 0.5,
+        w: base_d,
+        h: base_d,
+        radius: base_d * 0.5,
+        r: 1.0, g: 1.0, b: 1.0, a: shimmer_a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+    vitro_host.host.VitroHost.clear_ui_clip()
+}
+
+// --- Ship Round 2 Stage 2: Adaptive Secondary Ink, Adaptive LiquidLens & Glass Track Material ---
+
+// Secondary adaptive foreground RGB (e.g., slider numeric value readout / captions):
+// softer than primary ink at rest, snapping to full contrast under Increase Contrast.
+
+pub fn push_scroll_edge_effect(
+    edge: i32,
+    style: i32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    intensity: f32,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    let t = vitro_basic.math.clamp_f32(intensity, 0.0, 1.0)
+    if style == SCROLL_EDGE_NONE || t <= 0.01 || w <= 2.0 || h <= 2.0 {
+        return
+    }
+    let light_bg = vitro_basic_glass.material.is_light_backdrop(env)
+    let is_hard = style == SCROLL_EDGE_HARD
+    let vr: f32 = if light_bg { 0.96 } else { 0.06 }
+    let vg: f32 = if light_bg { 0.97 } else { 0.08 }
+    let vb: f32 = if light_bg { 0.99 } else { 0.12 }
+    let base_a: f32 = if env.reduce_transparency {
+        if is_hard { 0.36 } else { 0.26 }
+    } else if env.tinted_mode {
+        if is_hard { 0.26 } else { 0.18 }
+    } else {
+        if is_hard { 0.18 } else { 0.13 }
+    }
+
+    let band_d: f32 = if is_hard { 14.0 } else { 20.0 }
+    if edge == 0 || edge == 1 {
+        let eff_d = vitro_basic.math.min_f32(band_d, h * 0.35)
+        let d1 = eff_d
+        let d2 = eff_d * 0.56
+        let d3 = eff_d * 0.24
+        if edge == 0 {
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: x, y: y, w: w, h: d1, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.36 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: x, y: y, w: w, h: d2, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.58 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: x, y: y, w: w, h: d3, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.85 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            if is_hard {
+                let (dr, dg, db, da) = vitro_basic_glass.material.adaptive_divider_rgba(env)
+                let lh: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+                vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                    x: x, y: y, w: w, h: lh, radius: 0.0,
+                    r: dr, g: dg, b: db, a: da * 1.15 * t,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        } else {
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: x, y: y + h - d1, w: w, h: d1, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.36 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: x, y: y + h - d2, w: w, h: d2, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.58 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: x, y: y + h - d3, w: w, h: d3, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.85 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            if is_hard {
+                let (dr, dg, db, da) = vitro_basic_glass.material.adaptive_divider_rgba(env)
+                let lh: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+                vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                    x: x, y: y + h - lh, w: w, h: lh, radius: 0.0,
+                    r: dr, g: dg, b: db, a: da * 1.15 * t,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+    } else {
+        let eff_d = vitro_basic.math.min_f32(band_d, w * 0.35)
+        let d1 = eff_d
+        let d2 = eff_d * 0.56
+        let d3 = eff_d * 0.24
+        if edge == 2 {
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: x, y: y, w: d1, h: h, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.36 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: x, y: y, w: d2, h: h, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.58 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: x, y: y, w: d3, h: h, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.85 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            if is_hard {
+                let (dr, dg, db, da) = vitro_basic_glass.material.adaptive_divider_rgba(env)
+                let lw: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+                vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                    x: x, y: y, w: lw, h: h, radius: 0.0,
+                    r: dr, g: dg, b: db, a: da * 1.15 * t,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        } else {
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: x + w - d1, y: y, w: d1, h: h, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.36 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: x + w - d2, y: y, w: d2, h: h, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.58 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: x + w - d3, y: y, w: d3, h: h, radius: 0.0,
+                r: vr, g: vg, b: vb, a: base_a * 0.85 * t,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+            })
+            if is_hard {
+                let (dr, dg, db, da) = vitro_basic_glass.material.adaptive_divider_rgba(env)
+                let lw: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
+                vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                    x: x + w - lw, y: y, w: lw, h: h, radius: 0.0,
+                    r: dr, g: dg, b: db, a: da * 1.15 * t,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+    }
+}
