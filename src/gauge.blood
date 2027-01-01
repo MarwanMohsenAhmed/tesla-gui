@@ -8,7 +8,7 @@ namespace vitro_spike.gauge
 // - 3 color modes: Solid tint, 3-stop SwiftUI Gradient (low -> mid -> high), Threshold stepped (normal/warn/crit)
 // - Spring-driven value needle/fill (preset_gauge_needle), hover lift/shimmer, keyboard stepping
 // - Full GlassAppearanceEnv accessibility (dark/light backdrop, Reduce Transparency, Increase Contrast,
-//   Reduce Motion, Tinted Mode), RTL mirroring, GlassEffectContainer participation, & 70-prop EditorProps bridge.
+//   Reduce Motion, Tinted Mode), RTL mirroring, GlassEffectContainer participation, & 81-prop (11-group) EditorProps bridge.
 
 pub const GAUGE_LINEAR_CAPACITY: i32 = 0
 pub const GAUGE_ACCESSORY_LINEAR: i32 = 1
@@ -485,8 +485,14 @@ fn draw_gauge_internal(
     clear_text_shadow: bool,
     shadow_enabled: bool,
     shadow_ambient_opacity: f32,
+    shadow_ambient_spread_px: f32,
+    shadow_ambient_offset_y_px: f32,
     shadow_contact_opacity: f32,
+    shadow_contact_offset_y_px: f32,
     rim_top_lobe_alpha: f32,
+    rim_bottom_lobe_ratio: f32,
+    pointer_shimmer_enabled: bool,
+    pointer_shimmer_strength: f32,
 ) needs { vitro_spike.host.VitroHost } {
     let (ew, eh) = effective_gauge_bounds(g)
     vitro_spike.meta.register_node(mut reg, g.id, "GlassGauge", g.x, g.y, ew, eh)
@@ -529,7 +535,8 @@ fn draw_gauge_internal(
             }
             vitro_spike.material.push_glass_shadow_tuned(
                 g.x, draw_y, d, d, rad, hover_v * motion_mult, 0.0, g.disabled, is_clear, env,
-                shadow_enabled, shadow_ambient_opacity, 2.6, 3.2, shadow_contact_opacity, 1.1,
+                shadow_enabled, shadow_ambient_opacity, shadow_ambient_spread_px, shadow_ambient_offset_y_px,
+                shadow_contact_opacity, shadow_contact_offset_y_px,
             )
             let pill = vitro_spike.material.build_pill(mat, cx, cy, rad, rad, rad, 0.0, hover_v * motion_mult, focus_v, eff_k, is_sel, dis_i)
             pill.group_id = eff_group
@@ -537,10 +544,13 @@ fn draw_gauge_internal(
             let bw: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
             vitro_spike.material.push_material_veil(mat, g.x, draw_y, d, d, rad, dis_scale, bw)
             vitro_spike.material.push_specular_rim_tuned(
-                g.x, draw_y, d, d, rad, mat.rim_intensity, hover_v, 0.0, g.disabled, env, rim_top_lobe_alpha, 0.38,
+                g.x, draw_y, d, d, rad, mat.rim_intensity, hover_v, 0.0, g.disabled, env, rim_top_lobe_alpha, rim_bottom_lobe_ratio,
             )
             if g.interactive && !g.disabled {
-                vitro_spike.material.push_pointer_shimmer(g.x, draw_y, d, d, g.pointer_local_x, g.pointer_local_y, hover_v, 0.0, env)
+                vitro_spike.material.push_pointer_shimmer_tuned(
+                    g.x, draw_y, d, d, g.pointer_local_x, g.pointer_local_y, hover_v, 0.0, env,
+                    pointer_shimmer_enabled, pointer_shimmer_strength,
+                )
             }
         } else {
             // .glassEffect(.identity) / non-glass adaptive circular backing
@@ -683,7 +693,8 @@ fn draw_gauge_internal(
         }
         vitro_spike.material.push_glass_shadow_tuned(
             g.x, draw_y, ew, eh, cr, hover_v * motion_mult, 0.0, g.disabled, is_clear, env,
-            shadow_enabled, shadow_ambient_opacity, 2.4, 3.0, shadow_contact_opacity, 1.0,
+            shadow_enabled, shadow_ambient_opacity, shadow_ambient_spread_px, shadow_ambient_offset_y_px,
+            shadow_contact_opacity, shadow_contact_offset_y_px,
         )
         let pill = vitro_spike.material.build_pill(mat, cx, cy, ew * 0.5, eh * 0.5, cr, 0.0, hover_v * motion_mult, focus_v, eff_k, is_sel, dis_i)
         pill.group_id = eff_group
@@ -691,10 +702,13 @@ fn draw_gauge_internal(
         let bw: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
         vitro_spike.material.push_material_veil(mat, g.x, draw_y, ew, eh, cr, dis_scale, bw)
         vitro_spike.material.push_specular_rim_tuned(
-            g.x, draw_y, ew, eh, cr, mat.rim_intensity, hover_v, 0.0, g.disabled, env, rim_top_lobe_alpha, 0.36,
+            g.x, draw_y, ew, eh, cr, mat.rim_intensity, hover_v, 0.0, g.disabled, env, rim_top_lobe_alpha, rim_bottom_lobe_ratio,
         )
         if g.interactive && !g.disabled {
-            vitro_spike.material.push_pointer_shimmer(g.x, draw_y, ew, eh, g.pointer_local_x, g.pointer_local_y, hover_v, 0.0, env)
+            vitro_spike.material.push_pointer_shimmer_tuned(
+                g.x, draw_y, ew, eh, g.pointer_local_x, g.pointer_local_y, hover_v, 0.0, env,
+                pointer_shimmer_enabled, pointer_shimmer_strength,
+            )
         }
     } else {
         // .glassEffect(.identity) / non-glass adaptive linear container backing
@@ -900,7 +914,7 @@ pub fn draw_gauge_with_env(
     mut reg: vitro_spike.meta.SceneRegistry,
     env: vitro_spike.material.GlassAppearanceEnv,
 ) needs { vitro_spike.host.VitroHost } {
-    draw_gauge_internal(g, mut reg, env, 1.24, 0.86, true, true, 0.11, 0.16, 0.32)
+    draw_gauge_internal(g, mut reg, env, 1.24, 0.86, true, true, 0.11, 2.6, 3.2, 0.16, 1.1, 0.32, 0.38, true, 1.0)
 }
 
 pub fn draw_gauge(
@@ -910,7 +924,7 @@ pub fn draw_gauge(
     draw_gauge_with_env(g, mut reg, g.appearance)
 }
 
-// --- Unity-Style Editor Property Bridge (70 props) ---
+// --- Unity-Style Editor Property Bridge (81 props, 11 groups) ---
 
 pub fn gauge_from_editor_props(id: str, ep: vitro_spike.meta.GlassGaugeEditorProps) -> GlassGaugeState {
     let st = gauge_new(id, ep.label, ep.unit_label, ep.x, ep.y, ep.style, ep.size_tier, ep.value, ep.min_val, ep.max_val)
@@ -965,6 +979,7 @@ pub fn gauge_to_editor_props(g: GlassGaugeState) -> vitro_spike.meta.GlassGaugeE
     out.focused = g.focused
     out.rim_intensity = g.cfg.rim_intensity
     out.backdrop_luma = g.appearance.backdrop_luma
+    out.dark_ink = vitro_spike.material.is_light_backdrop(g.appearance)
     out.reduce_transparency = g.appearance.reduce_transparency
     out.increase_contrast = g.appearance.increase_contrast
     out.reduce_motion = g.appearance.reduce_motion
@@ -973,6 +988,7 @@ pub fn gauge_to_editor_props(g: GlassGaugeState) -> vitro_spike.meta.GlassGaugeE
     out.y = g.y
     out.group_id = g.group_id
     out.union_id = g.union_id
+    out.in_group = g.in_group
     out.smooth_min_k = g.smooth_min_k
     out
 }
@@ -1026,18 +1042,27 @@ pub fn gauge_apply_editor_props(mut g: GlassGaugeState, ep: vitro_spike.meta.Gla
     g.y = ep.y
     g.group_id = ep.group_id
     g.union_id = ep.union_id
+    g.in_group = ep.in_group
     g.smooth_min_k = clamp_g_f32(ep.smooth_min_k, 0.0, 48.0)
+    let eff_luma: f32 = if ep.dark_ink && ep.backdrop_luma <= 0.185 { 0.85 } else { clamp_g_f32(ep.backdrop_luma, 0.0, 1.0) }
     g.appearance = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_g_f32(ep.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: eff_luma,
         reduce_transparency: ep.reduce_transparency,
         increase_contrast: ep.increase_contrast,
         reduce_motion: ep.reduce_motion,
         tinted_mode: ep.tinted_mode,
     }
-    vitro_spike.spring.retune_accessible(mut g.value_spring, ep.needle_spring_duration, ep.needle_spring_bounce, ep.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut g.hover_spring, ep.hover_spring_duration, ep.hover_spring_bounce, ep.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut g.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, ep.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut g.merge_spring, ep.merge_spring_duration, 0.20, ep.reduce_motion)
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut g.value_spring, ep.needle_spring_duration, ep.needle_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.hover_spring, ep.hover_spring_duration, ep.hover_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.merge_spring, ep.merge_spring_duration, ep.merge_spring_bounce, ep.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut g.value_spring, 0.36, 0.18, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.hover_spring, 0.22, 0.15, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.focus_spring, 0.26, 0.0, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.merge_spring, 0.30, 0.20, ep.reduce_motion)
+    }
     vitro_spike.spring.retarget(mut g.value_spring, gauge_normalized(g.value, g.min_val, g.max_val))
 }
 
@@ -1047,18 +1072,26 @@ pub fn gauge_update_with_editor_props(
     ui_consumed: bool,
     ep: vitro_spike.meta.GlassGaugeEditorProps,
 ) -> bool {
+    let eff_luma: f32 = if ep.dark_ink && ep.backdrop_luma <= 0.185 { 0.85 } else { clamp_g_f32(ep.backdrop_luma, 0.0, 1.0) }
     let env = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_g_f32(ep.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: eff_luma,
         reduce_transparency: ep.reduce_transparency,
         increase_contrast: ep.increase_contrast,
         reduce_motion: ep.reduce_motion,
         tinted_mode: ep.tinted_mode,
     }
     g.appearance = env
-    vitro_spike.spring.retune_accessible(mut g.value_spring, ep.needle_spring_duration, ep.needle_spring_bounce, env.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut g.hover_spring, ep.hover_spring_duration, ep.hover_spring_bounce, env.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut g.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, env.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut g.merge_spring, ep.merge_spring_duration, 0.20, env.reduce_motion)
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut g.value_spring, ep.needle_spring_duration, ep.needle_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.hover_spring, ep.hover_spring_duration, ep.hover_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.merge_spring, ep.merge_spring_duration, ep.merge_spring_bounce, env.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut g.value_spring, 0.36, 0.18, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.hover_spring, 0.22, 0.15, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.focus_spring, 0.26, 0.0, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut g.merge_spring, 0.30, 0.20, env.reduce_motion)
+    }
 
     let changed = update_gauge_with_env(mut g, inp, ui_consumed, env)
     if g.interactive && !g.disabled {
@@ -1094,8 +1127,9 @@ pub fn gauge_draw_with_editor_props(
     ep: vitro_spike.meta.GlassGaugeEditorProps,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
+    let eff_luma: f32 = if ep.dark_ink && ep.backdrop_luma <= 0.185 { 0.85 } else { clamp_g_f32(ep.backdrop_luma, 0.0, 1.0) }
     let env = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_g_f32(ep.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: eff_luma,
         reduce_transparency: ep.reduce_transparency,
         increase_contrast: ep.increase_contrast,
         reduce_motion: ep.reduce_motion,
@@ -1108,7 +1142,13 @@ pub fn gauge_draw_with_editor_props(
         ep.clear_text_shadow,
         ep.shadow_enabled,
         ep.shadow_ambient_opacity,
+        ep.shadow_ambient_spread_px,
+        ep.shadow_ambient_offset_y_px,
         ep.shadow_contact_opacity,
+        ep.shadow_contact_offset_y_px,
         ep.rim_top_lobe_alpha,
+        ep.rim_bottom_lobe_ratio,
+        ep.pointer_shimmer_enabled,
+        ep.pointer_shimmer_strength,
     )
 }

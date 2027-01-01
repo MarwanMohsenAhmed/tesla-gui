@@ -9,7 +9,7 @@ namespace vitro_spike.avatar
 // - 5 Presence statuses (None, Online, Away, Busy w/ DND dash, Offline hollow ring) with adaptive cutout
 // - Optional outer accent/selection ring, integrated top-trailing GlassBadge attachment, & avatar stack helper
 // - Springs (hover, press, focus, presence, merge), pointer shimmer, keyboard Space/Enter activation,
-//   full GlassAppearanceEnv accessibility, RTL mirroring, GlassEffectContainer hooks, & 65-prop EditorProps bridge.
+//   full GlassAppearanceEnv accessibility, RTL mirroring, GlassEffectContainer hooks, & 75-prop (11-group) EditorProps bridge.
 
 pub const AVATAR_SIZE_XS: i32 = 0
 pub const AVATAR_SIZE_SM: i32 = 1
@@ -513,8 +513,12 @@ fn draw_avatar_internal(
     clear_text_shadow: bool,
     shadow_enabled: bool,
     shadow_ambient_opacity: f32,
+    shadow_ambient_spread_px: f32,
+    shadow_ambient_offset_y_px: f32,
     shadow_contact_opacity: f32,
+    shadow_contact_offset_y_px: f32,
     rim_top_lobe_alpha: f32,
+    rim_bottom_lobe_ratio: f32,
     pointer_shimmer_enabled: bool,
     pointer_shimmer_strength: f32,
 ) needs { vitro_spike.host.VitroHost } {
@@ -583,7 +587,8 @@ fn draw_avatar_internal(
         }
         vitro_spike.material.push_glass_shadow_tuned(
             draw_x, draw_y, anim_d, anim_d, anim_r, hover_v * motion_mult, press_v * motion_mult, a.disabled, is_clear, env,
-            shadow_enabled, shadow_ambient_opacity, 2.4, 3.0, shadow_contact_opacity, 1.1,
+            shadow_enabled, shadow_ambient_opacity, shadow_ambient_spread_px, shadow_ambient_offset_y_px,
+            shadow_contact_opacity, shadow_contact_offset_y_px,
         )
         let pill = vitro_spike.material.build_pill(
             mat, draw_cx, draw_cy, anim_d * 0.5, anim_d * 0.5, anim_r,
@@ -624,7 +629,8 @@ fn draw_avatar_internal(
         }
 
         vitro_spike.material.push_specular_rim_tuned(
-            draw_x, draw_y, anim_d, anim_d, anim_r, mat.rim_intensity, hover_v, press_v, a.disabled, env, rim_top_lobe_alpha, 0.38,
+            draw_x, draw_y, anim_d, anim_d, anim_r, mat.rim_intensity, hover_v, press_v, a.disabled, env,
+            rim_top_lobe_alpha, rim_bottom_lobe_ratio,
         )
         if a.interactive && !a.disabled {
             vitro_spike.material.push_pointer_shimmer_tuned(
@@ -779,7 +785,7 @@ pub fn draw_avatar_with_env(
     mut reg: vitro_spike.meta.SceneRegistry,
     env: vitro_spike.material.GlassAppearanceEnv,
 ) needs { vitro_spike.host.VitroHost } {
-    draw_avatar_internal(a, mut reg, env, true, true, 0.11, 0.16, 0.34, true, 1.0)
+    draw_avatar_internal(a, mut reg, env, true, true, 0.11, 2.4, 3.0, 0.16, 1.1, 0.34, 0.38, true, 1.0)
 }
 
 pub fn draw_avatar(
@@ -789,7 +795,7 @@ pub fn draw_avatar(
     draw_avatar_with_env(a, mut reg, a.appearance)
 }
 
-// --- Unity-Style Editor Property Bridge (65 props) ---
+// --- Unity-Style Editor Property Bridge (75 props, 11 groups) ---
 
 pub fn avatar_from_editor_props(id: str, ep: vitro_spike.meta.GlassAvatarEditorProps) -> GlassAvatarState {
     let st = avatar_new(id, ep.full_name, ep.x, ep.y, ep.size_tier, ep.shape_kind, ep.presence, ep.interactive)
@@ -838,6 +844,7 @@ pub fn avatar_to_editor_props(a: GlassAvatarState) -> vitro_spike.meta.GlassAvat
     out.focused = a.focused
     out.rim_intensity = a.cfg.rim_intensity
     out.backdrop_luma = a.appearance.backdrop_luma
+    out.dark_ink = vitro_spike.material.is_light_backdrop(a.appearance)
     out.reduce_transparency = a.appearance.reduce_transparency
     out.increase_contrast = a.appearance.increase_contrast
     out.reduce_motion = a.appearance.reduce_motion
@@ -846,6 +853,7 @@ pub fn avatar_to_editor_props(a: GlassAvatarState) -> vitro_spike.meta.GlassAvat
     out.y = a.y
     out.group_id = a.group_id
     out.union_id = a.union_id
+    out.in_group = a.in_group
     out.smooth_min_k = a.smooth_min_k
     out
 }
@@ -893,19 +901,29 @@ pub fn avatar_apply_editor_props(mut a: GlassAvatarState, ep: vitro_spike.meta.G
     a.y = ep.y
     a.group_id = ep.group_id
     a.union_id = ep.union_id
+    a.in_group = ep.in_group
     a.smooth_min_k = clamp_a_f32(ep.smooth_min_k, 0.0, 48.0)
+    let eff_luma: f32 = if ep.dark_ink && ep.backdrop_luma <= 0.185 { 0.85 } else { clamp_a_f32(ep.backdrop_luma, 0.0, 1.0) }
     a.appearance = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_a_f32(ep.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: eff_luma,
         reduce_transparency: ep.reduce_transparency,
         increase_contrast: ep.increase_contrast,
         reduce_motion: ep.reduce_motion,
         tinted_mode: ep.tinted_mode,
     }
-    vitro_spike.spring.retune_accessible(mut a.hover_spring, ep.hover_spring_duration, ep.hover_spring_bounce, ep.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut a.press_spring, ep.press_spring_duration, ep.press_spring_bounce, ep.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut a.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, ep.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut a.presence_spring, ep.presence_spring_duration, 0.20, ep.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut a.merge_spring, ep.merge_spring_duration, 0.20, ep.reduce_motion)
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut a.hover_spring, ep.hover_spring_duration, ep.hover_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.press_spring, ep.press_spring_duration, ep.press_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.presence_spring, ep.presence_spring_duration, ep.presence_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.merge_spring, ep.merge_spring_duration, ep.merge_spring_bounce, ep.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut a.hover_spring, 0.22, 0.18, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.press_spring, 0.18, 0.26, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.focus_spring, 0.26, 0.0, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.presence_spring, 0.26, 0.20, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.merge_spring, 0.30, 0.20, ep.reduce_motion)
+    }
     vitro_spike.spring.retarget(mut a.presence_spring, if a.presence != PRESENCE_NONE { 1.0 } else { 0.0 })
 }
 
@@ -915,19 +933,28 @@ pub fn avatar_update_with_editor_props(
     ui_consumed: bool,
     ep: vitro_spike.meta.GlassAvatarEditorProps,
 ) -> bool {
+    let eff_luma: f32 = if ep.dark_ink && ep.backdrop_luma <= 0.185 { 0.85 } else { clamp_a_f32(ep.backdrop_luma, 0.0, 1.0) }
     let env = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_a_f32(ep.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: eff_luma,
         reduce_transparency: ep.reduce_transparency,
         increase_contrast: ep.increase_contrast,
         reduce_motion: ep.reduce_motion,
         tinted_mode: ep.tinted_mode,
     }
     a.appearance = env
-    vitro_spike.spring.retune_accessible(mut a.hover_spring, ep.hover_spring_duration, ep.hover_spring_bounce, env.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut a.press_spring, ep.press_spring_duration, ep.press_spring_bounce, env.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut a.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, env.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut a.presence_spring, ep.presence_spring_duration, 0.20, env.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut a.merge_spring, ep.merge_spring_duration, 0.20, env.reduce_motion)
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut a.hover_spring, ep.hover_spring_duration, ep.hover_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.press_spring, ep.press_spring_duration, ep.press_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.presence_spring, ep.presence_spring_duration, ep.presence_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.merge_spring, ep.merge_spring_duration, ep.merge_spring_bounce, env.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut a.hover_spring, 0.22, 0.18, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.press_spring, 0.18, 0.26, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.focus_spring, 0.26, 0.0, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.presence_spring, 0.26, 0.20, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut a.merge_spring, 0.30, 0.20, env.reduce_motion)
+    }
     let activated = update_avatar_with_env(mut a, inp, ui_consumed, env)
     if a.interactive && !a.disabled {
         let d = clamp_a_f32(a.diameter_px, 20.0, 160.0)
@@ -961,8 +988,9 @@ pub fn avatar_draw_with_editor_props(
     ep: vitro_spike.meta.GlassAvatarEditorProps,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
+    let eff_luma: f32 = if ep.dark_ink && ep.backdrop_luma <= 0.185 { 0.85 } else { clamp_a_f32(ep.backdrop_luma, 0.0, 1.0) }
     let env = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_a_f32(ep.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: eff_luma,
         reduce_transparency: ep.reduce_transparency,
         increase_contrast: ep.increase_contrast,
         reduce_motion: ep.reduce_motion,
@@ -973,8 +1001,12 @@ pub fn avatar_draw_with_editor_props(
         ep.clear_text_shadow,
         ep.shadow_enabled,
         ep.shadow_ambient_opacity,
+        ep.shadow_ambient_spread_px,
+        ep.shadow_ambient_offset_y_px,
         ep.shadow_contact_opacity,
+        ep.shadow_contact_offset_y_px,
         ep.rim_top_lobe_alpha,
+        ep.rim_bottom_lobe_ratio,
         ep.pointer_shimmer_enabled,
         ep.pointer_shimmer_strength,
     )

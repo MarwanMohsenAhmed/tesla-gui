@@ -8,7 +8,7 @@ namespace vitro_spike.badge
 // - 3 HIG size tiers (Small 16px, Regular 20px, Large 24px), adaptive cutout ring for icon/avatar overlays
 // - Overlay anchoring helper (TopTrailing/TopLeading/BottomTrailing/BottomLeading/Inline) with RTL mirroring
 // - Bouncy spring pop on appear / count increment (preset_badge_pop), optional status pulse (suppressed under Reduce Motion)
-// - Full GlassAppearanceEnv accessibility, GlassEffectContainer participation, & 56-prop EditorProps bridge.
+// - Full GlassAppearanceEnv accessibility, GlassEffectContainer participation, & 67-prop (11-group) EditorProps bridge.
 
 pub const BADGE_COUNT: i32 = 0
 pub const BADGE_DOT: i32 = 1
@@ -408,8 +408,14 @@ fn draw_badge_internal(
     clear_text_shadow: bool,
     shadow_enabled: bool,
     shadow_ambient_opacity: f32,
+    shadow_ambient_spread_px: f32,
+    shadow_ambient_offset_y_px: f32,
     shadow_contact_opacity: f32,
+    shadow_contact_offset_y_px: f32,
     rim_top_lobe_alpha: f32,
+    rim_bottom_lobe_ratio: f32,
+    pointer_shimmer_enabled: bool,
+    pointer_shimmer_strength: f32,
 ) needs { vitro_spike.host.VitroHost } {
     let sc = clamp_b_f32(b.scale_spring.value, 0.0, 1.35)
     if sc <= 0.02 {
@@ -511,7 +517,8 @@ fn draw_badge_internal(
         }
         vitro_spike.material.push_glass_shadow_tuned(
             draw_x, draw_y, draw_w, draw_h, rad, hover_v, 0.0, b.disabled, is_clear, env,
-            shadow_enabled, shadow_ambient_opacity, 1.8, 2.0, shadow_contact_opacity, 0.8,
+            shadow_enabled, shadow_ambient_opacity, shadow_ambient_spread_px, shadow_ambient_offset_y_px,
+            shadow_contact_opacity, shadow_contact_offset_y_px,
         )
         let pill = vitro_spike.material.build_pill(mat, cx, cy, draw_w * 0.5, draw_h * 0.5, rad, 0.0, hover_v, 0.0, eff_k, is_sel, dis_i)
         pill.group_id = eff_group
@@ -541,8 +548,15 @@ fn draw_badge_internal(
 
         let rim_boost: f32 = if b.role == BADGE_ROLE_INCREASED { 1.18 } else { 1.0 }
         vitro_spike.material.push_specular_rim_tuned(
-            draw_x, draw_y, draw_w, draw_h, rad, mat.rim_intensity * rim_boost, hover_v, 0.0, b.disabled, env, rim_top_lobe_alpha, 0.34,
+            draw_x, draw_y, draw_w, draw_h, rad, mat.rim_intensity * rim_boost, hover_v, 0.0, b.disabled, env,
+            rim_top_lobe_alpha, rim_bottom_lobe_ratio,
         )
+        if !b.disabled {
+            vitro_spike.material.push_pointer_shimmer_tuned(
+                draw_x, draw_y, draw_w, draw_h, 0.5, 0.35, hover_v, 0.0, env,
+                pointer_shimmer_enabled, pointer_shimmer_strength,
+            )
+        }
     } else {
         // .glassEffect(.identity) / non-glass adaptive system badge pill
         let fb_r: f32 = if is_decreased && !b.use_custom_tint { if light_bg { 0.88 } else { 0.24 } } else { tr }
@@ -598,7 +612,7 @@ pub fn draw_badge_with_env(
     mut reg: vitro_spike.meta.SceneRegistry,
     env: vitro_spike.material.GlassAppearanceEnv,
 ) needs { vitro_spike.host.VitroHost } {
-    draw_badge_internal(b, mut reg, env, true, true, 0.10, 0.15, 0.34)
+    draw_badge_internal(b, mut reg, env, true, true, 0.10, 1.8, 2.0, 0.15, 0.8, 0.34, 0.34, true, 1.0)
 }
 
 pub fn draw_badge(
@@ -608,7 +622,7 @@ pub fn draw_badge(
     draw_badge_with_env(b, mut reg, b.appearance)
 }
 
-// --- Unity-Style Editor Property Bridge (56 props) ---
+// --- Unity-Style Editor Property Bridge (67 props, 11 groups) ---
 
 pub fn badge_from_editor_props(id: str, ep: vitro_spike.meta.GlassBadgeEditorProps) -> GlassBadgeState {
     let st = badge_new(id, ep.kind, ep.role, ep.size_tier, ep.count, ep.text, ep.x, ep.y)
@@ -654,6 +668,7 @@ pub fn badge_to_editor_props(b: GlassBadgeState) -> vitro_spike.meta.GlassBadgeE
     out.hovered = b.hovered
     out.rim_intensity = b.cfg.rim_intensity
     out.backdrop_luma = b.appearance.backdrop_luma
+    out.dark_ink = vitro_spike.material.is_light_backdrop(b.appearance)
     out.reduce_transparency = b.appearance.reduce_transparency
     out.increase_contrast = b.appearance.increase_contrast
     out.reduce_motion = b.appearance.reduce_motion
@@ -662,6 +677,7 @@ pub fn badge_to_editor_props(b: GlassBadgeState) -> vitro_spike.meta.GlassBadgeE
     out.y = b.y
     out.group_id = b.group_id
     out.union_id = b.union_id
+    out.in_group = b.in_group
     out.smooth_min_k = b.smooth_min_k
     out
 }
@@ -706,17 +722,25 @@ pub fn badge_apply_editor_props(mut b: GlassBadgeState, ep: vitro_spike.meta.Gla
     b.y = ep.y
     b.group_id = ep.group_id
     b.union_id = ep.union_id
+    b.in_group = ep.in_group
     b.smooth_min_k = clamp_b_f32(ep.smooth_min_k, 0.0, 48.0)
+    let eff_luma: f32 = if ep.dark_ink && ep.backdrop_luma <= 0.185 { 0.85 } else { clamp_b_f32(ep.backdrop_luma, 0.0, 1.0) }
     b.appearance = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_b_f32(ep.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: eff_luma,
         reduce_transparency: ep.reduce_transparency,
         increase_contrast: ep.increase_contrast,
         reduce_motion: ep.reduce_motion,
         tinted_mode: ep.tinted_mode,
     }
-    vitro_spike.spring.retune_accessible(mut b.scale_spring, ep.pop_spring_duration, ep.pop_spring_bounce, ep.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut b.pulse_spring, ep.pulse_spring_duration, ep.pulse_spring_bounce, ep.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut b.merge_spring, ep.merge_spring_duration, 0.20, ep.reduce_motion)
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut b.scale_spring, ep.pop_spring_duration, ep.pop_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut b.pulse_spring, ep.pulse_spring_duration, ep.pulse_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut b.merge_spring, ep.merge_spring_duration, ep.merge_spring_bounce, ep.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut b.scale_spring, 0.28, 0.32, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut b.pulse_spring, 0.32, 0.12, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut b.merge_spring, 0.30, 0.20, ep.reduce_motion)
+    }
     vitro_spike.spring.retarget(mut b.scale_spring, if badge_is_effectively_visible(b) { 1.0 } else { 0.0 })
 }
 
@@ -726,17 +750,24 @@ pub fn badge_update_with_editor_props(
     ui_consumed: bool,
     ep: vitro_spike.meta.GlassBadgeEditorProps,
 ) {
+    let eff_luma: f32 = if ep.dark_ink && ep.backdrop_luma <= 0.185 { 0.85 } else { clamp_b_f32(ep.backdrop_luma, 0.0, 1.0) }
     let env = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_b_f32(ep.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: eff_luma,
         reduce_transparency: ep.reduce_transparency,
         increase_contrast: ep.increase_contrast,
         reduce_motion: ep.reduce_motion,
         tinted_mode: ep.tinted_mode,
     }
     b.appearance = env
-    vitro_spike.spring.retune_accessible(mut b.scale_spring, ep.pop_spring_duration, ep.pop_spring_bounce, env.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut b.pulse_spring, ep.pulse_spring_duration, ep.pulse_spring_bounce, env.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut b.merge_spring, ep.merge_spring_duration, 0.20, env.reduce_motion)
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut b.scale_spring, ep.pop_spring_duration, ep.pop_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut b.pulse_spring, ep.pulse_spring_duration, ep.pulse_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut b.merge_spring, ep.merge_spring_duration, ep.merge_spring_bounce, env.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut b.scale_spring, 0.28, 0.32, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut b.pulse_spring, 0.32, 0.12, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut b.merge_spring, 0.30, 0.20, env.reduce_motion)
+    }
     update_badge_with_env(mut b, inp, ui_consumed, env)
     if ep.hovered && !b.disabled {
         b.hovered = true
@@ -748,8 +779,9 @@ pub fn badge_draw_with_editor_props(
     ep: vitro_spike.meta.GlassBadgeEditorProps,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
+    let eff_luma: f32 = if ep.dark_ink && ep.backdrop_luma <= 0.185 { 0.85 } else { clamp_b_f32(ep.backdrop_luma, 0.0, 1.0) }
     let env = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_b_f32(ep.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: eff_luma,
         reduce_transparency: ep.reduce_transparency,
         increase_contrast: ep.increase_contrast,
         reduce_motion: ep.reduce_motion,
@@ -760,7 +792,13 @@ pub fn badge_draw_with_editor_props(
         ep.clear_text_shadow,
         ep.shadow_enabled,
         ep.shadow_ambient_opacity,
+        ep.shadow_ambient_spread_px,
+        ep.shadow_ambient_offset_y_px,
         ep.shadow_contact_opacity,
+        ep.shadow_contact_offset_y_px,
         ep.rim_top_lobe_alpha,
+        ep.rim_bottom_lobe_ratio,
+        ep.pointer_shimmer_enabled,
+        ep.pointer_shimmer_strength,
     )
 }

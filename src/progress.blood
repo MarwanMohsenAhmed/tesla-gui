@@ -9,7 +9,7 @@ namespace vitro_spike.progress
 // - Full GlassAppearanceEnv accessibility: dark/light backdrop polarity, Reduce Transparency,
 //   Increase Contrast, Reduce Motion (critical damping + calm indeterminate pulse), Tinted Mode
 // - RTL mirroring (right-to-left fill & label alignment), GlassEffectContainer participation,
-//   44x44pt minimum accessibility hit target, and full 58-prop Unity-style EditorProps bridge.
+//   44x44pt minimum accessibility hit target, and full 69-prop (11-group) Unity-style EditorProps bridge.
 
 pub const PROGRESS_LINEAR: i32 = 0
 pub const PROGRESS_CIRCULAR: i32 = 1
@@ -454,8 +454,14 @@ fn draw_progress_internal(
     clear_text_shadow: bool,
     shadow_enabled: bool,
     shadow_ambient_opacity: f32,
+    shadow_ambient_spread_px: f32,
+    shadow_ambient_offset_y_px: f32,
     shadow_contact_opacity: f32,
+    shadow_contact_offset_y_px: f32,
     rim_top_lobe_alpha: f32,
+    rim_bottom_lobe_ratio: f32,
+    pointer_shimmer_enabled: bool,
+    pointer_shimmer_strength: f32,
 ) needs { vitro_spike.host.VitroHost } {
     let (ew, eh) = effective_progress_bounds(p)
     vitro_spike.meta.register_node(mut reg, p.id, "GlassProgress", p.x, p.y, ew, eh)
@@ -495,7 +501,8 @@ fn draw_progress_internal(
             }
             vitro_spike.material.push_glass_shadow_tuned(
                 p.x, p.y, d, d, rad, hover_v, 0.0, p.disabled, is_clear, env,
-                shadow_enabled, shadow_ambient_opacity, 2.2, 2.8, shadow_contact_opacity, 1.0,
+                shadow_enabled, shadow_ambient_opacity, shadow_ambient_spread_px, shadow_ambient_offset_y_px,
+                shadow_contact_opacity, shadow_contact_offset_y_px,
             )
             let pill = vitro_spike.material.build_pill(mat, cx, cy, rad, rad, rad, 0.0, hover_v, focus_v, eff_k, is_sel, dis_i)
             pill.group_id = eff_group
@@ -503,8 +510,14 @@ fn draw_progress_internal(
             let bw: f32 = if env.increase_contrast { 1.5 } else { 1.0 }
             vitro_spike.material.push_material_veil(mat, p.x, p.y, d, d, rad, dis_scale, bw)
             vitro_spike.material.push_specular_rim_tuned(
-                p.x, p.y, d, d, rad, mat.rim_intensity, hover_v, 0.0, p.disabled, env, rim_top_lobe_alpha, 0.36,
+                p.x, p.y, d, d, rad, mat.rim_intensity, hover_v, 0.0, p.disabled, env, rim_top_lobe_alpha, rim_bottom_lobe_ratio,
             )
+            if !p.disabled {
+                vitro_spike.material.push_pointer_shimmer_tuned(
+                    p.x, p.y, d, d, 0.5, 0.35, hover_v, 0.0, env,
+                    pointer_shimmer_enabled, pointer_shimmer_strength,
+                )
+            }
         } else {
             // .glassEffect(.identity) / non-glass adaptive circular backing
             let fb_r: f32 = if light_bg { 0.94 } else { 0.14 }
@@ -655,7 +668,8 @@ fn draw_progress_internal(
         )
         vitro_spike.material.push_glass_shadow_tuned(
             p.x, track_y, ew, track_h, track_r, hover_v, 0.0, p.disabled, is_clear, env,
-            shadow_enabled, shadow_ambient_opacity, 1.8, 2.0, shadow_contact_opacity, 0.8,
+            shadow_enabled, shadow_ambient_opacity, shadow_ambient_spread_px, shadow_ambient_offset_y_px,
+            shadow_contact_opacity, shadow_contact_offset_y_px,
         )
         let pill = vitro_spike.material.build_pill(
             track_mat, track_cx, track_cy, ew * 0.5, track_h * 0.5, track_r, 0.0, hover_v, focus_v, eff_k, is_sel, dis_i,
@@ -665,8 +679,15 @@ fn draw_progress_internal(
         let bw: f32 = if env.increase_contrast { 1.5 } else { 0.8 }
         vitro_spike.material.push_material_veil(track_mat, p.x, track_y, ew, track_h, track_r, dis_scale, bw)
         vitro_spike.material.push_specular_rim_tuned(
-            p.x, track_y, ew, track_h, track_r, track_mat.rim_intensity, hover_v, 0.0, p.disabled, env, rim_top_lobe_alpha * 0.85, 0.28,
+            p.x, track_y, ew, track_h, track_r, track_mat.rim_intensity, hover_v, 0.0, p.disabled, env,
+            rim_top_lobe_alpha * 0.85, rim_bottom_lobe_ratio,
         )
+        if !p.disabled {
+            vitro_spike.material.push_pointer_shimmer_tuned(
+                p.x, track_y, ew, track_h, 0.5, 0.35, hover_v, 0.0, env,
+                pointer_shimmer_enabled, pointer_shimmer_strength,
+            )
+        }
     } else {
         let fb_r: f32 = if light_bg { 0.10 } else { 1.00 }
         let fb_g: f32 = if light_bg { 0.12 } else { 1.00 }
@@ -767,7 +788,7 @@ pub fn draw_progress_with_env(
     mut reg: vitro_spike.meta.SceneRegistry,
     env: vitro_spike.material.GlassAppearanceEnv,
 ) needs { vitro_spike.host.VitroHost } {
-    draw_progress_internal(p, mut reg, env, 1.02, 0.96, true, true, 0.09, 0.14, 0.30)
+    draw_progress_internal(p, mut reg, env, 1.02, 0.96, true, true, 0.09, 2.0, 2.4, 0.14, 0.9, 0.30, 0.32, true, 1.0)
 }
 
 pub fn draw_progress(
@@ -777,7 +798,7 @@ pub fn draw_progress(
     draw_progress_with_env(p, mut reg, p.appearance)
 }
 
-// --- Unity-Style Editor Property Bridge (58 props) ---
+// --- Unity-Style Editor Property Bridge (69 props, 11 groups) ---
 
 pub fn progress_from_editor_props(id: str, ep: vitro_spike.meta.GlassProgressEditorProps) -> GlassProgressState {
     let st = progress_new(id, ep.label, ep.x, ep.y, ep.width, ep.style, ep.size_tier, ep.value, ep.indeterminate)
@@ -822,6 +843,7 @@ pub fn progress_to_editor_props(s: GlassProgressState) -> vitro_spike.meta.Glass
     out.indeterminate_speed = s.indeterminate_speed
     out.rim_intensity = s.cfg.rim_intensity
     out.backdrop_luma = s.appearance.backdrop_luma
+    out.dark_ink = vitro_spike.material.is_light_backdrop(s.appearance)
     out.reduce_transparency = s.appearance.reduce_transparency
     out.increase_contrast = s.appearance.increase_contrast
     out.reduce_motion = s.appearance.reduce_motion
@@ -830,6 +852,7 @@ pub fn progress_to_editor_props(s: GlassProgressState) -> vitro_spike.meta.Glass
     out.y = s.y
     out.group_id = s.group_id
     out.union_id = s.union_id
+    out.in_group = s.in_group
     out.smooth_min_k = s.smooth_min_k
     out
 }
@@ -873,17 +896,25 @@ pub fn progress_apply_editor_props(mut s: GlassProgressState, ep: vitro_spike.me
     s.y = ep.y
     s.group_id = ep.group_id
     s.union_id = ep.union_id
+    s.in_group = ep.in_group
     s.smooth_min_k = clamp_p_f32(ep.smooth_min_k, 0.0, 48.0)
+    let eff_luma: f32 = if ep.dark_ink && ep.backdrop_luma <= 0.185 { 0.85 } else { clamp_p_f32(ep.backdrop_luma, 0.0, 1.0) }
     s.appearance = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_p_f32(ep.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: eff_luma,
         reduce_transparency: ep.reduce_transparency,
         increase_contrast: ep.increase_contrast,
         reduce_motion: ep.reduce_motion,
         tinted_mode: ep.tinted_mode,
     }
-    vitro_spike.spring.retune_accessible(mut s.value_spring, ep.fill_spring_duration, ep.fill_spring_bounce, ep.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut s.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, ep.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut s.merge_spring, ep.merge_spring_duration, 0.20, ep.reduce_motion)
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut s.value_spring, ep.fill_spring_duration, ep.fill_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut s.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut s.merge_spring, ep.merge_spring_duration, ep.merge_spring_bounce, ep.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut s.value_spring, 0.34, 0.08, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut s.focus_spring, 0.26, 0.0, ep.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut s.merge_spring, 0.30, 0.20, ep.reduce_motion)
+    }
     vitro_spike.spring.retarget(mut s.value_spring, progress_normalized(s.value, s.min_val, s.max_val))
 }
 
@@ -893,17 +924,24 @@ pub fn progress_update_with_editor_props(
     ui_consumed: bool,
     ep: vitro_spike.meta.GlassProgressEditorProps,
 ) {
+    let eff_luma: f32 = if ep.dark_ink && ep.backdrop_luma <= 0.185 { 0.85 } else { clamp_p_f32(ep.backdrop_luma, 0.0, 1.0) }
     let env = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_p_f32(ep.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: eff_luma,
         reduce_transparency: ep.reduce_transparency,
         increase_contrast: ep.increase_contrast,
         reduce_motion: ep.reduce_motion,
         tinted_mode: ep.tinted_mode,
     }
     s.appearance = env
-    vitro_spike.spring.retune_accessible(mut s.value_spring, ep.fill_spring_duration, ep.fill_spring_bounce, env.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut s.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, env.reduce_motion)
-    vitro_spike.spring.retune_accessible(mut s.merge_spring, ep.merge_spring_duration, 0.20, env.reduce_motion)
+    if ep.use_custom_springs {
+        vitro_spike.spring.retune_accessible(mut s.value_spring, ep.fill_spring_duration, ep.fill_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut s.focus_spring, ep.focus_spring_duration, ep.focus_spring_bounce, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut s.merge_spring, ep.merge_spring_duration, ep.merge_spring_bounce, env.reduce_motion)
+    } else {
+        vitro_spike.spring.retune_accessible(mut s.value_spring, 0.34, 0.08, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut s.focus_spring, 0.26, 0.0, env.reduce_motion)
+        vitro_spike.spring.retune_accessible(mut s.merge_spring, 0.30, 0.20, env.reduce_motion)
+    }
 
     let (ew, eh) = effective_progress_bounds(s)
     let cx = s.x + ew * 0.5
@@ -943,8 +981,9 @@ pub fn progress_draw_with_editor_props(
     ep: vitro_spike.meta.GlassProgressEditorProps,
     mut reg: vitro_spike.meta.SceneRegistry,
 ) needs { vitro_spike.host.VitroHost } {
+    let eff_luma: f32 = if ep.dark_ink && ep.backdrop_luma <= 0.185 { 0.85 } else { clamp_p_f32(ep.backdrop_luma, 0.0, 1.0) }
     let env = vitro_spike.material.GlassAppearanceEnv {
-        backdrop_luma: clamp_p_f32(ep.backdrop_luma, 0.0, 1.0),
+        backdrop_luma: eff_luma,
         reduce_transparency: ep.reduce_transparency,
         increase_contrast: ep.increase_contrast,
         reduce_motion: ep.reduce_motion,
@@ -957,7 +996,13 @@ pub fn progress_draw_with_editor_props(
         ep.clear_text_shadow,
         ep.shadow_enabled,
         ep.shadow_ambient_opacity,
+        ep.shadow_ambient_spread_px,
+        ep.shadow_ambient_offset_y_px,
         ep.shadow_contact_opacity,
+        ep.shadow_contact_offset_y_px,
         ep.rim_top_lobe_alpha,
+        ep.rim_bottom_lobe_ratio,
+        ep.pointer_shimmer_enabled,
+        ep.pointer_shimmer_strength,
     )
 }
