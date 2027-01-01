@@ -1,0 +1,397 @@
+namespace vitro_basic.text_label_core
+
+// Headless material-agnostic TextLabel core (Neon Brief 95 — Missing Basics).
+// Provides semantic typography presets, horizontal/vertical alignment, RTL mirroring,
+// single-line tail ellipsis, word-aware multi-line wrapping, intrinsic size measurement,
+// and mode-agnostic clipped foreground text rendering.
+//
+// Shared by GlassTextLabel (vitro_basic_glass.text_label) and SolidTextLabel (vitro_solid.solid_text_label).
+// Zero Glass or Solid material dependencies; zero VitroHost.push_pill calls.
+
+// --- Semantic Typography Styles (Apple HIG scale) ---
+pub const TEXT_STYLE_LARGE_TITLE: i32 = 0
+pub const TEXT_STYLE_TITLE: i32 = 1
+pub const TEXT_STYLE_HEADLINE: i32 = 2
+pub const TEXT_STYLE_BODY: i32 = 3
+pub const TEXT_STYLE_SUBHEADLINE: i32 = 4
+pub const TEXT_STYLE_CAPTION: i32 = 5
+
+// --- Horizontal Alignment ---
+pub const TEXT_ALIGN_LEADING: i32 = 0
+pub const TEXT_ALIGN_CENTER: i32 = 1
+pub const TEXT_ALIGN_TRAILING: i32 = 2
+
+// --- Vertical Alignment ---
+pub const TEXT_VALIGN_TOP: i32 = 0
+pub const TEXT_VALIGN_CENTER: i32 = 1
+pub const TEXT_VALIGN_BOTTOM: i32 = 2
+
+// --- Overflow Behavior ---
+pub const OVERFLOW_CLIP: i32 = 0
+pub const OVERFLOW_ELLIPSIS: i32 = 1
+pub const OVERFLOW_WRAP: i32 = 2
+
+// --- Semantic Ink Tone ---
+pub const TONE_PRIMARY: i32 = 0
+pub const TONE_SECONDARY: i32 = 1
+pub const TONE_TERTIARY: i32 = 2
+pub const TONE_ACCENT: i32 = 3
+pub const TONE_DESTRUCTIVE: i32 = 4
+pub const TONE_SUCCESS: i32 = 5
+
+pub struct TextLabelCore {
+    pub id: str,
+    pub text: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub text_style: i32,
+    pub scale_override: f32,
+    pub font_family: i32,
+    pub align: i32,
+    pub valign: i32,
+    pub overflow: i32,
+    pub max_lines: i32,
+    pub line_spacing_px: f32,
+    pub padding_x: f32,
+    pub padding_y: f32,
+    pub corner_radius: f32,
+    pub tone: i32,
+    pub opacity: f32,
+    pub rtl: bool,
+    pub disabled: bool,
+    pub use_custom_color: bool,
+    pub color_r: f32,
+    pub color_g: f32,
+    pub color_b: f32,
+}
+
+pub fn style_scale(text_style: i32) -> f32 {
+    match text_style {
+        0 => 2.25, // LargeTitle (~25.9px)
+        1 => 1.75, // Title (~20.1px)
+        2 => 1.35, // Headline (~15.5px)
+        3 => 1.15, // Body (~13.2px)
+        4 => 1.04, // Subheadline (~12.0px)
+        5 => 0.88, // Caption (~10.1px)
+        _ => 1.15,
+    }
+}
+
+pub fn style_name(text_style: i32) -> str {
+    match text_style {
+        0 => "LargeTitle",
+        1 => "Title",
+        2 => "Headline",
+        3 => "Body",
+        4 => "Subheadline",
+        5 => "Caption",
+        _ => "Body",
+    }
+}
+
+pub fn effective_scale(core: TextLabelCore) -> f32 {
+    if core.scale_override > 0.0 {
+        vitro_basic.math.clamp_f32(core.scale_override, 0.5, 6.0)
+    } else {
+        style_scale(core.text_style)
+    }
+}
+
+pub fn line_cap_height(core: TextLabelCore) -> f32 {
+    vitro_basic.text.text_cap_height_for(core.font_family, effective_scale(core))
+}
+
+pub fn line_stride(core: TextLabelCore) -> f32 {
+    line_cap_height(core) + vitro_basic.math.max_f32(core.line_spacing_px, 0.0)
+}
+
+pub fn content_rect(core: TextLabelCore) -> (f32, f32, f32, f32) {
+    let px = vitro_basic.math.max_f32(core.padding_x, 0.0)
+    let py = vitro_basic.math.max_f32(core.padding_y, 0.0)
+    let iw = vitro_basic.math.max_f32(core.width - px * 2.0, 0.0)
+    let ih = vitro_basic.math.max_f32(core.height - py * 2.0, 0.0)
+    (core.x + px, core.y + py, iw, ih)
+}
+
+pub fn damage_rect(core: TextLabelCore) -> (f32, f32, f32, f32) {
+    vitro_basic.geometry.damage_rect_expand(core.x, core.y, core.width, core.height, 8.0)
+}
+
+pub fn text_label_core_new(
+    id: str,
+    text: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    text_style: i32,
+) -> TextLabelCore {
+    TextLabelCore {
+        id: id.clone(),
+        text: text.clone(),
+        x: x,
+        y: y,
+        width: vitro_basic.math.max_f32(width, 0.0),
+        height: vitro_basic.math.max_f32(height, 0.0),
+        text_style: vitro_basic.math.clamp_i32(text_style, TEXT_STYLE_LARGE_TITLE, TEXT_STYLE_CAPTION),
+        scale_override: 0.0,
+        font_family: 0,
+        align: TEXT_ALIGN_LEADING,
+        valign: TEXT_VALIGN_CENTER,
+        overflow: OVERFLOW_ELLIPSIS,
+        max_lines: 1,
+        line_spacing_px: 5.0,
+        padding_x: 0.0,
+        padding_y: 0.0,
+        corner_radius: 10.0,
+        tone: TONE_PRIMARY,
+        opacity: 1.0,
+        rtl: false,
+        disabled: false,
+        use_custom_color: false,
+        color_r: 0.96,
+        color_g: 0.96,
+        color_b: 0.98,
+    }
+}
+
+// Word-aware multi-line wrapper with optional tail ellipsis on the final allowed line.
+pub fn wrap_lines(
+    font_family: i32,
+    scale: f32,
+    text: str,
+    max_width: f32,
+    max_lines: i32,
+    ellipsis_last: bool,
+) -> Vec<str> {
+    let lines: Vec<str> = []
+    if text.len() == 0 {
+        return lines
+    }
+    let lim_lines = if max_lines <= 0 { 1 } else { max_lines }
+    if max_width <= 0.0 || lim_lines == 1 {
+        let single = if ellipsis_last && max_width > 0.0 {
+            vitro_basic.text.truncate_text_for(font_family, scale, text.clone(), max_width)
+        } else {
+            text.clone()
+        }
+        lines.push(single)
+        return lines
+    }
+
+    let n = text.len()
+    let pos: u64 = 0
+    let line_idx: i32 = 0
+
+    while pos < n && line_idx < lim_lines {
+        // Skip leading spaces on wrapped continuation lines
+        if line_idx > 0 {
+            while pos < n && text.byte(pos).to_i32() == 32 {
+                pos += 1
+            }
+        }
+        if pos >= n {
+            break
+        }
+
+        // Check for explicit newline first
+        let seg_end = pos
+        while seg_end < n && text.byte(seg_end).to_i32() != 10 {
+            seg_end += 1
+        }
+        let seg = text[pos..seg_end].clone()
+
+        // If this is the last allowed line, either truncate with ellipsis or keep segment
+        if line_idx == lim_lines - 1 {
+            let rem = text[pos..n].clone()
+            let line_str = if ellipsis_last {
+                vitro_basic.text.truncate_text_for(font_family, scale, rem, max_width)
+            } else {
+                seg
+            }
+            lines.push(line_str)
+            break
+        }
+
+        let seg_w = vitro_basic.text.measure_text_width_for(font_family, scale, seg.clone())
+        if seg_w <= max_width {
+            lines.push(seg)
+            pos = if seg_end < n { seg_end + 1 } else { n }
+            line_idx += 1
+        } else {
+            // Greedy word break within [pos..seg_end]
+            let k = (scale * 11.5) / 32.0
+            let acc: f32 = 0.0
+            let last_space: u64 = pos
+            let has_space = false
+            let cut: u64 = pos
+
+            for i in pos..seg_end {
+                let b = text.byte(i).to_i32()
+                let gw = vitro_basic.text.glyph_advance_base_for(font_family, b) * k
+                if acc + gw > max_width {
+                    break
+                }
+                acc += gw
+                cut = i + 1
+                if b == 32 {
+                    last_space = i
+                    has_space = true
+                }
+            }
+
+            let split_at = if has_space && last_space > pos {
+                last_space
+            } else if cut > pos {
+                cut
+            } else {
+                pos + 1
+            }
+
+            lines.push(text[pos..split_at].clone())
+            pos = if split_at < seg_end && text.byte(split_at).to_i32() == 32 {
+                split_at + 1
+            } else {
+                split_at
+            }
+            line_idx += 1
+        }
+    }
+
+    lines
+}
+
+pub fn resolve_lines(core: TextLabelCore) -> Vec<str> {
+    let (_, _, iw, _) = content_rect(core)
+    let sc = effective_scale(core)
+    if core.overflow == OVERFLOW_WRAP {
+        let lim = if core.max_lines > 1 { core.max_lines } else { 8 }
+        wrap_lines(core.font_family, sc, core.text.clone(), iw, lim, true)
+    } else if core.overflow == OVERFLOW_ELLIPSIS {
+        wrap_lines(core.font_family, sc, core.text.clone(), iw, 1, true)
+    } else {
+        wrap_lines(core.font_family, sc, core.text.clone(), iw, 1, false)
+    }
+}
+
+pub fn measure_intrinsic_size(core: TextLabelCore) -> (f32, f32) {
+    let sc = effective_scale(core)
+    let lines = resolve_lines(core)
+    let cap_h = vitro_basic.text.text_cap_height_for(core.font_family, sc)
+    if lines.len() == 0 {
+        return (core.padding_x * 2.0, cap_h + core.padding_y * 2.0)
+    }
+    let max_w: f32 = 0.0
+    for i in 0..lines.len() {
+        let lw = vitro_basic.text.measure_text_width_for(core.font_family, sc, lines[i].clone())
+        if lw > max_w {
+            max_w = lw
+        }
+    }
+    let n = lines.len().to_f32()
+    let total_h = cap_h * n + vitro_basic.math.max_f32(core.line_spacing_px, 0.0) * (n - 1.0)
+    (max_w + core.padding_x * 2.0, total_h + core.padding_y * 2.0)
+}
+
+pub fn resolve_line_x(content_x: f32, content_w: f32, line_w: f32, align: i32, rtl: bool) -> f32 {
+    let eff_align = if !rtl {
+        align
+    } else if align == TEXT_ALIGN_LEADING {
+        TEXT_ALIGN_TRAILING
+    } else if align == TEXT_ALIGN_TRAILING {
+        TEXT_ALIGN_LEADING
+    } else {
+        TEXT_ALIGN_CENTER
+    }
+    if eff_align == TEXT_ALIGN_CENTER {
+        content_x + (content_w - line_w) * 0.5
+    } else if eff_align == TEXT_ALIGN_TRAILING {
+        content_x + (content_w - line_w)
+    } else {
+        content_x
+    }
+}
+
+// Mode-agnostic foreground text renderer (VitroHost.set_ui_clip + draw_text only).
+pub fn draw_text_label_content(
+    core: TextLabelCore,
+    r: f32,
+    g: f32,
+    b: f32,
+    alpha: f32,
+    drop_shadow: bool,
+) needs { vitro_host.host.VitroHost } {
+    if core.text.len() == 0 {
+        return
+    }
+    let (ix, iy, iw, ih) = content_rect(core)
+    if iw <= 0.0 || ih <= 0.0 {
+        return
+    }
+
+    let sc = effective_scale(core)
+    let lines = resolve_lines(core)
+    let n = lines.len()
+    if n == 0 {
+        return
+    }
+
+    let cap_h = vitro_basic.text.text_cap_height_for(core.font_family, sc)
+    let opt_y = vitro_basic.text.text_optical_y_offset_for(core.font_family, sc)
+    let gap = vitro_basic.math.max_f32(core.line_spacing_px, 0.0)
+    let total_h = cap_h * n.to_f32() + gap * (n - 1).to_f32()
+
+    let start_y = if core.valign == TEXT_VALIGN_TOP {
+        iy
+    } else if core.valign == TEXT_VALIGN_BOTTOM {
+        iy + (ih - total_h)
+    } else {
+        iy + (ih - total_h) * 0.5
+    }
+
+    let eff_a = vitro_basic.math.clamp_f32(alpha * core.opacity, 0.0, 1.0)
+    vitro_host.host.VitroHost.set_ui_clip(ix, iy, iw, ih)
+
+    for i in 0..n {
+        let ln = lines[i].clone()
+        let lw = vitro_basic.text.measure_text_width_for(core.font_family, sc, ln.clone())
+        let lx = resolve_line_x(ix, iw, lw, core.align, core.rtl)
+        let ly = start_y + i.to_f32() * (cap_h + gap) + opt_y
+        if drop_shadow {
+            vitro_host.host.draw_text(lx, ly + 1.0, sc, ln.clone(), 0.0, 0.0, 0.0, eff_a * 0.28)
+        }
+        vitro_host.host.draw_text(lx, ly, sc, ln, r, g, b, eff_a)
+    }
+
+    vitro_host.host.VitroHost.clear_ui_clip()
+}
+
+// ============================================================================
+// Unit Tests (Blood VM: `blood test --engine vm`)
+// ============================================================================
+
+test "text_label_styles_and_alignment" {
+    let lbl = text_label_core_new("t1", "Hello Vitro", 10.0, 20.0, 200.0, 32.0, TEXT_STYLE_HEADLINE)
+    assert effective_scale(lbl) == 1.35
+    lbl.scale_override = 2.0
+    assert effective_scale(lbl) == 2.0
+
+    assert resolve_line_x(10.0, 200.0, 60.0, TEXT_ALIGN_LEADING, false) == 10.0
+    assert resolve_line_x(10.0, 200.0, 60.0, TEXT_ALIGN_CENTER, false) == 80.0
+    assert resolve_line_x(10.0, 200.0, 60.0, TEXT_ALIGN_TRAILING, false) == 150.0
+    // RTL flips leading/trailing
+    assert resolve_line_x(10.0, 200.0, 60.0, TEXT_ALIGN_LEADING, true) == 150.0
+    assert resolve_line_x(10.0, 200.0, 60.0, TEXT_ALIGN_TRAILING, true) == 10.0
+}
+
+test "text_label_wrapping_and_ellipsis" {
+    let lines = wrap_lines(0, 1.0, "Vitro layout containers and typography basics", 110.0, 3, true)
+    assert lines.len() >= 2
+    assert lines.len() <= 3
+
+    let single = wrap_lines(0, 1.0, "Very long label that must truncate cleanly", 80.0, 1, true)
+    assert single.len() == 1
+    assert single[0].len() < 42
+}

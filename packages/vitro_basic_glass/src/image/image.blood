@@ -1,0 +1,141 @@
+namespace vitro_basic_glass.image
+
+// GlassImage: Thin Liquid Glass renderer over vitro_basic.image_core.
+// Combines refractive Liquid Glass frame/bevel/rim + focus ring with clipped
+// aspect-fit image rendering from vitro_basic.image_core.
+
+pub struct GlassImageState {
+    pub core: vitro_basic.image_core.ImageCore,
+    pub cfg: vitro_basic_glass.material.GlassSurfaceConfig,
+    pub frame_enabled: bool,
+    pub frame_inset_px: f32,
+    pub appearance: vitro_basic_glass.material.GlassAppearanceEnv,
+}
+
+pub fn glass_image_new(
+    id: str,
+    source_path: str,
+    alt_text: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    corner_radius: f32,
+    content_mode: i32,
+) -> GlassImageState {
+    let core = vitro_basic.image_core.image_core_new(
+        id, source_path, alt_text, x, y, width, height, corner_radius, content_mode,
+    )
+    GlassImageState {
+        core: core,
+        cfg: vitro_basic_glass.material.default_glass_config(),
+        frame_enabled: true,
+        frame_inset_px: 4.0,
+        appearance: vitro_basic_glass.material.default_glass_env(),
+    }
+}
+
+pub fn update_glass_image_with_env(
+    mut s: GlassImageState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) -> bool {
+    s.appearance = env
+    vitro_basic.image_core.update_core(mut s.core, inp, ui_consumed, mcfg, env.reduce_motion)
+}
+
+pub fn update_glass_image(
+    mut s: GlassImageState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+) -> bool {
+    let env = s.appearance
+    update_glass_image_with_env(mut s, inp, ui_consumed, mcfg, env)
+}
+
+pub fn draw_glass_image_with_env(
+    s: GlassImageState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.registry.SceneRegistry,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    let (ew, eh) = vitro_basic.image_core.effective_size(s.core.width, s.core.height)
+    let eff_r = vitro_basic.image_core.resolve_radius(s.core)
+    vitro_basic.registry.register_node(mut reg, s.core.id, "GlassImage", s.core.x, s.core.y, ew, eh)
+
+    let hover_v = if s.core.interactive { s.core.hover_spring.value } else { 0.0 }
+    let press_v = if s.core.interactive { s.core.press_spring.value } else { 0.0 }
+    let focus_v = if s.core.interactive { s.core.focus_spring.value } else { 0.0 }
+    let motion_mult: f32 = if env.reduce_motion { 0.0 } else { 1.0 }
+    let lift_y = (0.0 - hover_v * 1.5) * motion_mult
+
+    let draw_x = s.core.x
+    let draw_y = s.core.y + lift_y
+    let hw = ew * 0.5
+    let hh = eh * 0.5
+
+    if s.frame_enabled {
+        let preset = match s.cfg.variant {
+            1 => vitro_basic_glass.material.MATERIAL_CLEAR,
+            2 => vitro_basic_glass.material.MATERIAL_PROMINENT,
+            3 => vitro_basic_glass.material.MATERIAL_CHROME,
+            _ => vitro_basic_glass.material.MATERIAL_REGULAR,
+        }
+        let mat = vitro_basic_glass.material.resolve_adaptive_material(
+            preset, s.cfg, mcfg.lens_refraction_gain, press_v, hover_v, focus_v, env,
+        )
+        let max_bevel = vitro_basic.math.min_f32(ew, eh) * 0.25
+        mat.bevel_width_px = vitro_basic.math.clamp_f32(mat.bevel_width_px, 4.0, max_bevel)
+        let is_sel: i32 = if reg.selected_id == s.core.id { 1 } else { 0 }
+        let dis_i: i32 = if s.core.disabled { 1 } else { 0 }
+        let pill = vitro_basic_glass.material.build_pill(
+            mat, draw_x + hw, draw_y + hh, hw, hh, eff_r,
+            press_v * motion_mult, hover_v * motion_mult, focus_v,
+            0.0, is_sel, dis_i,
+        )
+        vitro_host.host.VitroHost.push_pill(pill)
+    }
+
+    let inset = if s.frame_enabled { vitro_basic.math.clamp_f32(s.frame_inset_px, 0.0, 16.0) } else { 0.0 }
+    let ix = draw_x + inset
+    let iy = draw_y + inset
+    let iw = vitro_basic.math.max_f32(ew - inset * 2.0, 4.0)
+    let ih = vitro_basic.math.max_f32(eh - inset * 2.0, 4.0)
+    let ir = vitro_basic.geometry.concentric_inner_radius(eff_r, inset, 2.0)
+
+    let (fg_r, fg_g, fg_b) = vitro_basic_glass.material.adaptive_foreground_rgb(false, env)
+    let is_light = vitro_basic_glass.material.is_light_backdrop(env)
+    let alpha: f32 = if s.core.disabled { 0.48 } else { 1.0 }
+
+    vitro_basic.image_core.draw_image_content(
+        s.core, ix, iy, iw, ih, ir,
+        fg_r, fg_g, fg_b, is_light, alpha,
+    )
+
+    if s.frame_enabled {
+        let border_a: f32 = if env.increase_contrast { 0.85 } else { 0.28 }
+        let br: f32 = if is_light && env.increase_contrast { 0.05 } else { 1.0 }
+        let bg: f32 = if is_light && env.increase_contrast { 0.06 } else { 1.0 }
+        let bb: f32 = if is_light && env.increase_contrast { 0.09 } else { 1.0 }
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: draw_x, y: draw_y, w: ew, h: eh, radius: eff_r,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+            br: br, bg: bg, bb: bb, ba: border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    vitro_basic_glass.focus.push_focus_ring(draw_x, draw_y, ew, eh, eff_r, focus_v, false, env)
+}
+
+pub fn draw_glass_image(
+    s: GlassImageState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.registry.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_glass_image_with_env(s, mcfg, mut reg, s.appearance)
+}

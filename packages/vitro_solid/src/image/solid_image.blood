@@ -1,0 +1,122 @@
+namespace vitro_solid.solid_image
+
+// SolidImage: Thin Sequoia / iOS 18 opaque renderer over vitro_basic.image_core.
+// Renders opaque card frame, hairline border, elevation shadow, clipped aspect-fit
+// image content, and focus ring using push_rect + draw_text only (zero Glass, zero push_pill).
+
+pub struct SolidImageState {
+    pub core: vitro_basic.image_core.ImageCore,
+    pub cfg: vitro_solid.solid_image_meta.SolidImageConfig,
+    pub frame_enabled: bool,
+    pub frame_inset_px: f32,
+    pub appearance: vitro_solid.solid_material.SolidAppearanceEnv,
+}
+
+pub fn solid_image_new(
+    id: str,
+    source_path: str,
+    alt_text: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    corner_radius: f32,
+    content_mode: i32,
+) -> SolidImageState {
+    let core = vitro_basic.image_core.image_core_new(
+        id, source_path, alt_text, x, y, width, height, corner_radius, content_mode,
+    )
+    SolidImageState {
+        core: core,
+        cfg: vitro_solid.solid_image_meta.default_solid_image_config(),
+        frame_enabled: true,
+        frame_inset_px: 3.0,
+        appearance: vitro_solid.solid_material.default_solid_env(),
+    }
+}
+
+pub fn update_solid_image_with_env(
+    mut s: SolidImageState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) -> bool {
+    s.appearance = env
+    vitro_basic.image_core.update_core(mut s.core, inp, ui_consumed, mcfg, env.reduce_motion)
+}
+
+pub fn update_solid_image(
+    mut s: SolidImageState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+) -> bool {
+    let env = s.appearance
+    update_solid_image_with_env(mut s, inp, ui_consumed, mcfg, env)
+}
+
+pub fn draw_solid_image_with_env(
+    s: SolidImageState,
+    mut reg: vitro_basic.registry.SceneRegistry,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    let (ew, eh) = vitro_basic.image_core.effective_size(s.core.width, s.core.height)
+    let eff_r = vitro_basic.image_core.resolve_radius(s.core)
+    vitro_basic.registry.register_node(mut reg, s.core.id, "SolidImage", s.core.x, s.core.y, ew, eh)
+
+    let hover_v = if s.core.interactive { s.core.hover_spring.value } else { 0.0 }
+    let press_v = if s.core.interactive { s.core.press_spring.value } else { 0.0 }
+    let focus_v = if s.core.interactive { s.core.focus_spring.value } else { 0.0 }
+    let motion_mult: f32 = if env.reduce_motion { 0.0 } else { 1.0 }
+    let lift_y = (0.0 - hover_v * 1.2 + press_v * 0.8) * motion_mult
+
+    let draw_x = s.core.x
+    let draw_y = s.core.y + lift_y
+
+    let tokens = vitro_solid.solid_surface.resolve_solid_surface_tokens(
+        s.cfg.variant, env, s.core.disabled,
+        false, 0.0, 0.0, 0.0,
+        false, 0.0, 0.0, 0.0,
+        s.cfg.border_width_px, s.cfg.border_opacity,
+        false, 1.0, 1.0, 1.0,
+        0.06, 0.04, 0.10,
+    )
+
+    if s.frame_enabled {
+        if s.cfg.shadow_enabled && tokens.has_shadow {
+            vitro_solid.solid_material.push_solid_shadow(
+                draw_x, draw_y, ew, eh, eff_r,
+                hover_v * motion_mult, press_v * motion_mult, s.core.disabled, env,
+            )
+        }
+        vitro_solid.solid_material.push_solid_body(
+            tokens, draw_x, draw_y, ew, eh, eff_r,
+            hover_v, press_v, s.core.disabled,
+        )
+    }
+
+    let inset = if s.frame_enabled { vitro_basic.math.clamp_f32(s.frame_inset_px, 0.0, 16.0) } else { 0.0 }
+    let ix = draw_x + inset
+    let iy = draw_y + inset
+    let iw = vitro_basic.math.max_f32(ew - inset * 2.0, 4.0)
+    let ih = vitro_basic.math.max_f32(eh - inset * 2.0, 4.0)
+    let ir = vitro_basic.geometry.concentric_inner_radius(eff_r, inset, 2.0)
+
+    let is_light = vitro_solid.solid_material.is_light_appearance(env)
+    let alpha: f32 = if s.core.disabled { 0.48 } else { 1.0 }
+
+    vitro_basic.image_core.draw_image_content(
+        s.core, ix, iy, iw, ih, ir,
+        tokens.fg_r, tokens.fg_g, tokens.fg_b, is_light, alpha,
+    )
+
+    vitro_solid.solid_material.push_solid_focus_ring(draw_x, draw_y, ew, eh, eff_r, focus_v, false, env)
+}
+
+pub fn draw_solid_image(
+    s: SolidImageState,
+    mut reg: vitro_basic.registry.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_solid_image_with_env(s, mut reg, s.appearance)
+}

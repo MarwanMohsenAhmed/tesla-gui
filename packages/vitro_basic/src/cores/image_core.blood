@@ -1,0 +1,565 @@
+namespace vitro_basic.image_core
+
+// Headless material-agnostic Image core (Neon Brief 95 — Missing Basics).
+// Handles aspect-ratio content fit math (Contain, Cover, Fill, None, ScaleDown),
+// 2D alignment, shape radii (RoundedRect, Capsule, Circle), load state lifecycle
+// (Empty, Loading, Ready, Error), interactive press/hover/focus springs, and
+// clipped procedural/preview rendering via VitroHost.push_rect + draw_text.
+//
+// Shared by GlassImage (vitro_basic_glass.image) and SolidImage (vitro_solid.solid_image).
+// Zero Glass or Solid material dependencies; zero VitroHost.push_pill calls.
+
+// --- Content Fit Modes ---
+pub const FIT_CONTAIN: i32 = 0
+pub const FIT_COVER: i32 = 1
+pub const FIT_FILL: i32 = 2
+pub const FIT_NONE: i32 = 3
+pub const FIT_SCALE_DOWN: i32 = 4
+
+// --- Shape Kinds ---
+pub const SHAPE_ROUNDED_RECT: i32 = 0
+pub const SHAPE_CAPSULE: i32 = 1
+pub const SHAPE_CIRCLE: i32 = 2
+
+// --- Load States ---
+pub const IMAGE_STATE_EMPTY: i32 = 0
+pub const IMAGE_STATE_LOADING: i32 = 1
+pub const IMAGE_STATE_READY: i32 = 2
+pub const IMAGE_STATE_ERROR: i32 = 3
+
+// --- Built-in Procedural Artwork / Preview Modes ---
+pub const ARTWORK_LANDSCAPE: i32 = 0
+pub const ARTWORK_GRADIENT: i32 = 1
+pub const ARTWORK_AVATAR: i32 = 2
+pub const ARTWORK_CHECKER: i32 = 3
+
+pub const MIN_IMAGE_DIM_PX: f32 = 24.0
+pub const MIN_HIT_TARGET_PX: f32 = 44.0
+
+pub struct ImageCore {
+    pub id: str,
+    pub source_path: str,
+    pub alt_text: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub intrinsic_width: f32,
+    pub intrinsic_height: f32,
+    pub corner_radius: f32,
+    pub shape_kind: i32,
+    pub content_mode: i32,
+    pub align_x: f32,
+    pub align_y: f32,
+    pub opacity: f32,
+    pub load_state: i32,
+    pub artwork_kind: i32,
+    pub use_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub tint_alpha: f32,
+    pub accent_r: f32,
+    pub accent_g: f32,
+    pub accent_b: f32,
+    pub clip_to_bounds: bool,
+    pub show_alt_badge: bool,
+    pub font_family: i32,
+    pub interactive: bool,
+    pub disabled: bool,
+    pub hovered: bool,
+    pub pressed: bool,
+    pub focused: bool,
+    pub pointer_down: bool,
+    pub hover_spring: vitro_basic.spring.Spring1D,
+    pub press_spring: vitro_basic.spring.Spring1D,
+    pub focus_spring: vitro_basic.spring.Spring1D,
+    pub loading_phase: f32,
+    pub prev_loading_phase: f32,
+    pub click_count: i64,
+}
+
+pub fn content_mode_name(mode: i32) -> str {
+    match mode {
+        0 => "Contain",
+        1 => "Cover",
+        2 => "Fill",
+        3 => "None",
+        4 => "ScaleDown",
+        _ => "Contain",
+    }
+}
+
+pub fn effective_size(width: f32, height: f32) -> (f32, f32) {
+    (
+        vitro_basic.math.max_f32(width, MIN_IMAGE_DIM_PX),
+        vitro_basic.math.max_f32(height, MIN_IMAGE_DIM_PX),
+    )
+}
+
+pub fn effective_radius(width: f32, height: f32, corner_radius: f32) -> f32 {
+    let (ew, eh) = effective_size(width, height)
+    let max_r = vitro_basic.math.min_f32(ew, eh) * 0.5
+    vitro_basic.math.clamp_f32(corner_radius, 0.0, max_r)
+}
+
+pub fn resolve_radius(core: ImageCore) -> f32 {
+    let (ew, eh) = effective_size(core.width, core.height)
+    let max_r = vitro_basic.math.min_f32(ew, eh) * 0.5
+    if core.shape_kind == SHAPE_CAPSULE || core.shape_kind == SHAPE_CIRCLE {
+        max_r
+    } else {
+        vitro_basic.math.clamp_f32(core.corner_radius, 0.0, max_r)
+    }
+}
+
+// Computes the destination rect (dx, dy, dw, dh) for the image inside (bx, by, bw, bh)
+// according to content_mode (Contain, Cover, Fill, None, ScaleDown) and align_x/align_y.
+pub fn resolve_content_rect_in(
+    bx: f32,
+    by: f32,
+    bw: f32,
+    bh: f32,
+    intrinsic_w: f32,
+    intrinsic_h: f32,
+    content_mode: i32,
+    align_x: f32,
+    align_y: f32,
+) -> (f32, f32, f32, f32) {
+    if bw <= 0.0 || bh <= 0.0 {
+        return (bx, by, 0.0, 0.0)
+    }
+    let iw = if intrinsic_w > 0.0 { intrinsic_w } else { bw }
+    let ih = if intrinsic_h > 0.0 { intrinsic_h } else { bh }
+    let ax = vitro_basic.math.clamp_f32(align_x, 0.0, 1.0)
+    let ay = vitro_basic.math.clamp_f32(align_y, 0.0, 1.0)
+
+    if content_mode == FIT_FILL {
+        return (bx, by, bw, bh)
+    }
+    if content_mode == FIT_NONE {
+        let dx = bx + (bw - iw) * ax
+        let dy = by + (bh - ih) * ay
+        return (dx, dy, iw, ih)
+    }
+
+    let sx = bw / iw
+    let sy = bh / ih
+    let scale = if content_mode == FIT_COVER {
+        vitro_basic.math.max_f32(sx, sy)
+    } else if content_mode == FIT_SCALE_DOWN {
+        vitro_basic.math.min_f32(1.0, vitro_basic.math.min_f32(sx, sy))
+    } else {
+        // FIT_CONTAIN
+        vitro_basic.math.min_f32(sx, sy)
+    }
+
+    let dw = iw * scale
+    let dh = ih * scale
+    let dx = bx + (bw - dw) * ax
+    let dy = by + (bh - dh) * ay
+    (dx, dy, dw, dh)
+}
+
+pub fn resolve_content_rect(core: ImageCore) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_size(core.width, core.height)
+    resolve_content_rect_in(
+        core.x, core.y, ew, eh,
+        core.intrinsic_width, core.intrinsic_height,
+        core.content_mode, core.align_x, core.align_y,
+    )
+}
+
+pub fn hit_bounds(core: ImageCore) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_size(core.width, core.height)
+    let cx = core.x + ew * 0.5
+    let cy = core.y + eh * 0.5
+    let hw = vitro_basic.math.max_f32(ew, MIN_HIT_TARGET_PX) * 0.5
+    let hh = vitro_basic.math.max_f32(eh, MIN_HIT_TARGET_PX) * 0.5
+    (cx - hw, cy - hh, hw * 2.0, hh * 2.0)
+}
+
+pub fn hit_test(core: ImageCore, px: f32, py: f32) -> bool {
+    let (hx, hy, hw, hh) = hit_bounds(core)
+    vitro_basic.registry.point_in_rect(px, py, hx, hy, hw, hh)
+}
+
+pub fn is_animating(core: ImageCore) -> bool {
+    if core.load_state == IMAGE_STATE_LOADING { return true }
+    if vitro_basic.spring.is_moving(core.hover_spring) { return true }
+    if vitro_basic.spring.is_moving(core.press_spring) { return true }
+    if vitro_basic.spring.is_moving(core.focus_spring) { return true }
+    false
+}
+
+pub fn needs_redraw(core: ImageCore) -> bool {
+    if vitro_basic.spring.is_moving(core.hover_spring) { return true }
+    if vitro_basic.spring.is_moving(core.press_spring) { return true }
+    if vitro_basic.spring.is_moving(core.focus_spring) { return true }
+    if core.load_state == IMAGE_STATE_LOADING && vitro_basic.surface_core.loading_tick_changed(core.prev_loading_phase, core.loading_phase) {
+        return true
+    }
+    false
+}
+
+pub fn damage_rect(core: ImageCore) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_size(core.width, core.height)
+    vitro_basic.geometry.damage_rect_expand(core.x, core.y, ew, eh, 12.0)
+}
+
+pub fn image_core_new(
+    id: str,
+    source_path: str,
+    alt_text: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    corner_radius: f32,
+    content_mode: i32,
+) -> ImageCore {
+    let (ew, eh) = effective_size(width, height)
+    let eff_r = effective_radius(ew, eh, corner_radius)
+    ImageCore {
+        id: id.clone(),
+        source_path: source_path.clone(),
+        alt_text: alt_text.clone(),
+        x: x,
+        y: y,
+        width: ew,
+        height: eh,
+        intrinsic_width: 1600.0,
+        intrinsic_height: 1000.0,
+        corner_radius: eff_r,
+        shape_kind: SHAPE_ROUNDED_RECT,
+        content_mode: vitro_basic.math.clamp_i32(content_mode, FIT_CONTAIN, FIT_SCALE_DOWN),
+        align_x: 0.5,
+        align_y: 0.5,
+        opacity: 1.0,
+        load_state: IMAGE_STATE_READY,
+        artwork_kind: ARTWORK_LANDSCAPE,
+        use_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.52,
+        tint_b: 1.00,
+        tint_alpha: 0.25,
+        accent_r: 0.18,
+        accent_g: 0.54,
+        accent_b: 0.96,
+        clip_to_bounds: true,
+        show_alt_badge: false,
+        font_family: 0,
+        interactive: false,
+        disabled: false,
+        hovered: false,
+        pressed: false,
+        focused: false,
+        pointer_down: false,
+        hover_spring: vitro_basic.spring.preset_hover_lift(0.0),
+        press_spring: vitro_basic.spring.preset_glass_interactive_press(0.0),
+        focus_spring: vitro_basic.spring.preset_focus_ring(0.0),
+        loading_phase: 0.0,
+        prev_loading_phase: 0.0,
+        click_count: 0,
+    }
+}
+
+// Optional filesystem probe: updates load_state based on whether source_path exists on disk.
+pub fn probe_source_file(mut core: ImageCore) -> bool needs { vitro_host.host.VitroHost } {
+    if core.source_path.len() == 0 {
+        core.load_state = IMAGE_STATE_EMPTY
+        return false
+    }
+    let ok = vitro_host.host.host_file_exists(core.source_path.clone())
+    core.load_state = if ok { IMAGE_STATE_READY } else { IMAGE_STATE_ERROR }
+    ok
+}
+
+pub fn update_core(
+    mut core: ImageCore,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    reduce_motion: bool,
+) -> bool {
+    let resp_scale = vitro_basic.math.clamp_f32(mcfg.lens_expand_response / 0.22, 0.55, 1.65)
+    let hover_dur = vitro_basic.math.clamp_f32(0.24 * resp_scale, 0.12, 0.42)
+    let press_dur = vitro_basic.math.clamp_f32(0.20 * resp_scale, 0.10, 0.34)
+    let press_bounce = vitro_basic.math.clamp_f32(1.0 - mcfg.lens_expand_damping * 0.94, 0.05, 0.45)
+
+    vitro_basic.spring.retune_accessible(mut core.hover_spring, hover_dur, 0.15, reduce_motion)
+    vitro_basic.spring.retune_accessible(mut core.press_spring, press_dur, press_bounce, reduce_motion)
+    vitro_basic.spring.retune_accessible(mut core.focus_spring, 0.26, 0.0, reduce_motion)
+
+    let activated = false
+    let can_interact = core.interactive && !core.disabled && core.load_state != IMAGE_STATE_LOADING
+
+    if !can_interact {
+        core.hovered = false
+        core.pressed = false
+        core.pointer_down = false
+        if core.disabled || !core.interactive {
+            core.focused = false
+        }
+    } else {
+        let inside = !ui_consumed && hit_test(core, inp.mouse_x, inp.mouse_y)
+        core.hovered = inside
+
+        if inp.key_escape != 0 && core.pointer_down {
+            core.pointer_down = false
+            core.pressed = false
+        } else {
+            if inside && inp.mouse_just_pressed != 0 {
+                core.pointer_down = true
+                core.pressed = true
+            }
+            if core.pointer_down && inp.mouse_down != 0 {
+                core.pressed = inside
+            }
+            if core.pointer_down && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+                core.pointer_down = false
+                core.pressed = false
+                if inside {
+                    core.click_count += 1
+                    activated = true
+                }
+            }
+        }
+
+        if core.focused && (inp.key_activate != 0 || inp.key_enter != 0) {
+            core.click_count += 1
+            activated = true
+            let impulse: f32 = if reduce_motion { 4.0 } else { 14.0 }
+            vitro_basic.spring.retarget_with_velocity(mut core.press_spring, 0.0, impulse)
+        }
+    }
+
+    let target_hover: f32 = if core.hovered && can_interact { 1.0 } else { 0.0 }
+    let target_press: f32 = if core.pressed && can_interact { 1.0 } else { 0.0 }
+    let target_focus: f32 = if core.focused && core.interactive && !core.disabled { 1.0 } else { 0.0 }
+
+    vitro_basic.spring.retarget(mut core.hover_spring, target_hover)
+    vitro_basic.spring.retarget(mut core.press_spring, target_press)
+    vitro_basic.spring.retarget(mut core.focus_spring, target_focus)
+
+    vitro_basic.spring.step(mut core.hover_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut core.press_spring, inp.dt_sec)
+    vitro_basic.spring.step(mut core.focus_spring, inp.dt_sec)
+
+    core.prev_loading_phase = core.loading_phase
+    if core.load_state == IMAGE_STATE_LOADING {
+        core.loading_phase = core.loading_phase + inp.dt_sec * 5.2
+        if core.loading_phase > 62.83185 {
+            core.loading_phase = core.loading_phase - 62.83185
+        }
+    } else {
+        core.loading_phase = 0.0
+    }
+
+    activated
+}
+
+// --- Mode-Agnostic Clipped Image Content Renderer (VitroHost.push_rect + draw_text only) ---
+
+fn draw_artwork_landscape(
+    dx: f32, dy: f32, dw: f32, dh: f32, rad: f32,
+    ar: f32, ag: f32, ab: f32, alpha: f32,
+) needs { vitro_host.host.VitroHost } {
+    // Deep sky base
+    vitro_basic.icons.push_icon_rect(dx, dy, dw, dh, rad, ar * 0.34, ag * 0.44, ab * 0.68, alpha)
+    // Mid horizon glow band
+    let band_h = dh * 0.42
+    vitro_basic.icons.push_icon_rect(dx, dy + dh * 0.30, dw, band_h, 0.0, ar * 0.72, ag * 0.78, ab * 0.96, alpha * 0.75)
+    // Warm sunlit horizon strip
+    vitro_basic.icons.push_icon_rect(dx, dy + dh * 0.52, dw, dh * 0.22, 0.0, 0.96, 0.66, 0.46, alpha * 0.55)
+    // Sun / moon disc
+    let sun_sz = vitro_basic.math.clamp_f32(vitro_basic.math.min_f32(dw, dh) * 0.22, 10.0, 44.0)
+    vitro_basic.icons.push_icon_rect(
+        dx + dw * 0.68 - sun_sz * 0.5,
+        dy + dh * 0.28 - sun_sz * 0.5,
+        sun_sz, sun_sz, sun_sz * 0.5,
+        1.00, 0.92, 0.76, alpha * 0.94,
+    )
+    // Distant ridge
+    vitro_basic.icons.push_icon_rect(dx - dw * 0.06, dy + dh * 0.60, dw * 0.72, dh * 0.44, dh * 0.18, ar * 0.24, ag * 0.30, ab * 0.44, alpha * 0.92)
+    // Foreground ridge
+    vitro_basic.icons.push_icon_rect(dx + dw * 0.32, dy + dh * 0.66, dw * 0.76, dh * 0.40, dh * 0.16, ar * 0.14, ag * 0.19, ab * 0.28, alpha * 0.96)
+    // Water foreground band
+    vitro_basic.icons.push_icon_rect(dx, dy + dh * 0.80, dw, dh * 0.22, 0.0, ar * 0.10, ag * 0.16, ab * 0.26, alpha * 0.92)
+}
+
+fn draw_artwork_gradient(
+    dx: f32, dy: f32, dw: f32, dh: f32, rad: f32,
+    ar: f32, ag: f32, ab: f32, alpha: f32,
+) needs { vitro_host.host.VitroHost } {
+    vitro_basic.icons.push_icon_rect(dx, dy, dw, dh, rad, ar * 0.42, ag * 0.34, ab * 0.72, alpha)
+    let bands: i32 = 5
+    let bh = dh / bands.to_f32()
+    for i in 0..bands {
+        let t = i.to_f32() / (bands - 1).to_f32()
+        let rr = vitro_basic.math.clamp_f32(ar * (0.40 + 0.55 * t) + 0.16 * (1.0 - t), 0.0, 1.0)
+        let gg = vitro_basic.math.clamp_f32(ag * (0.35 + 0.50 * t) + 0.10 * t, 0.0, 1.0)
+        let bb = vitro_basic.math.clamp_f32(ab * (0.95 - 0.35 * t) + 0.12 * t, 0.0, 1.0)
+        vitro_basic.icons.push_icon_rect(dx, dy + i.to_f32() * bh, dw, bh + 1.0, 0.0, rr, gg, bb, alpha * 0.86)
+    }
+    let orb = vitro_basic.math.min_f32(dw, dh) * 0.48
+    vitro_basic.icons.push_icon_rect(
+        dx + dw * 0.18, dy + dh * 0.14, orb, orb, orb * 0.5,
+        1.0, 0.92, 0.98, alpha * 0.22,
+    )
+}
+
+fn draw_artwork_avatar(
+    dx: f32, dy: f32, dw: f32, dh: f32, rad: f32,
+    ar: f32, ag: f32, ab: f32, alpha: f32,
+) needs { vitro_host.host.VitroHost } {
+    vitro_basic.icons.push_icon_rect(dx, dy, dw, dh, rad, ar * 0.28, ag * 0.38, ab * 0.58, alpha)
+    let m = vitro_basic.math.min_f32(dw, dh)
+    let head = m * 0.34
+    let cx = dx + dw * 0.5
+    let head_y = dy + dh * 0.22
+    // Head circle
+    vitro_basic.icons.push_icon_rect(cx - head * 0.5, head_y, head, head, head * 0.5, 0.94, 0.96, 1.00, alpha * 0.92)
+    // Shoulders capsule
+    let sh_w = m * 0.64
+    let sh_h = m * 0.34
+    vitro_basic.icons.push_icon_rect(cx - sh_w * 0.5, dy + dh * 0.60, sh_w, sh_h, sh_h * 0.5, 0.90, 0.94, 1.00, alpha * 0.86)
+}
+
+fn draw_artwork_checker(
+    dx: f32, dy: f32, dw: f32, dh: f32, rad: f32,
+    is_light: bool, alpha: f32,
+) needs { vitro_host.host.VitroHost } {
+    let c0: f32 = if is_light { 0.90 } else { 0.18 }
+    let c1: f32 = if is_light { 0.78 } else { 0.28 }
+    vitro_basic.icons.push_icon_rect(dx, dy, dw, dh, rad, c0, c0, c0 + 0.02, alpha)
+    let cell: f32 = 16.0
+    let cols = vitro_basic.math.clamp_i32((dw / cell).to_i64().to_i32() + 1, 1, 12)
+    let rows = vitro_basic.math.clamp_i32((dh / cell).to_i64().to_i32() + 1, 1, 12)
+    for r in 0..rows {
+        for c in 0..cols {
+            if (r + c) % 2 == 1 {
+                vitro_basic.icons.push_icon_rect(
+                    dx + c.to_f32() * cell,
+                    dy + r.to_f32() * cell,
+                    cell, cell, 0.0,
+                    c1, c1, c1 + 0.02, alpha,
+                )
+            }
+        }
+    }
+}
+
+pub fn draw_image_content(
+    core: ImageCore,
+    draw_x: f32,
+    draw_y: f32,
+    draw_w: f32,
+    draw_h: f32,
+    eff_r: f32,
+    fg_r: f32,
+    fg_g: f32,
+    fg_b: f32,
+    is_light: bool,
+    alpha: f32,
+) needs { vitro_host.host.VitroHost } {
+    let eff_a = vitro_basic.math.clamp_f32(alpha * core.opacity, 0.0, 1.0)
+    if core.clip_to_bounds {
+        vitro_host.host.VitroHost.set_ui_clip(draw_x, draw_y, draw_w, draw_h)
+    }
+
+    if core.load_state == IMAGE_STATE_LOADING {
+        let spin_r = vitro_basic.math.clamp_f32(vitro_basic.math.min_f32(draw_w, draw_h) * 0.14, 6.0, 12.0)
+        vitro_basic.surface_core.draw_surface_spinner(
+            draw_x + draw_w * 0.5,
+            draw_y + draw_h * 0.5,
+            spin_r,
+            core.loading_phase,
+            fg_r, fg_g, fg_b, eff_a * 0.85,
+        )
+    } else if core.load_state == IMAGE_STATE_ERROR || core.load_state == IMAGE_STATE_EMPTY {
+        let msg = if core.alt_text.len() > 0 {
+            core.alt_text.clone()
+        } else if core.load_state == IMAGE_STATE_ERROR {
+            "Image unavailable"
+        } else {
+            "No image"
+        }
+        let disp = vitro_basic.text.truncate_text_for(core.font_family, 0.92, msg, draw_w - 16.0)
+        vitro_basic.text.draw_label_centered(draw_x, draw_y, draw_w, draw_h, core.font_family, 0.92, disp, fg_r, fg_g, fg_b, eff_a * 0.65)
+    } else {
+        let (cx, cy, cw, ch) = resolve_content_rect_in(
+            draw_x, draw_y, draw_w, draw_h,
+            core.intrinsic_width, core.intrinsic_height,
+            core.content_mode, core.align_x, core.align_y,
+        )
+        let inner_r = vitro_basic.math.min_f32(eff_r, vitro_basic.math.min_f32(cw, ch) * 0.5)
+        if core.artwork_kind == ARTWORK_GRADIENT {
+            draw_artwork_gradient(cx, cy, cw, ch, inner_r, core.accent_r, core.accent_g, core.accent_b, eff_a)
+        } else if core.artwork_kind == ARTWORK_AVATAR {
+            draw_artwork_avatar(cx, cy, cw, ch, inner_r, core.accent_r, core.accent_g, core.accent_b, eff_a)
+        } else if core.artwork_kind == ARTWORK_CHECKER {
+            draw_artwork_checker(cx, cy, cw, ch, inner_r, is_light, eff_a)
+        } else {
+            draw_artwork_landscape(cx, cy, cw, ch, inner_r, core.accent_r, core.accent_g, core.accent_b, eff_a)
+        }
+
+        if core.use_tint && core.tint_alpha > 0.005 {
+            vitro_basic.icons.push_icon_rect(
+                cx, cy, cw, ch, inner_r,
+                core.tint_r, core.tint_g, core.tint_b, eff_a * core.tint_alpha,
+            )
+        }
+
+        if core.show_alt_badge && core.alt_text.len() > 0 && draw_w >= 80.0 && draw_h >= 48.0 {
+            let badge_h: f32 = 22.0
+            let disp = vitro_basic.text.truncate_text_for(core.font_family, 0.80, core.alt_text.clone(), draw_w - 24.0)
+            let tw = vitro_basic.text.measure_text_width_for(core.font_family, 0.80, disp.clone())
+            let bw = vitro_basic.math.min_f32(tw + 16.0, draw_w - 16.0)
+            let bx = draw_x + 8.0
+            let by = draw_y + draw_h - badge_h - 8.0
+            vitro_basic.icons.push_icon_rect(bx, by, bw, badge_h, 7.0, 0.04, 0.05, 0.08, 0.64 * eff_a)
+            vitro_basic.text.draw_label_centered(bx, by, bw, badge_h, core.font_family, 0.80, disp, 0.96, 0.97, 1.0, 0.95 * eff_a)
+        }
+    }
+
+    if core.clip_to_bounds {
+        vitro_host.host.VitroHost.clear_ui_clip()
+    }
+}
+
+// ============================================================================
+// Unit Tests (Blood VM: `blood test --engine vm`)
+// ============================================================================
+
+test "image_content_fit_modes" {
+    // 200x100 intrinsic inside 100x100 square box
+    let (cx, cy, cw, ch) = resolve_content_rect_in(0.0, 0.0, 100.0, 100.0, 200.0, 100.0, FIT_CONTAIN, 0.5, 0.5)
+    assert cw == 100.0
+    assert ch == 50.0
+    assert cx == 0.0
+    assert cy == 25.0
+
+    let (vx, vy, vw, vh) = resolve_content_rect_in(0.0, 0.0, 100.0, 100.0, 200.0, 100.0, FIT_COVER, 0.5, 0.5)
+    assert vw == 200.0
+    assert vh == 100.0
+    assert vx == -50.0
+    assert vy == 0.0
+
+    let (fx, fy, fw, fh) = resolve_content_rect_in(10.0, 20.0, 100.0, 100.0, 200.0, 100.0, FIT_FILL, 0.5, 0.5)
+    assert fx == 10.0
+    assert fy == 20.0
+    assert fw == 100.0
+    assert fh == 100.0
+
+    let (_, _, sw, sh) = resolve_content_rect_in(0.0, 0.0, 300.0, 300.0, 80.0, 40.0, FIT_SCALE_DOWN, 0.5, 0.5)
+    assert sw == 80.0
+    assert sh == 40.0
+}
+
+test "image_shape_radius" {
+    let img = image_core_new("img1", "hero.png", "Hero", 0.0, 0.0, 96.0, 96.0, 14.0, FIT_COVER)
+    assert resolve_radius(img) == 14.0
+    img.shape_kind = SHAPE_CIRCLE
+    assert resolve_radius(img) == 48.0
+}

@@ -1,0 +1,105 @@
+namespace vitro_solid.solid_text_label
+
+// SolidTextLabel: Thin Sequoia / iOS 18 opaque renderer over vitro_basic.text_label_core.
+// Resolves adaptive Dark/Light Sequoia semantic ink colors and optional opaque pill chip.
+// Zero Glass imports; zero VitroHost.push_pill calls.
+
+pub struct SolidTextLabelState {
+    pub core: vitro_basic.text_label_core.TextLabelCore,
+    pub cfg: vitro_solid.solid_text_label_meta.SolidTextLabelConfig,
+    pub chip_backdrop: bool,
+    pub appearance: vitro_solid.solid_material.SolidAppearanceEnv,
+}
+
+pub fn solid_text_label_new(
+    id: str,
+    text: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    text_style: i32,
+) -> SolidTextLabelState {
+    let core = vitro_basic.text_label_core.text_label_core_new(id, text, x, y, width, height, text_style)
+    SolidTextLabelState {
+        core: core,
+        cfg: vitro_solid.solid_text_label_meta.default_solid_text_label_config(),
+        chip_backdrop: false,
+        appearance: vitro_solid.solid_material.default_solid_env(),
+    }
+}
+
+pub fn solid_text_label_measure(s: SolidTextLabelState) -> (f32, f32) {
+    vitro_basic.text_label_core.measure_intrinsic_size(s.core)
+}
+
+fn resolve_solid_ink(
+    core: vitro_basic.text_label_core.TextLabelCore,
+    on_prominent: bool,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) -> (f32, f32, f32, f32) {
+    let base_a: f32 = if core.disabled { 0.44 } else { 0.98 }
+    if core.use_custom_color {
+        return (core.color_r, core.color_g, core.color_b, base_a)
+    }
+    if on_prominent {
+        return (1.0, 1.0, 1.0, base_a)
+    }
+    if core.tone == vitro_basic.text_label_core.TONE_SECONDARY {
+        let (r, g, b) = vitro_solid.solid_material.solid_secondary_foreground_rgb(env)
+        return (r, g, b, base_a * 0.88)
+    }
+    if core.tone == vitro_basic.text_label_core.TONE_TERTIARY {
+        let (r, g, b) = vitro_solid.solid_material.solid_secondary_foreground_rgb(env)
+        return (r, g, b, base_a * 0.64)
+    }
+    if core.tone == vitro_basic.text_label_core.TONE_ACCENT {
+        let (r, g, b) = vitro_solid.solid_material.system_accent_rgb(env)
+        return (r, g, b, base_a)
+    }
+    if core.tone == vitro_basic.text_label_core.TONE_DESTRUCTIVE {
+        let (r, g, b) = vitro_solid.solid_material.system_destructive_rgb(env)
+        return (r, g, b, base_a)
+    }
+    if core.tone == vitro_basic.text_label_core.TONE_SUCCESS {
+        let (r, g, b) = vitro_solid.solid_material.system_green_rgb(env)
+        return (r, g, b, base_a)
+    }
+    let (r, g, b) = vitro_solid.solid_material.solid_foreground_rgb(env)
+    (r, g, b, base_a)
+}
+
+pub fn draw_solid_text_label_with_env(
+    s: SolidTextLabelState,
+    mut reg: vitro_basic.registry.SceneRegistry,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    vitro_basic.registry.register_node(mut reg, s.core.id, "SolidTextLabel", s.core.x, s.core.y, s.core.width, s.core.height)
+
+    let on_prominent = s.chip_backdrop && s.cfg.chip_variant == vitro_solid.solid_material.SOLID_SURFACE_PROMINENT
+    if s.chip_backdrop && s.core.width > 0.0 && s.core.height > 0.0 {
+        let eff_r = vitro_basic.math.clamp_f32(s.core.corner_radius, 0.0, vitro_basic.math.min_f32(s.core.width, s.core.height) * 0.5)
+        let tokens = vitro_solid.solid_surface.resolve_solid_surface_tokens(
+            s.cfg.chip_variant, env, s.core.disabled,
+            false, 0.0, 0.0, 0.0,
+            false, 0.0, 0.0, 0.0,
+            1.0, s.cfg.border_opacity,
+            false, 1.0, 1.0, 1.0,
+            0.06, 0.0, 0.0,
+        )
+        vitro_solid.solid_material.push_solid_body(
+            tokens, s.core.x, s.core.y, s.core.width, s.core.height, eff_r,
+            0.0, 0.0, s.core.disabled,
+        )
+    }
+
+    let (fg_r, fg_g, fg_b, fg_a) = resolve_solid_ink(s.core, on_prominent, env)
+    vitro_basic.text_label_core.draw_text_label_content(s.core, fg_r, fg_g, fg_b, fg_a, false)
+}
+
+pub fn draw_solid_text_label(
+    s: SolidTextLabelState,
+    mut reg: vitro_basic.registry.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_solid_text_label_with_env(s, mut reg, s.appearance)
+}

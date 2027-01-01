@@ -1,0 +1,119 @@
+namespace vitro_basic_glass.text_label
+
+// GlassTextLabel: Thin Liquid Glass renderer over vitro_basic.text_label_core.
+// Resolves adaptive Liquid Glass ink tones, optional legibility shadow over Clear glass,
+// and optional frosted Liquid Glass pill chip backdrop.
+
+pub struct GlassTextLabelState {
+    pub core: vitro_basic.text_label_core.TextLabelCore,
+    pub cfg: vitro_basic_glass.material.GlassSurfaceConfig,
+    pub chip_backdrop: bool,
+    pub clear_text_shadow: bool,
+    pub appearance: vitro_basic_glass.material.GlassAppearanceEnv,
+}
+
+pub fn glass_text_label_new(
+    id: str,
+    text: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    text_style: i32,
+) -> GlassTextLabelState {
+    let core = vitro_basic.text_label_core.text_label_core_new(id, text, x, y, width, height, text_style)
+    GlassTextLabelState {
+        core: core,
+        cfg: vitro_basic_glass.material.default_glass_config(),
+        chip_backdrop: false,
+        clear_text_shadow: true,
+        appearance: vitro_basic_glass.material.default_glass_env(),
+    }
+}
+
+pub fn glass_text_label_measure(s: GlassTextLabelState) -> (f32, f32) {
+    vitro_basic.text_label_core.measure_intrinsic_size(s.core)
+}
+
+fn resolve_glass_ink(
+    core: vitro_basic.text_label_core.TextLabelCore,
+    is_prominent: bool,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) -> (f32, f32, f32, f32) {
+    let base_a: f32 = if core.disabled { 0.44 } else { 0.96 }
+    if core.use_custom_color {
+        return (core.color_r, core.color_g, core.color_b, base_a)
+    }
+    if core.tone == vitro_basic.text_label_core.TONE_SECONDARY {
+        let (r, g, b) = vitro_basic_glass.material.adaptive_secondary_foreground_rgb(is_prominent, env)
+        return (r, g, b, base_a * 0.82)
+    }
+    if core.tone == vitro_basic.text_label_core.TONE_TERTIARY {
+        let (r, g, b) = vitro_basic_glass.material.adaptive_secondary_foreground_rgb(is_prominent, env)
+        return (r, g, b, base_a * 0.62)
+    }
+    if core.tone == vitro_basic.text_label_core.TONE_ACCENT {
+        let (r, g, b) = vitro_basic_glass.material.adaptive_active_accent_rgb(0.14, 0.52, 1.00, env)
+        return (r, g, b, base_a)
+    }
+    if core.tone == vitro_basic.text_label_core.TONE_DESTRUCTIVE {
+        let (r, g, b) = vitro_basic_glass.material.adaptive_destructive_rgb(env)
+        return (r, g, b, base_a)
+    }
+    if core.tone == vitro_basic.text_label_core.TONE_SUCCESS {
+        let light = vitro_basic_glass.material.is_light_backdrop(env)
+        let r: f32 = if light { 0.12 } else { 0.24 }
+        let g: f32 = if light { 0.66 } else { 0.86 }
+        let b: f32 = if light { 0.32 } else { 0.48 }
+        return (r, g, b, base_a)
+    }
+    let (r, g, b) = vitro_basic_glass.material.adaptive_foreground_rgb(is_prominent, env)
+    (r, g, b, base_a)
+}
+
+pub fn draw_glass_text_label_with_env(
+    s: GlassTextLabelState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.registry.SceneRegistry,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    vitro_basic.registry.register_node(mut reg, s.core.id, "GlassTextLabel", s.core.x, s.core.y, s.core.width, s.core.height)
+
+    let is_prominent = s.chip_backdrop && s.cfg.variant == vitro_basic_glass.material.MATERIAL_PROMINENT
+    if s.chip_backdrop && s.core.width > 0.0 && s.core.height > 0.0 {
+        let hw = s.core.width * 0.5
+        let hh = s.core.height * 0.5
+        let eff_r = vitro_basic.math.clamp_f32(s.core.corner_radius, 0.0, vitro_basic.math.min_f32(hw, hh))
+        let preset = match s.cfg.variant {
+            1 => vitro_basic_glass.material.MATERIAL_CLEAR,
+            2 => vitro_basic_glass.material.MATERIAL_PROMINENT,
+            3 => vitro_basic_glass.material.MATERIAL_CHROME,
+            _ => vitro_basic_glass.material.MATERIAL_REGULAR,
+        }
+        let mat = vitro_basic_glass.material.resolve_adaptive_material(
+            preset, s.cfg, mcfg.lens_refraction_gain, 0.0, 0.0, 0.0, env,
+        )
+        let max_bevel = vitro_basic.math.min_f32(s.core.width, s.core.height) * 0.30
+        mat.bevel_width_px = vitro_basic.math.clamp_f32(mat.bevel_width_px, 4.0, max_bevel)
+        let is_sel: i32 = if reg.selected_id == s.core.id { 1 } else { 0 }
+        let dis_i: i32 = if s.core.disabled { 1 } else { 0 }
+        let pill = vitro_basic_glass.material.build_pill(
+            mat, s.core.x + hw, s.core.y + hh, hw, hh, eff_r,
+            0.0, 0.0, 0.0, 0.0, is_sel, dis_i,
+        )
+        vitro_host.host.VitroHost.push_pill(pill)
+    }
+
+    let (fg_r, fg_g, fg_b, fg_a) = resolve_glass_ink(s.core, is_prominent, env)
+    let light_ink = fg_r > 0.5
+    let drop_shadow = s.clear_text_shadow && light_ink && !s.core.disabled
+    vitro_basic.text_label_core.draw_text_label_content(s.core, fg_r, fg_g, fg_b, fg_a, drop_shadow)
+}
+
+pub fn draw_glass_text_label(
+    s: GlassTextLabelState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.registry.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_glass_text_label_with_env(s, mcfg, mut reg, s.appearance)
+}

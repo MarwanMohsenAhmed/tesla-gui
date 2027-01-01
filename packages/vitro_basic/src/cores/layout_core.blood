@@ -1,0 +1,695 @@
+namespace vitro_basic.layout_core
+
+// Headless material-agnostic Layout Container core (Neon Brief 95 — Missing Basics).
+// Covers all 6 fundamental layout containers:
+//   - Column (vertical linear stack with spacing, main/cross alignment, flex weights)
+//   - Row    (horizontal linear stack with spacing, main/cross alignment, flex weights, RTL)
+//   - Stack  (layered overlay container with 9-point alignment)
+//   - Spacer (fixed or flexible gap item for Column/Row)
+//   - Padding (insets wrapper around a child region)
+//   - Align   (9-point child positioning inside available bounds)
+//
+// Shared by GlassLayout (vitro_basic_glass.layout) and SolidLayout (vitro_solid.solid_layout).
+// Zero Glass or Solid material dependencies; zero VitroHost.push_pill calls.
+
+// --- Container Kind Identifiers ---
+pub const LAYOUT_COLUMN: i32 = 0
+pub const LAYOUT_ROW: i32 = 1
+pub const LAYOUT_STACK: i32 = 2
+pub const LAYOUT_SPACER: i32 = 3
+pub const LAYOUT_PADDING: i32 = 4
+pub const LAYOUT_ALIGN: i32 = 5
+
+// --- Main-Axis Alignment (Column / Row) ---
+pub const MAIN_START: i32 = 0
+pub const MAIN_CENTER: i32 = 1
+pub const MAIN_END: i32 = 2
+pub const MAIN_SPACE_BETWEEN: i32 = 3
+pub const MAIN_SPACE_AROUND: i32 = 4
+pub const MAIN_SPACE_EVENLY: i32 = 5
+
+// --- Cross-Axis Alignment (Column / Row) ---
+pub const CROSS_START: i32 = 0
+pub const CROSS_CENTER: i32 = 1
+pub const CROSS_END: i32 = 2
+pub const CROSS_STRETCH: i32 = 3
+
+// --- 9-Point 2D Alignment (Stack / Align) ---
+pub const ALIGN_TOP_LEFT: i32 = 0
+pub const ALIGN_TOP_CENTER: i32 = 1
+pub const ALIGN_TOP_RIGHT: i32 = 2
+pub const ALIGN_CENTER_LEFT: i32 = 3
+pub const ALIGN_CENTER: i32 = 4
+pub const ALIGN_CENTER_RIGHT: i32 = 5
+pub const ALIGN_BOTTOM_LEFT: i32 = 6
+pub const ALIGN_BOTTOM_CENTER: i32 = 7
+pub const ALIGN_BOTTOM_RIGHT: i32 = 8
+
+// --- Core Geometry Types ---
+
+@derive(std.Json, Copy, Eq)
+pub struct LayoutRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+@derive(std.Json, Copy, Eq)
+pub struct EdgeInsets {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+@derive(std.Json, Copy, Eq)
+pub struct LayoutItem {
+    pub width: f32,
+    pub height: f32,
+    pub flex: f32,
+    pub min_size: f32,
+    pub max_size: f32,
+    pub is_spacer: bool,
+}
+
+pub struct LayoutCore {
+    pub id: str,
+    pub kind: i32,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub corner_radius: f32,
+    pub spacing: f32,
+    pub main_axis_align: i32,
+    pub cross_axis_align: i32,
+    pub alignment: i32,
+    pub padding: EdgeInsets,
+    pub spacer_min_px: f32,
+    pub spacer_flex: f32,
+    pub clip_children: bool,
+    pub rtl: bool,
+    pub visible: bool,
+}
+
+// --- Constructors & Helpers ---
+
+pub fn layout_rect(x: f32, y: f32, w: f32, h: f32) -> LayoutRect {
+    LayoutRect {
+        x: x,
+        y: y,
+        w: vitro_basic.math.max_f32(w, 0.0),
+        h: vitro_basic.math.max_f32(h, 0.0),
+    }
+}
+
+pub fn insets_zero() -> EdgeInsets {
+    EdgeInsets { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 }
+}
+
+pub fn insets_all(v: f32) -> EdgeInsets {
+    let p = vitro_basic.math.max_f32(v, 0.0)
+    EdgeInsets { top: p, right: p, bottom: p, left: p }
+}
+
+pub fn insets_symmetric(horizontal: f32, vertical: f32) -> EdgeInsets {
+    let h = vitro_basic.math.max_f32(horizontal, 0.0)
+    let v = vitro_basic.math.max_f32(vertical, 0.0)
+    EdgeInsets { top: v, right: h, bottom: v, left: h }
+}
+
+pub fn insets_only(top: f32, right: f32, bottom: f32, left: f32) -> EdgeInsets {
+    EdgeInsets {
+        top: vitro_basic.math.max_f32(top, 0.0),
+        right: vitro_basic.math.max_f32(right, 0.0),
+        bottom: vitro_basic.math.max_f32(bottom, 0.0),
+        left: vitro_basic.math.max_f32(left, 0.0),
+    }
+}
+
+pub fn layout_item(width: f32, height: f32) -> LayoutItem {
+    LayoutItem {
+        width: vitro_basic.math.max_f32(width, 0.0),
+        height: vitro_basic.math.max_f32(height, 0.0),
+        flex: 0.0,
+        min_size: 0.0,
+        max_size: 0.0,
+        is_spacer: false,
+    }
+}
+
+pub fn layout_item_flex(width: f32, height: f32, flex: f32) -> LayoutItem {
+    LayoutItem {
+        width: vitro_basic.math.max_f32(width, 0.0),
+        height: vitro_basic.math.max_f32(height, 0.0),
+        flex: vitro_basic.math.max_f32(flex, 0.0),
+        min_size: 0.0,
+        max_size: 0.0,
+        is_spacer: false,
+    }
+}
+
+pub fn layout_item_clamped_flex(width: f32, height: f32, flex: f32, min_size: f32, max_size: f32) -> LayoutItem {
+    LayoutItem {
+        width: vitro_basic.math.max_f32(width, 0.0),
+        height: vitro_basic.math.max_f32(height, 0.0),
+        flex: vitro_basic.math.max_f32(flex, 0.0),
+        min_size: vitro_basic.math.max_f32(min_size, 0.0),
+        max_size: vitro_basic.math.max_f32(max_size, 0.0),
+        is_spacer: false,
+    }
+}
+
+pub fn spacer_fixed(size_px: f32) -> LayoutItem {
+    let s = vitro_basic.math.max_f32(size_px, 0.0)
+    LayoutItem {
+        width: s,
+        height: s,
+        flex: 0.0,
+        min_size: s,
+        max_size: s,
+        is_spacer: true,
+    }
+}
+
+pub fn spacer_flex(flex: f32, min_px: f32) -> LayoutItem {
+    let f = if flex > 0.0 { flex } else { 1.0 }
+    let m = vitro_basic.math.max_f32(min_px, 0.0)
+    LayoutItem {
+        width: m,
+        height: m,
+        flex: f,
+        min_size: m,
+        max_size: 0.0,
+        is_spacer: true,
+    }
+}
+
+pub fn layout_kind_name(kind: i32) -> str {
+    match kind {
+        0 => "Column",
+        1 => "Row",
+        2 => "Stack",
+        3 => "Spacer",
+        4 => "Padding",
+        5 => "Align",
+        _ => "Column",
+    }
+}
+
+pub fn layout_core_new(
+    id: str,
+    kind: i32,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) -> LayoutCore {
+    LayoutCore {
+        id: id.clone(),
+        kind: vitro_basic.math.clamp_i32(kind, LAYOUT_COLUMN, LAYOUT_ALIGN),
+        x: x,
+        y: y,
+        width: vitro_basic.math.max_f32(width, 0.0),
+        height: vitro_basic.math.max_f32(height, 0.0),
+        corner_radius: 16.0,
+        spacing: 12.0,
+        main_axis_align: MAIN_START,
+        cross_axis_align: CROSS_START,
+        alignment: ALIGN_TOP_LEFT,
+        padding: insets_zero(),
+        spacer_min_px: 0.0,
+        spacer_flex: 1.0,
+        clip_children: false,
+        rtl: false,
+        visible: true,
+    }
+}
+
+pub fn column_core_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    spacing: f32,
+    main_align: i32,
+    cross_align: i32,
+) -> LayoutCore {
+    let core = layout_core_new(id, LAYOUT_COLUMN, x, y, width, height)
+    core.spacing = vitro_basic.math.max_f32(spacing, 0.0)
+    core.main_axis_align = vitro_basic.math.clamp_i32(main_align, MAIN_START, MAIN_SPACE_EVENLY)
+    core.cross_axis_align = vitro_basic.math.clamp_i32(cross_align, CROSS_START, CROSS_STRETCH)
+    core
+}
+
+pub fn row_core_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    spacing: f32,
+    main_align: i32,
+    cross_align: i32,
+) -> LayoutCore {
+    let core = layout_core_new(id, LAYOUT_ROW, x, y, width, height)
+    core.spacing = vitro_basic.math.max_f32(spacing, 0.0)
+    core.main_axis_align = vitro_basic.math.clamp_i32(main_align, MAIN_START, MAIN_SPACE_EVENLY)
+    core.cross_axis_align = vitro_basic.math.clamp_i32(cross_align, CROSS_START, CROSS_STRETCH)
+    core
+}
+
+pub fn stack_core_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    alignment: i32,
+) -> LayoutCore {
+    let core = layout_core_new(id, LAYOUT_STACK, x, y, width, height)
+    core.alignment = vitro_basic.math.clamp_i32(alignment, ALIGN_TOP_LEFT, ALIGN_BOTTOM_RIGHT)
+    core
+}
+
+pub fn spacer_core_new(id: str, min_px: f32, flex: f32) -> LayoutCore {
+    let core = layout_core_new(id, LAYOUT_SPACER, 0.0, 0.0, min_px, min_px)
+    core.spacer_min_px = vitro_basic.math.max_f32(min_px, 0.0)
+    core.spacer_flex = vitro_basic.math.max_f32(flex, 0.0)
+    core.corner_radius = 0.0
+    core
+}
+
+pub fn padding_core_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    insets: EdgeInsets,
+) -> LayoutCore {
+    let core = layout_core_new(id, LAYOUT_PADDING, x, y, width, height)
+    core.padding = insets
+    core
+}
+
+pub fn align_core_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    alignment: i32,
+) -> LayoutCore {
+    let core = layout_core_new(id, LAYOUT_ALIGN, x, y, width, height)
+    core.alignment = vitro_basic.math.clamp_i32(alignment, ALIGN_TOP_LEFT, ALIGN_BOTTOM_RIGHT)
+    core
+}
+
+// --- Pure Layout Solvers ---
+
+pub fn inset_rect(bounds: LayoutRect, insets: EdgeInsets) -> LayoutRect {
+    let nx = bounds.x + insets.left
+    let ny = bounds.y + insets.top
+    let nw = vitro_basic.math.max_f32(bounds.w - insets.left - insets.right, 0.0)
+    let nh = vitro_basic.math.max_f32(bounds.h - insets.top - insets.bottom, 0.0)
+    LayoutRect { x: nx, y: ny, w: nw, h: nh }
+}
+
+pub fn align_factors(alignment: i32) -> (f32, f32) {
+    match alignment {
+        0 => (0.0, 0.0), // TopLeft
+        1 => (0.5, 0.0), // TopCenter
+        2 => (1.0, 0.0), // TopRight
+        3 => (0.0, 0.5), // CenterLeft
+        4 => (0.5, 0.5), // Center
+        5 => (1.0, 0.5), // CenterRight
+        6 => (0.0, 1.0), // BottomLeft
+        7 => (0.5, 1.0), // BottomCenter
+        8 => (1.0, 1.0), // BottomRight
+        _ => (0.0, 0.0),
+    }
+}
+
+pub fn align_rect(bounds: LayoutRect, child_w: f32, child_h: f32, alignment: i32) -> LayoutRect {
+    let cw = if child_w > 0.0 { child_w } else { bounds.w }
+    let ch = if child_h > 0.0 { child_h } else { bounds.h }
+    let (fx, fy) = align_factors(alignment)
+    let cx = bounds.x + (bounds.w - cw) * fx
+    let cy = bounds.y + (bounds.h - ch) * fy
+    LayoutRect { x: cx, y: cy, w: cw, h: ch }
+}
+
+fn clamp_flex_extent(raw: f32, min_sz: f32, max_sz: f32) -> f32 {
+    let out = vitro_basic.math.max_f32(raw, vitro_basic.math.max_f32(min_sz, 0.0))
+    if max_sz > 0.0 && out > max_sz {
+        max_sz
+    } else {
+        out
+    }
+}
+
+fn resolve_main_distribution(
+    available: f32,
+    used_main: f32,
+    count: u64,
+    base_spacing: f32,
+    main_align: i32,
+) -> (f32, f32) {
+    let leftover = vitro_basic.math.max_f32(available - used_main, 0.0)
+    if main_align == MAIN_CENTER {
+        (leftover * 0.5, base_spacing)
+    } else if main_align == MAIN_END {
+        (leftover, base_spacing)
+    } else if main_align == MAIN_SPACE_BETWEEN {
+        if count > 1 {
+            let gaps = (count - 1).to_f32()
+            (0.0, base_spacing + leftover / gaps)
+        } else {
+            (0.0, base_spacing)
+        }
+    } else if main_align == MAIN_SPACE_AROUND {
+        if count > 0 {
+            let slice = leftover / count.to_f32()
+            (slice * 0.5, base_spacing + slice)
+        } else {
+            (0.0, base_spacing)
+        }
+    } else if main_align == MAIN_SPACE_EVENLY {
+        let slots = (count + 1).to_f32()
+        let slice = leftover / slots
+        (slice, base_spacing + slice)
+    } else {
+        (0.0, base_spacing)
+    }
+}
+
+// Column: vertical linear layout with spacing, flex distribution, Spacer support, and cross alignment.
+pub fn solve_column(
+    bounds: LayoutRect,
+    items: [LayoutItem],
+    spacing: f32,
+    main_align: i32,
+    cross_align: i32,
+) -> Vec<LayoutRect> {
+    let out: Vec<LayoutRect> = []
+    let n = items.len()
+    if n == 0 {
+        return out
+    }
+
+    let gap = vitro_basic.math.max_f32(spacing, 0.0)
+    let total_gaps = if n > 1 { gap * (n - 1).to_f32() } else { 0.0 }
+    let fixed_sum: f32 = 0.0
+    let flex_sum: f32 = 0.0
+
+    for i in 0..n {
+        let it = items[i]
+        if it.flex > 0.0 {
+            flex_sum += it.flex
+        } else {
+            fixed_sum += vitro_basic.math.max_f32(it.height, it.min_size)
+        }
+    }
+
+    let remaining = vitro_basic.math.max_f32(bounds.h - fixed_sum - total_gaps, 0.0)
+    let heights: Vec<f32> = []
+    let used_main: f32 = total_gaps
+
+    for i in 0..n {
+        let it = items[i]
+        let h = if it.flex > 0.0 && flex_sum > 0.0 {
+            let share = remaining * (it.flex / flex_sum)
+            clamp_flex_extent(share, it.min_size, it.max_size)
+        } else {
+            vitro_basic.math.max_f32(it.height, it.min_size)
+        }
+        heights.push(h)
+        used_main += h
+    }
+
+    let (start_off, eff_gap) = resolve_main_distribution(bounds.h, used_main, n, gap, main_align)
+    let cursor_y = bounds.y + start_off
+
+    for i in 0..n {
+        let it = items[i]
+        let ch = heights[i]
+        let cw = if it.is_spacer {
+            0.0
+        } else if cross_align == CROSS_STRETCH || it.width <= 0.0 {
+            bounds.w
+        } else {
+            it.width
+        }
+        let cx = if cross_align == CROSS_CENTER {
+            bounds.x + (bounds.w - cw) * 0.5
+        } else if cross_align == CROSS_END {
+            bounds.x + (bounds.w - cw)
+        } else {
+            bounds.x
+        }
+        out.push(LayoutRect { x: cx, y: cursor_y, w: cw, h: ch })
+        cursor_y += ch + eff_gap
+    }
+
+    out
+}
+
+// Row: horizontal linear layout with spacing, flex distribution, Spacer support, cross alignment, and RTL.
+pub fn solve_row(
+    bounds: LayoutRect,
+    items: [LayoutItem],
+    spacing: f32,
+    main_align: i32,
+    cross_align: i32,
+    rtl: bool,
+) -> Vec<LayoutRect> {
+    let out: Vec<LayoutRect> = []
+    let n = items.len()
+    if n == 0 {
+        return out
+    }
+
+    let gap = vitro_basic.math.max_f32(spacing, 0.0)
+    let total_gaps = if n > 1 { gap * (n - 1).to_f32() } else { 0.0 }
+    let fixed_sum: f32 = 0.0
+    let flex_sum: f32 = 0.0
+
+    for i in 0..n {
+        let it = items[i]
+        if it.flex > 0.0 {
+            flex_sum += it.flex
+        } else {
+            fixed_sum += vitro_basic.math.max_f32(it.width, it.min_size)
+        }
+    }
+
+    let remaining = vitro_basic.math.max_f32(bounds.w - fixed_sum - total_gaps, 0.0)
+    let widths: Vec<f32> = []
+    let used_main: f32 = total_gaps
+
+    for i in 0..n {
+        let it = items[i]
+        let w = if it.flex > 0.0 && flex_sum > 0.0 {
+            let share = remaining * (it.flex / flex_sum)
+            clamp_flex_extent(share, it.min_size, it.max_size)
+        } else {
+            vitro_basic.math.max_f32(it.width, it.min_size)
+        }
+        widths.push(w)
+        used_main += w
+    }
+
+    let (start_off, eff_gap) = resolve_main_distribution(bounds.w, used_main, n, gap, main_align)
+    let cursor_x = bounds.x + start_off
+
+    for i in 0..n {
+        let it = items[i]
+        let cw = widths[i]
+        let ch = if it.is_spacer {
+            0.0
+        } else if cross_align == CROSS_STRETCH || it.height <= 0.0 {
+            bounds.h
+        } else {
+            it.height
+        }
+        let cy = if cross_align == CROSS_CENTER {
+            bounds.y + (bounds.h - ch) * 0.5
+        } else if cross_align == CROSS_END {
+            bounds.y + (bounds.h - ch)
+        } else {
+            bounds.y
+        }
+        let final_x = vitro_basic.a11y.rtl_mirror_x(bounds.x, bounds.w, cursor_x, cw, rtl)
+        out.push(LayoutRect { x: final_x, y: cy, w: cw, h: ch })
+        cursor_x += cw + eff_gap
+    }
+
+    out
+}
+
+// Stack: overlays every child inside bounds using 9-point alignment.
+pub fn solve_stack(bounds: LayoutRect, items: [LayoutItem], alignment: i32) -> Vec<LayoutRect> {
+    let out: Vec<LayoutRect> = []
+    for i in 0..items.len() {
+        let it = items[i]
+        out.push(align_rect(bounds, it.width, it.height, alignment))
+    }
+    out
+}
+
+// Spacer: converts a Spacer LayoutCore into a LayoutItem for inclusion in a Column or Row.
+pub fn spacer_to_item(core: LayoutCore) -> LayoutItem {
+    if core.spacer_flex > 0.0 {
+        spacer_flex(core.spacer_flex, core.spacer_min_px)
+    } else {
+        spacer_fixed(core.spacer_min_px)
+    }
+}
+
+// Content rect after applying the container's own padding insets.
+pub fn container_content_rect(core: LayoutCore) -> LayoutRect {
+    let outer = layout_rect(core.x, core.y, core.width, core.height)
+    inset_rect(outer, core.padding)
+}
+
+// Padding container solver: returns the single inset child rect.
+pub fn solve_padding(core: LayoutCore) -> LayoutRect {
+    container_content_rect(core)
+}
+
+// Align container solver: returns the single aligned child rect inside the padded content bounds.
+pub fn solve_align(core: LayoutCore, child_w: f32, child_h: f32) -> LayoutRect {
+    let inner = container_content_rect(core)
+    align_rect(inner, child_w, child_h, core.alignment)
+}
+
+// Unified child solver dispatching by LayoutCore.kind.
+pub fn layout_children(core: LayoutCore, items: [LayoutItem]) -> Vec<LayoutRect> {
+    let inner = container_content_rect(core)
+    if core.kind == LAYOUT_COLUMN {
+        solve_column(inner, items, core.spacing, core.main_axis_align, core.cross_axis_align)
+    } else if core.kind == LAYOUT_ROW {
+        solve_row(inner, items, core.spacing, core.main_axis_align, core.cross_axis_align, core.rtl)
+    } else if core.kind == LAYOUT_STACK {
+        solve_stack(inner, items, core.alignment)
+    } else if core.kind == LAYOUT_ALIGN {
+        solve_stack(inner, items, core.alignment)
+    } else if core.kind == LAYOUT_PADDING {
+        let out: Vec<LayoutRect> = []
+        if items.len() == 0 {
+            out.push(inner)
+        } else {
+            for i in 0..items.len() {
+                let it = items[i]
+                let cw = if it.width > 0.0 { vitro_basic.math.min_f32(it.width, inner.w) } else { inner.w }
+                let ch = if it.height > 0.0 { vitro_basic.math.min_f32(it.height, inner.h) } else { inner.h }
+                out.push(LayoutRect { x: inner.x, y: inner.y, w: cw, h: ch })
+            }
+        }
+        out
+    } else {
+        // LAYOUT_SPACER
+        let out: Vec<LayoutRect> = []
+        out.push(inner)
+        out
+    }
+}
+
+pub fn effective_radius(core: LayoutCore) -> f32 {
+    let max_r = vitro_basic.math.min_f32(core.width, core.height) * 0.5
+    vitro_basic.math.clamp_f32(core.corner_radius, 0.0, max_r)
+}
+
+pub fn layout_damage_rect(core: LayoutCore) -> (f32, f32, f32, f32) {
+    vitro_basic.geometry.damage_rect_expand(core.x, core.y, core.width, core.height, 12.0)
+}
+
+// Mode-agnostic clip helpers for containers with clip_children == true.
+pub fn begin_layout_clip(core: LayoutCore) needs { vitro_host.host.VitroHost } {
+    if core.clip_children {
+        vitro_host.host.VitroHost.set_ui_clip(core.x, core.y, core.width, core.height)
+    }
+}
+
+pub fn end_layout_clip(core: LayoutCore) needs { vitro_host.host.VitroHost } {
+    if core.clip_children {
+        vitro_host.host.VitroHost.clear_ui_clip()
+    }
+}
+
+// ============================================================================
+// Unit Tests (Blood VM: `blood test --engine vm`)
+// ============================================================================
+
+test "layout_column_flex_and_spacer" {
+    let col = column_core_new("col_main", 10.0, 20.0, 300.0, 400.0, 10.0, MAIN_START, CROSS_STRETCH)
+    col.padding = insets_all(20.0)
+    // Inner bounds: x=30, y=40, w=260, h=360
+    let items: Vec<LayoutItem> = [
+        layout_item(100.0, 60.0),
+        spacer_flex(1.0, 0.0),
+        layout_item(120.0, 40.0),
+    ]
+    let rects = layout_children(col, items.view_of())
+    assert rects.len() == 3
+    // Item 0: top stretched to 260x60 at (30, 40)
+    assert rects[0].x == 30.0
+    assert rects[0].y == 40.0
+    assert rects[0].w == 260.0
+    assert rects[0].h == 60.0
+    // Spacer absorbs 360 - 60 - 40 - 20(gaps) = 240
+    assert rects[1].h == 240.0
+    // Item 2: bottom at y = 40 + 60 + 10 + 240 + 10 = 360
+    assert rects[2].y == 360.0
+    assert rects[2].w == 260.0
+    assert rects[2].h == 40.0
+}
+
+test "layout_row_ltr_and_rtl" {
+    let row = row_core_new("row_bar", 0.0, 0.0, 400.0, 50.0, 10.0, MAIN_START, CROSS_CENTER)
+    let items: Vec<LayoutItem> = [
+        layout_item(80.0, 30.0),
+        spacer_flex(1.0, 0.0),
+        layout_item(100.0, 30.0),
+    ]
+    let ltr = layout_children(row, items.view_of())
+    assert ltr[0].x == 0.0
+    assert ltr[0].y == 10.0
+    assert ltr[2].x == 300.0
+    assert ltr[2].y == 10.0
+
+    row.rtl = true
+    let rtl = layout_children(row, items.view_of())
+    assert rtl[0].x == 320.0
+    assert rtl[2].x == 0.0
+}
+
+test "layout_stack_padding_and_align" {
+    let pad = padding_core_new("pad", 10.0, 10.0, 200.0, 100.0, insets_symmetric(16.0, 12.0))
+    let inner = solve_padding(pad)
+    assert inner.x == 26.0
+    assert inner.y == 22.0
+    assert inner.w == 168.0
+    assert inner.h == 76.0
+
+    let al = align_core_new("al", 0.0, 0.0, 200.0, 100.0, ALIGN_BOTTOM_RIGHT)
+    let r = solve_align(al, 40.0, 20.0)
+    assert r.x == 160.0
+    assert r.y == 80.0
+    assert r.w == 40.0
+    assert r.h == 20.0
+
+    let st = stack_core_new("st", 0.0, 0.0, 200.0, 100.0, ALIGN_CENTER)
+    let stack_items: Vec<LayoutItem> = [
+        layout_item(0.0, 0.0),
+        layout_item(60.0, 20.0),
+    ]
+    let sr = layout_children(st, stack_items.view_of())
+    assert sr[0].w == 200.0
+    assert sr[0].h == 100.0
+    assert sr[1].x == 70.0
+    assert sr[1].y == 40.0
+}

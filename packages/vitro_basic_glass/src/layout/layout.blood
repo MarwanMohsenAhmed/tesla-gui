@@ -1,0 +1,216 @@
+namespace vitro_basic_glass.layout
+
+// GlassLayout: Thin Liquid Glass container wrapper over vitro_basic.layout_core.
+// Supports Column, Row, Stack, Spacer, Padding, and Align with optional Liquid Glass
+// backdrop pill rendering (when show_backdrop == true) and zero-cost pass-through
+// when show_backdrop == false.
+
+pub const GLASS_LAYOUT_REGULAR: i32 = 0
+pub const GLASS_LAYOUT_CLEAR: i32 = 1
+pub const GLASS_LAYOUT_PROMINENT: i32 = 2
+pub const GLASS_LAYOUT_CHROME: i32 = 3
+pub const GLASS_LAYOUT_IDENTITY: i32 = 4
+
+pub struct GlassLayoutState {
+    pub core: vitro_basic.layout_core.LayoutCore,
+    pub cfg: vitro_basic_glass.material.GlassSurfaceConfig,
+    pub show_backdrop: bool,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub group_id: i32,
+    pub smooth_min_k: f32,
+    pub appearance: vitro_basic_glass.material.GlassAppearanceEnv,
+}
+
+fn wrap_core(core: vitro_basic.layout_core.LayoutCore, show_backdrop: bool, variant: i32) -> GlassLayoutState {
+    let cfg = vitro_basic_glass.material.default_glass_config()
+    cfg.variant = variant
+    GlassLayoutState {
+        core: core.clone(),
+        cfg: cfg,
+        show_backdrop: show_backdrop,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.52,
+        tint_b: 1.00,
+        group_id: 0,
+        smooth_min_k: 0.0,
+        appearance: vitro_basic_glass.material.default_glass_env(),
+    }
+}
+
+// --- Constructors for all 6 layout containers ---
+
+pub fn glass_column_new(
+    id: str, x: f32, y: f32, width: f32, height: f32,
+    spacing: f32, main_align: i32, cross_align: i32,
+    show_backdrop: bool, variant: i32,
+) -> GlassLayoutState {
+    let core = vitro_basic.layout_core.column_core_new(id, x, y, width, height, spacing, main_align, cross_align)
+    wrap_core(core, show_backdrop, variant)
+}
+
+pub fn glass_row_new(
+    id: str, x: f32, y: f32, width: f32, height: f32,
+    spacing: f32, main_align: i32, cross_align: i32,
+    show_backdrop: bool, variant: i32,
+) -> GlassLayoutState {
+    let core = vitro_basic.layout_core.row_core_new(id, x, y, width, height, spacing, main_align, cross_align)
+    wrap_core(core, show_backdrop, variant)
+}
+
+pub fn glass_stack_new(
+    id: str, x: f32, y: f32, width: f32, height: f32,
+    alignment: i32, show_backdrop: bool, variant: i32,
+) -> GlassLayoutState {
+    let core = vitro_basic.layout_core.stack_core_new(id, x, y, width, height, alignment)
+    wrap_core(core, show_backdrop, variant)
+}
+
+pub fn glass_spacer_new(id: str, min_px: f32, flex: f32) -> GlassLayoutState {
+    let core = vitro_basic.layout_core.spacer_core_new(id, min_px, flex)
+    wrap_core(core, false, GLASS_LAYOUT_IDENTITY)
+}
+
+pub fn glass_padding_new(
+    id: str, x: f32, y: f32, width: f32, height: f32,
+    insets: vitro_basic.layout_core.EdgeInsets,
+    show_backdrop: bool, variant: i32,
+) -> GlassLayoutState {
+    let core = vitro_basic.layout_core.padding_core_new(id, x, y, width, height, insets)
+    wrap_core(core, show_backdrop, variant)
+}
+
+pub fn glass_align_new(
+    id: str, x: f32, y: f32, width: f32, height: f32,
+    alignment: i32, show_backdrop: bool, variant: i32,
+) -> GlassLayoutState {
+    let core = vitro_basic.layout_core.align_core_new(id, x, y, width, height, alignment)
+    wrap_core(core, show_backdrop, variant)
+}
+
+// --- Thin delegates to vitro_basic.layout_core ---
+
+pub fn glass_layout_content_rect(s: GlassLayoutState) -> vitro_basic.layout_core.LayoutRect {
+    vitro_basic.layout_core.container_content_rect(s.core)
+}
+
+pub fn glass_layout_children(
+    s: GlassLayoutState,
+    items: [vitro_basic.layout_core.LayoutItem],
+) -> Vec<vitro_basic.layout_core.LayoutRect> {
+    vitro_basic.layout_core.layout_children(s.core, items)
+}
+
+pub fn glass_layout_align_child(s: GlassLayoutState, child_w: f32, child_h: f32) -> vitro_basic.layout_core.LayoutRect {
+    vitro_basic.layout_core.solve_align(s.core, child_w, child_h)
+}
+
+pub fn glass_layout_spacer_item(s: GlassLayoutState) -> vitro_basic.layout_core.LayoutItem {
+    vitro_basic.layout_core.spacer_to_item(s.core)
+}
+
+// --- Thin Liquid Glass Container Renderer ---
+
+pub fn draw_glass_layout_with_env(
+    s: GlassLayoutState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.registry.SceneRegistry,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    if !s.core.visible || s.core.kind == vitro_basic.layout_core.LAYOUT_SPACER {
+        return
+    }
+    let kind_tag = vitro_basic.layout_core.layout_kind_name(s.core.kind)
+    vitro_basic.registry.register_node(mut reg, s.core.id, "GlassLayout:${kind_tag}", s.core.x, s.core.y, s.core.width, s.core.height)
+
+    if !s.show_backdrop || s.cfg.variant == GLASS_LAYOUT_IDENTITY || s.core.width <= 0.0 || s.core.height <= 0.0 {
+        return
+    }
+
+    let hw = s.core.width * 0.5
+    let hh = s.core.height * 0.5
+    let eff_r = vitro_basic.layout_core.effective_radius(s.core)
+    let preset = match s.cfg.variant {
+        1 => vitro_basic_glass.material.MATERIAL_CLEAR,
+        2 => vitro_basic_glass.material.MATERIAL_PROMINENT,
+        3 => vitro_basic_glass.material.MATERIAL_CHROME,
+        _ => vitro_basic_glass.material.MATERIAL_REGULAR,
+    }
+    let mat = vitro_basic_glass.material.resolve_adaptive_material(
+        preset, s.cfg, mcfg.lens_refraction_gain, 0.0, 0.0, 0.0, env,
+    )
+    let max_bevel = vitro_basic.math.min_f32(s.core.width, s.core.height) * 0.28
+    mat.bevel_width_px = vitro_basic.math.clamp_f32(mat.bevel_width_px, 4.0, max_bevel)
+    if s.use_custom_tint {
+        mat = vitro_basic_glass.material.with_tint(mat, s.tint_r, s.tint_g, s.tint_b)
+    }
+
+    let is_sel: i32 = if reg.selected_id == s.core.id { 1 } else { 0 }
+    let eff_group: i32 = if s.group_id > 0 && s.smooth_min_k > 0.5 { s.group_id } else { 0 }
+    let pill = vitro_basic_glass.material.build_pill(
+        mat, s.core.x + hw, s.core.y + hh, hw, hh, eff_r,
+        0.0, 0.0, 0.0, s.smooth_min_k, is_sel, 0,
+    )
+    pill.group_id = eff_group
+    vitro_host.host.VitroHost.push_pill(pill)
+
+    if env.increase_contrast {
+        let light_bg = vitro_basic_glass.material.is_light_backdrop(env)
+        let br: f32 = if light_bg { 0.04 } else { 1.0 }
+        let bg: f32 = if light_bg { 0.05 } else { 1.0 }
+        let bb: f32 = if light_bg { 0.08 } else { 1.0 }
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: s.core.x, y: s.core.y, w: s.core.width, h: s.core.height, radius: eff_r,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.5, br: br, bg: bg, bb: bb, ba: 0.85,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+}
+
+pub fn draw_glass_layout(
+    s: GlassLayoutState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.registry.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_glass_layout_with_env(s, mcfg, mut reg, s.appearance)
+}
+
+pub fn begin_glass_layout(
+    s: GlassLayoutState,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.registry.SceneRegistry,
+    env: vitro_basic_glass.material.GlassAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    draw_glass_layout_with_env(s, mcfg, mut reg, env)
+    vitro_basic.layout_core.begin_layout_clip(s.core)
+}
+
+pub fn end_glass_layout(s: GlassLayoutState) needs { vitro_host.host.VitroHost } {
+    vitro_basic.layout_core.end_layout_clip(s.core)
+}
+
+pub fn glass_layout_apply_editor_props(
+    mut s: GlassLayoutState,
+    p: vitro_basic_glass.layout_meta.GlassLayoutEditorProps,
+) {
+    s.core.kind = vitro_basic.math.clamp_i32(p.kind, 0, 5)
+    s.core.x = p.x
+    s.core.y = p.y
+    s.core.width = vitro_basic.math.max_f32(p.width, 0.0)
+    s.core.height = vitro_basic.math.max_f32(p.height, 0.0)
+    s.core.spacing = vitro_basic.math.max_f32(p.spacing, 0.0)
+    s.core.main_axis_align = vitro_basic.math.clamp_i32(p.main_axis_align, 0, 5)
+    s.core.cross_axis_align = vitro_basic.math.clamp_i32(p.cross_axis_align, 0, 3)
+    s.core.alignment = vitro_basic.math.clamp_i32(p.alignment, 0, 8)
+    s.core.clip_children = p.clip_children
+    s.core.padding = vitro_basic.layout_core.insets_only(p.pad_top, p.pad_right, p.pad_bottom, p.pad_left)
+    s.core.corner_radius = vitro_basic.math.clamp_f32(p.corner_radius, 0.0, 128.0)
+    s.core.rtl = p.rtl
+    s.show_backdrop = p.show_backdrop
+    s.cfg.variant = vitro_basic.math.clamp_i32(p.variant, 0, 4)
+    s.appearance.backdrop_luma = vitro_basic.math.clamp_f32(p.backdrop_luma, 0.0, 1.0)
+}

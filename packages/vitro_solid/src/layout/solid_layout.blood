@@ -1,0 +1,182 @@
+namespace vitro_solid.solid_layout
+
+// SolidLayout: Thin Sequoia / iOS 18 opaque layout container over vitro_basic.layout_core.
+// Supports Column, Row, Stack, Spacer, Padding, and Align with optional opaque solid
+// backdrop card rendering (zero Glass imports, zero VitroHost.push_pill calls).
+
+pub struct SolidLayoutState {
+    pub core: vitro_basic.layout_core.LayoutCore,
+    pub cfg: vitro_solid.solid_layout_meta.SolidLayoutConfig,
+    pub show_backdrop: bool,
+    pub use_custom_fill: bool,
+    pub fill_r: f32,
+    pub fill_g: f32,
+    pub fill_b: f32,
+    pub appearance: vitro_solid.solid_material.SolidAppearanceEnv,
+}
+
+fn wrap_core(core: vitro_basic.layout_core.LayoutCore, show_backdrop: bool, variant: i32) -> SolidLayoutState {
+    let cfg = vitro_solid.solid_layout_meta.default_solid_layout_config()
+    cfg.variant = variant
+    SolidLayoutState {
+        core: core.clone(),
+        cfg: cfg,
+        show_backdrop: show_backdrop,
+        use_custom_fill: false,
+        fill_r: 0.173,
+        fill_g: 0.173,
+        fill_b: 0.180,
+        appearance: vitro_solid.solid_material.default_solid_env(),
+    }
+}
+
+// --- Constructors for all 6 layout containers ---
+
+pub fn solid_column_new(
+    id: str, x: f32, y: f32, width: f32, height: f32,
+    spacing: f32, main_align: i32, cross_align: i32,
+    show_backdrop: bool, variant: i32,
+) -> SolidLayoutState {
+    let core = vitro_basic.layout_core.column_core_new(id, x, y, width, height, spacing, main_align, cross_align)
+    wrap_core(core, show_backdrop, variant)
+}
+
+pub fn solid_row_new(
+    id: str, x: f32, y: f32, width: f32, height: f32,
+    spacing: f32, main_align: i32, cross_align: i32,
+    show_backdrop: bool, variant: i32,
+) -> SolidLayoutState {
+    let core = vitro_basic.layout_core.row_core_new(id, x, y, width, height, spacing, main_align, cross_align)
+    wrap_core(core, show_backdrop, variant)
+}
+
+pub fn solid_stack_new(
+    id: str, x: f32, y: f32, width: f32, height: f32,
+    alignment: i32, show_backdrop: bool, variant: i32,
+) -> SolidLayoutState {
+    let core = vitro_basic.layout_core.stack_core_new(id, x, y, width, height, alignment)
+    wrap_core(core, show_backdrop, variant)
+}
+
+pub fn solid_spacer_new(id: str, min_px: f32, flex: f32) -> SolidLayoutState {
+    let core = vitro_basic.layout_core.spacer_core_new(id, min_px, flex)
+    wrap_core(core, false, vitro_solid.solid_material.SOLID_SURFACE_PLAIN)
+}
+
+pub fn solid_padding_new(
+    id: str, x: f32, y: f32, width: f32, height: f32,
+    insets: vitro_basic.layout_core.EdgeInsets,
+    show_backdrop: bool, variant: i32,
+) -> SolidLayoutState {
+    let core = vitro_basic.layout_core.padding_core_new(id, x, y, width, height, insets)
+    wrap_core(core, show_backdrop, variant)
+}
+
+pub fn solid_align_new(
+    id: str, x: f32, y: f32, width: f32, height: f32,
+    alignment: i32, show_backdrop: bool, variant: i32,
+) -> SolidLayoutState {
+    let core = vitro_basic.layout_core.align_core_new(id, x, y, width, height, alignment)
+    wrap_core(core, show_backdrop, variant)
+}
+
+// --- Thin delegates to vitro_basic.layout_core ---
+
+pub fn solid_layout_content_rect(s: SolidLayoutState) -> vitro_basic.layout_core.LayoutRect {
+    vitro_basic.layout_core.container_content_rect(s.core)
+}
+
+pub fn solid_layout_children(
+    s: SolidLayoutState,
+    items: [vitro_basic.layout_core.LayoutItem],
+) -> Vec<vitro_basic.layout_core.LayoutRect> {
+    vitro_basic.layout_core.layout_children(s.core, items)
+}
+
+pub fn solid_layout_align_child(s: SolidLayoutState, child_w: f32, child_h: f32) -> vitro_basic.layout_core.LayoutRect {
+    vitro_basic.layout_core.solve_align(s.core, child_w, child_h)
+}
+
+pub fn solid_layout_spacer_item(s: SolidLayoutState) -> vitro_basic.layout_core.LayoutItem {
+    vitro_basic.layout_core.spacer_to_item(s.core)
+}
+
+// --- Thin Opaque Solid Container Renderer (push_rect only; 0 push_pill) ---
+
+pub fn draw_solid_layout_with_env(
+    s: SolidLayoutState,
+    mut reg: vitro_basic.registry.SceneRegistry,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    if !s.core.visible || s.core.kind == vitro_basic.layout_core.LAYOUT_SPACER {
+        return
+    }
+    let kind_tag = vitro_basic.layout_core.layout_kind_name(s.core.kind)
+    vitro_basic.registry.register_node(mut reg, s.core.id, "SolidLayout:${kind_tag}", s.core.x, s.core.y, s.core.width, s.core.height)
+
+    if !s.show_backdrop || s.cfg.variant == vitro_solid.solid_material.SOLID_SURFACE_PLAIN || s.core.width <= 0.0 || s.core.height <= 0.0 {
+        return
+    }
+
+    let eff_r = vitro_basic.layout_core.effective_radius(s.core)
+    let tokens = vitro_solid.solid_surface.resolve_solid_surface_tokens(
+        s.cfg.variant, env, false,
+        s.use_custom_fill, s.fill_r, s.fill_g, s.fill_b,
+        false, 0.0, 0.0, 0.0,
+        s.cfg.border_width_px, s.cfg.border_opacity,
+        false, 1.0, 1.0, 1.0,
+        s.cfg.top_highlight_alpha, 0.0, 0.0,
+    )
+    if tokens.has_shadow {
+        vitro_solid.solid_material.push_solid_shadow(
+            s.core.x, s.core.y, s.core.width, s.core.height, eff_r,
+            0.0, 0.0, false, env,
+        )
+    }
+    vitro_solid.solid_material.push_solid_body(
+        tokens, s.core.x, s.core.y, s.core.width, s.core.height, eff_r,
+        0.0, 0.0, false,
+    )
+}
+
+pub fn draw_solid_layout(
+    s: SolidLayoutState,
+    mut reg: vitro_basic.registry.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_solid_layout_with_env(s, mut reg, s.appearance)
+}
+
+pub fn begin_solid_layout(
+    s: SolidLayoutState,
+    mut reg: vitro_basic.registry.SceneRegistry,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) needs { vitro_host.host.VitroHost } {
+    draw_solid_layout_with_env(s, mut reg, env)
+    vitro_basic.layout_core.begin_layout_clip(s.core)
+}
+
+pub fn end_solid_layout(s: SolidLayoutState) needs { vitro_host.host.VitroHost } {
+    vitro_basic.layout_core.end_layout_clip(s.core)
+}
+
+pub fn solid_layout_apply_editor_props(
+    mut s: SolidLayoutState,
+    p: vitro_solid.solid_layout_meta.SolidLayoutEditorProps,
+) {
+    s.core.kind = vitro_basic.math.clamp_i32(p.kind, 0, 5)
+    s.core.x = p.x
+    s.core.y = p.y
+    s.core.width = vitro_basic.math.max_f32(p.width, 0.0)
+    s.core.height = vitro_basic.math.max_f32(p.height, 0.0)
+    s.core.spacing = vitro_basic.math.max_f32(p.spacing, 0.0)
+    s.core.main_axis_align = vitro_basic.math.clamp_i32(p.main_axis_align, 0, 5)
+    s.core.cross_axis_align = vitro_basic.math.clamp_i32(p.cross_axis_align, 0, 3)
+    s.core.alignment = vitro_basic.math.clamp_i32(p.alignment, 0, 8)
+    s.core.clip_children = p.clip_children
+    s.core.padding = vitro_basic.layout_core.insets_only(p.pad_top, p.pad_right, p.pad_bottom, p.pad_left)
+    s.core.corner_radius = vitro_basic.math.clamp_f32(p.corner_radius, 0.0, 128.0)
+    s.core.rtl = p.rtl
+    s.show_backdrop = p.show_backdrop
+    s.cfg.variant = vitro_basic.math.clamp_i32(p.variant, 0, 4)
+    s.appearance.backdrop_luma = vitro_basic.math.clamp_f32(p.backdrop_luma, 0.0, 1.0)
+}
