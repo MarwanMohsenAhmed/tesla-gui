@@ -27,6 +27,8 @@ pub struct InspectorState {
     pub wp_shuffle_requested: bool,
     pub wp_next_requested: bool,
     pub wp_fetch_requested: bool,
+    pub palette_group: i32,      // 0=Glass Core, 1=Glass Data, 2=Glass Overlays/Chrome, 3=Solid Core, 4=Solid Data/Overlays
+    pub palette_scroll: i32,     // first visible row index inside current palette group
 }
 
 pub fn inspector_new() -> InspectorState {
@@ -48,6 +50,8 @@ pub fn inspector_new() -> InspectorState {
         wp_shuffle_requested: false,
         wp_next_requested: false,
         wp_fetch_requested: false,
+        palette_group: 0,
+        palette_scroll: 0,
     }
 }
 
@@ -159,17 +163,17 @@ fn draw_component_icon(kind_idx: i32, x: f32, y: f32, r: f32, g: f32, b: f32, a:
 }
 
 fn kind_to_icon_idx(kind: str) -> i32 {
-    if kind == "GlassSurface" { 0 }
-    else if kind == "GlassButton" { 1 }
-    else if kind == "GlassToggle" { 2 }
-    else if kind == "GlassSlider" { 3 }
-    else if kind == "SegmentedControl" { 4 }
-    else if kind == "GlassTabBar" { 5 }
-    else if kind == "TextField" { 6 }
-    else if kind == "SearchField" { 7 }
-    else if kind == "GlassStepper" { 8 }
-    else if kind == "Menu" { 9 }
-    else if kind == "Toolbar" { 10 }
+    if kind == "GlassSurface" || kind == "SolidSurface" { 0 }
+    else if kind == "GlassButton" || kind == "SolidButton" || kind == "GlassBadge" || kind == "SolidBadge" { 1 }
+    else if kind == "GlassToggle" || kind == "SolidToggle" || kind == "DisclosureGroup" || kind == "SolidDisclosure" { 2 }
+    else if kind == "GlassSlider" || kind == "SolidSlider" || kind == "GlassProgress" || kind == "SolidProgress" || kind == "GlassGauge" || kind == "SolidGauge" { 3 }
+    else if kind == "SegmentedControl" || kind == "SolidSegmented" || kind == "PageControl" || kind == "SolidPageControl" { 4 }
+    else if kind == "GlassTabBar" || kind == "SolidTabBar" { 5 }
+    else if kind == "TextField" || kind == "SolidTextField" || kind == "GlassForm" || kind == "SolidForm" { 6 }
+    else if kind == "SearchField" || kind == "SolidSearchField" || kind == "GlassAvatar" || kind == "SolidAvatar" { 7 }
+    else if kind == "GlassStepper" || kind == "SolidStepper" { 8 }
+    else if kind == "Menu" || kind == "SolidMenu" || kind == "GlassList" || kind == "SolidList" || kind == "MenuBar" { 9 }
+    else if kind == "Toolbar" || kind == "SolidToolbar" || kind == "TitleBar" || kind == "GlassGrid" || kind == "SolidGrid" { 10 }
     else { 11 }
 }
 
@@ -488,25 +492,49 @@ pub fn update_and_draw_studio_sidebar(
     let cap = vitro_spike.font_metrics.text_cap_height_for(ist.font_family, 1.15)
 
     if ist.sidebar_tab == 0 {
-        // Component Palette: all 12 Tesla components with vector icons
+        // Grouped & Scrollable Component Palette (all 56 Glass + Solid catalog components)
         let kinds = vitro_spike.sandbox.all_component_kinds()
-        let row_h: f32 = if sh > 640.0 { 36.0 } else { 32.0 }
+        let grp_indices = vitro_spike.sandbox.component_kind_indices_in_group(ist.palette_group)
+        let total_in_grp = grp_indices.len().to_i32()
+        let row_h: f32 = if sh > 640.0 { 34.0 } else { 30.0 }
+        let dock_h: f32 = 60.0
+        let list_max_y = max_y - dock_h
         let cur_y = list_y
-        vitro_spike.host.draw_text(inner_x + 4.0, cur_y, 0.96, "COMPONENTS (CLICK TO ADD)", 0.72, 0.80, 0.92, 0.80)
+        let vis_slots = ((list_max_y - (cur_y + 18.0)) / row_h).to_i32()
+        let slots = if vis_slots > 1 { vis_slots } else { 1 }
+        let max_scroll = if total_in_grp > slots { total_in_grp - slots } else { 0 }
+
+        // Keyboard Up/Down scrolling while cursor is over palette
+        if hit_rect(inp, sx, sy, sw, sh) {
+            if inp.key_down != 0 && ist.palette_scroll < max_scroll { ist.palette_scroll += 1 }
+            if inp.key_up != 0 && ist.palette_scroll > 0 { ist.palette_scroll -= 1 }
+        }
+        if ist.palette_scroll > max_scroll { ist.palette_scroll = max_scroll }
+        if ist.palette_scroll < 0 { ist.palette_scroll = 0 }
+
+        let hdr = vitro_spike.sandbox.palette_group_label(ist.palette_group)
+        vitro_spike.host.draw_text(inner_x + 4.0, cur_y, 0.94, hdr, 0.72, 0.80, 0.92, 0.84)
         cur_y += 18.0
 
-        for i in 0..kinds.len() {
-            if cur_y + row_h > max_y { break }
-            let kd = kinds[i]
+        let start_i = ist.palette_scroll
+        let end_i = if start_i + slots < total_in_grp { start_i + slots } else { total_in_grp }
+        for idx_i in start_i..end_i {
+            if cur_y + row_h > list_max_y + 2.0 { break }
+            let global_idx = grp_indices[idx_i.to_u64()]
+            let kd = kinds[global_idx.to_u64()]
             let hov = hit_rect(inp, inner_x, cur_y, inner_w, row_h - 3.0)
             if hov {
                 push_box(inner_x, cur_y, inner_w, row_h - 3.0, 10.0, 1.0, 1.0, 1.0, 0.15, 0.8, 1.0, 1.0, 1.0, 0.24)
             } else {
                 push_box(inner_x, cur_y, inner_w, row_h - 3.0, 10.0, 1.0, 1.0, 1.0, 0.04, 0.6, 1.0, 1.0, 1.0, 0.08)
             }
-            draw_component_icon(i.to_i32(), inner_x + 10.0, cur_y + (row_h - 3.0 - 14.0) * 0.5, 0.72, 0.90, 1.0, if hov { 1.0 } else { 0.86 })
+            let is_solid = ist.palette_group >= 3
+            let ir: f32 = if is_solid { 0.92 } else { 0.72 }
+            let ig: f32 = if is_solid { 0.82 } else { 0.90 }
+            let ib: f32 = if is_solid { 0.62 } else { 1.00 }
+            draw_component_icon(kind_to_icon_idx(kd), inner_x + 10.0, cur_y + (row_h - 3.0 - 14.0) * 0.5, ir, ig, ib, if hov { 1.0 } else { 0.86 })
             let short_n = vitro_spike.sandbox.kind_short_label(kd)
-            vitro_spike.host.draw_text(inner_x + 32.0, cur_y + (row_h - 3.0 - cap) * 0.5, 1.15, short_n, 0.98, 0.99, 1.0, if hov { 1.0 } else { 0.90 })
+            vitro_spike.host.draw_text(inner_x + 32.0, cur_y + (row_h - 3.0 - cap) * 0.5, 1.12, short_n, 0.98, 0.99, 1.0, if hov { 1.0 } else { 0.90 })
 
             // Subtle vector "+" indicator on right when hovered
             if hov {
@@ -517,10 +545,37 @@ pub fn update_and_draw_studio_sidebar(
             }
 
             if inp.mouse_just_pressed != 0 && hov {
-                ist.spawn_kind_idx = i.to_i32()
+                ist.spawn_kind_idx = global_idx
                 consumed = true
             }
             cur_y += row_h
+        }
+
+        // Bottom Palette Group Switcher + Scroll Pager (pinned above footer so item #0 stays at y=144..175)
+        let dock_y = max_y - dock_h + 4.0
+        push_box(inner_x, dock_y - 4.0, inner_w, 1.0, 0.0, 1.0, 1.0, 1.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0)
+        let grp_lbls: Vec<str> = ["Core", "Data", "Over", "S-C", "S+"]
+        let (new_grp, grp_chg) = draw_tahoe_segmented(inner_x, dock_y, inner_w, 24.0, grp_lbls.view_of(), ist.palette_group, inp, ist.font_family, 0.18, 0.56, 0.98)
+        if grp_chg {
+            ist.palette_group = new_grp
+            ist.palette_scroll = 0
+            consumed = true
+        }
+        let nav_y = dock_y + 28.0
+        let btn_w: f32 = 52.0
+        if draw_tahoe_chip_btn(inner_x, nav_y, btn_w, 22.0, "Prev", false, false, ist.palette_scroll <= 0, inp, ist.font_family) {
+            let next_s = ist.palette_scroll - slots
+            ist.palette_scroll = if next_s > 0 { next_s } else { 0 }
+            consumed = true
+        }
+        let shown_lo = if total_in_grp > 0 { start_i + 1 } else { 0 }
+        let page_txt = "${shown_lo}-${end_i} / ${total_in_grp}"
+        let pw_txt = vitro_spike.font_metrics.measure_text_width_for(ist.font_family, 0.96, page_txt)
+        vitro_spike.host.draw_text(inner_x + (inner_w - pw_txt) * 0.5, nav_y + 5.0, 0.96, page_txt, 0.78, 0.86, 0.96, 0.84)
+        if draw_tahoe_chip_btn(inner_x + inner_w - btn_w, nav_y, btn_w, 22.0, "Next", false, false, ist.palette_scroll >= max_scroll, inp, ist.font_family) {
+            let next_s = ist.palette_scroll + slots
+            ist.palette_scroll = if next_s < max_scroll { next_s } else { max_scroll }
+            consumed = true
         }
     } else {
         // Live Scene Tree / Layers
