@@ -1,0 +1,1137 @@
+namespace vitro_spike.sheet
+
+// Component #26 (Catalog Round 3, Stage 1): GlassSheet
+// macOS 26 Tahoe / iOS 26 Liquid Glass Twin matching Apple HIG & SwiftUI:
+// - SwiftUI .sheet(isPresented:) + .presentationDetents([.compact, .medium, .large, .fraction(...)])
+//   + .presentationDragIndicator(.visible/.hidden) + .interactiveDismissDisabled(_:)
+// - Three HIG presentation styles:
+//   * SHEET_STYLE_BOTTOM (0): iOS 26 / iPadOS detent-snapping bottom sheet with top grabber,
+//     rubber-band overdrag above max detent, velocity-aware snap-to-detent, and drag-to-dismiss,
+//   * SHEET_STYLE_CENTERED (1): macOS 26 Tahoe centered modal sheet with rounded 22px Liquid Glass
+//     shell and gentle scale/slide spring entrance,
+//   * SHEET_STYLE_INSPECTOR (2): Side trailing inspector sheet (mirrors to leading edge in RTL),
+// - Tactile .interactiveDismissDisabled bounce-back feedback (dismiss_bounce_spring) when outside
+//   tap, Esc, or downward drag attempts to dismiss a locked sheet,
+// - Parent-surface parallax scale cue (sheet_parent_scale: 1.0 -> 0.95) for stacked-sheet depth,
+// - Header (title, optional subtitle, circular Liquid Glass close button, adaptive divider),
+//   clipped scrollable body region with scroll-edge effect (Soft / Hard / None),
+//   and concentric footer action bar (Secondary / Primary Prominent / Destructive / Cancel / Disabled),
+// - Full keyboard accessibility: Esc dismiss (respects interactive_dismiss_disabled), Tab & Left/Right
+//   focus traversal across actions & close button, Up/Down detent stepping, Enter/Space activation,
+// - Full GlassAppearanceEnv accessibility: light/dark backdrop polarity, Reduce Transparency,
+//   Increase Contrast, Reduce Motion (critical damping, zero bounce, calm cross-fade),
+//   Tinted Mode, RTL mirroring, and contrast-safe outer Focus Ring,
+// - Idle GPU sleep via is_sheet_animating() and tight sheet_damage_rect().
+
+// --- Presentation Style Constants ---
+pub const SHEET_STYLE_BOTTOM: i32 = 0
+pub const SHEET_STYLE_CENTERED: i32 = 1
+pub const SHEET_STYLE_INSPECTOR: i32 = 2
+
+// --- Presentation Detent Constants ---
+pub const SHEET_DETENT_COMPACT: i32 = 0
+pub const SHEET_DETENT_MEDIUM: i32 = 1
+pub const SHEET_DETENT_LARGE: i32 = 2
+pub const SHEET_DETENT_CUSTOM: i32 = 3
+
+// --- Sheet Action Role Constants ---
+pub const SHEET_ACTION_SECONDARY: i32 = 0
+pub const SHEET_ACTION_PRIMARY: i32 = 1
+pub const SHEET_ACTION_DESTRUCTIVE: i32 = 2
+pub const SHEET_ACTION_CANCEL: i32 = 3
+
+// --- Internal Math Helpers ---
+fn clamp_s_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_s_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_s_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn abs_s_f32(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn min_s_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+fn pt_in_rect_s(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+    px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+// Apple-style asymptotic rubber-band resistance: dampens pull beyond limit smoothly.
+fn rubber_band(offset: f32, dimension: f32) -> f32 {
+    let dim = max_s_f32(dimension, 40.0)
+    let mag = abs_s_f32(offset)
+    let damped = (mag * 0.55 * dim) / (dim + mag * 0.55)
+    if offset < 0.0 { 0.0 - damped } else { damped }
+}
+
+pub struct SheetAction {
+    pub id: str,
+    pub label: str,
+    pub role: i32,
+    pub disabled: bool,
+}
+
+pub fn sheet_action(id: str, label: str, role: i32, disabled: bool) -> SheetAction {
+    SheetAction {
+        id: id.clone(),
+        label: label.clone(),
+        role: role,
+        disabled: disabled,
+    }
+}
+
+pub struct GlassSheetState {
+    pub id: str,
+    pub title: str,
+    pub subtitle: str,
+    pub body_text: str,
+    pub cfg: vitro_spike.meta.GlassSheetConfig,
+    pub actions: Vec<SheetAction>,
+    pub presented: bool,
+    pub active_detent: i32,
+    pub dragging: bool,
+    pub drag_start_y: f32,
+    pub drag_start_height: f32,
+    pub drag_offset_y: f32,
+    pub drag_velocity_y: f32,
+    pub last_mouse_y: f32,
+    pub scroll_offset_px: f32,
+    pub content_height_px: f32,
+    pub focused: bool,
+    pub focused_slot: i32,        // -3 = none, -2 = grabber, -1 = close, >=0 = action idx
+    pub hovered_slot: i32,        // -3 = none, -2 = grabber, -1 = close, >=0 = action idx
+    pub pressed_slot: i32,
+    pub activated_action_id: str,
+    pub activated_action_idx: i32,
+    pub just_activated: bool,
+    pub just_dismissed: bool,
+    pub just_dismiss_rejected: bool,
+    pub font_family: i32,
+    pub present_spring: vitro_spike.spring.Spring1D,
+    pub detent_spring: vitro_spike.spring.Spring1D,
+    pub drag_spring: vitro_spike.spring.Spring1D,
+    pub scrim_spring: vitro_spike.spring.Spring1D,
+    pub dismiss_bounce_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub last_win_w: f32,
+    pub last_win_h: f32,
+    pub env: vitro_spike.material.GlassAppearanceEnv,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub material_preset: i32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+}
+
+pub fn sheet_detent_fraction(cfg: vitro_spike.meta.GlassSheetConfig, detent: i32) -> f32 {
+    if detent == SHEET_DETENT_COMPACT {
+        0.35
+    } else if detent == SHEET_DETENT_MEDIUM {
+        0.55
+    } else if detent == SHEET_DETENT_LARGE {
+        0.90
+    } else {
+        clamp_s_f32(cfg.custom_detent_fraction, 0.20, 0.95)
+    }
+}
+
+pub fn sheet_new(
+    id: str,
+    title: str,
+    subtitle: str,
+    body_text: str,
+) -> GlassSheetState {
+    let cfg = vitro_spike.meta.default_sheet_config()
+    let init_frac = sheet_detent_fraction(cfg, cfg.detent)
+    GlassSheetState {
+        id: id.clone(),
+        title: title.clone(),
+        subtitle: subtitle.clone(),
+        body_text: body_text.clone(),
+        cfg: cfg,
+        actions: [],
+        presented: false,
+        active_detent: cfg.detent,
+        dragging: false,
+        drag_start_y: 0.0,
+        drag_start_height: 0.0,
+        drag_offset_y: 0.0,
+        drag_velocity_y: 0.0,
+        last_mouse_y: 0.0,
+        scroll_offset_px: 0.0,
+        content_height_px: 0.0,
+        focused: false,
+        focused_slot: -3,
+        hovered_slot: -3,
+        pressed_slot: -3,
+        activated_action_id: "",
+        activated_action_idx: -1,
+        just_activated: false,
+        just_dismissed: false,
+        just_dismiss_rejected: false,
+        font_family: 0,
+        present_spring: vitro_spike.spring.preset_sheet_present(0.0),
+        detent_spring: vitro_spike.spring.preset_sheet_detent(init_frac),
+        drag_spring: vitro_spike.spring.preset_sheet_drag(0.0),
+        scrim_spring: vitro_spike.spring.preset_sheet_scrim(0.0),
+        dismiss_bounce_spring: vitro_spike.spring.preset_sheet_bounce_reject(0.0),
+        hover_spring: vitro_spike.spring.preset_sheet_hover(0.0),
+        press_spring: vitro_spike.spring.preset_sheet_press(0.0),
+        focus_spring: vitro_spike.spring.preset_focus_ring(0.0),
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        last_win_w: 1280.0,
+        last_win_h: 720.0,
+        env: vitro_spike.material.default_glass_env(),
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        material_preset: vitro_spike.material.MATERIAL_REGULAR,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.48,
+        tint_b: 0.98,
+        rtl: false,
+    }
+}
+
+pub fn set_sheet_env(mut s: GlassSheetState, env: vitro_spike.material.GlassAppearanceEnv) {
+    s.env = env
+}
+
+pub fn set_sheet_group(mut s: GlassSheetState, group_id: i32, union_id: i32) {
+    s.group_id = group_id
+    s.union_id = union_id
+    s.in_group = group_id > 0
+}
+
+pub fn set_sheet_material(mut s: GlassSheetState, preset: i32) {
+    s.material_preset = preset
+    s.cfg.variant = preset
+}
+
+pub fn set_sheet_tint(mut s: GlassSheetState, use_custom: bool, r: f32, g: f32, b: f32) {
+    s.use_custom_tint = use_custom
+    s.tint_r = clamp_s_f32(r, 0.0, 1.0)
+    s.tint_g = clamp_s_f32(g, 0.0, 1.0)
+    s.tint_b = clamp_s_f32(b, 0.0, 1.0)
+}
+
+pub fn set_sheet_rtl(mut s: GlassSheetState, rtl: bool) {
+    s.rtl = rtl
+}
+
+pub fn set_sheet_content(mut s: GlassSheetState, title: str, subtitle: str, body_text: str) {
+    s.title = title.clone()
+    s.subtitle = subtitle.clone()
+    s.body_text = body_text.clone()
+}
+
+pub fn add_sheet_action(mut s: GlassSheetState, act: SheetAction) {
+    s.actions.push(act.clone())
+}
+
+pub fn set_sheet_detent(mut s: GlassSheetState, detent: i32) {
+    s.active_detent = detent
+    s.cfg.detent = detent
+    let frac = sheet_detent_fraction(s.cfg, detent)
+    vitro_spike.spring.retarget(mut s.detent_spring, frac)
+}
+
+pub fn set_sheet_scroll(mut s: GlassSheetState, scroll_offset_px: f32, content_height_px: f32) {
+    s.content_height_px = max_s_f32(content_height_px, 0.0)
+    s.scroll_offset_px = clamp_s_f32(scroll_offset_px, 0.0, max_s_f32(s.content_height_px, 0.0))
+}
+
+pub fn present_sheet(mut s: GlassSheetState) {
+    if s.cfg.disabled {
+        return
+    }
+    s.presented = true
+    s.dragging = false
+    s.drag_offset_y = 0.0
+    s.drag_velocity_y = 0.0
+    s.just_dismissed = false
+    s.just_activated = false
+    s.just_dismiss_rejected = false
+    s.focused = true
+    let frac = sheet_detent_fraction(s.cfg, s.active_detent)
+    vitro_spike.spring.retarget(mut s.present_spring, 1.0)
+    vitro_spike.spring.retarget(mut s.detent_spring, frac)
+    vitro_spike.spring.retarget(mut s.drag_spring, 0.0)
+    vitro_spike.spring.retarget(mut s.scrim_spring, if s.cfg.dim_background { 1.0 } else { 0.0 })
+    vitro_spike.spring.retarget(mut s.focus_spring, 1.0)
+    // Auto-focus first enabled primary/non-disabled action, else close button
+    s.focused_slot = -3
+    for i in 0..s.actions.len() {
+        if !s.actions[i].disabled && s.actions[i].role == SHEET_ACTION_PRIMARY {
+            s.focused_slot = i.to_i32()
+            return
+        }
+    }
+    for i in 0..s.actions.len() {
+        if !s.actions[i].disabled {
+            s.focused_slot = i.to_i32()
+            return
+        }
+    }
+    if s.cfg.show_close_button {
+        s.focused_slot = -1
+    }
+}
+
+pub fn force_dismiss_sheet(mut s: GlassSheetState) {
+    if s.presented {
+        s.presented = false
+        s.just_dismissed = true
+    }
+    s.dragging = false
+    s.drag_offset_y = 0.0
+    s.drag_velocity_y = 0.0
+    s.focused = false
+    s.focused_slot = -3
+    s.hovered_slot = -3
+    s.pressed_slot = -3
+    vitro_spike.spring.retarget(mut s.present_spring, 0.0)
+    vitro_spike.spring.retarget(mut s.drag_spring, 0.0)
+    vitro_spike.spring.retarget(mut s.scrim_spring, 0.0)
+    vitro_spike.spring.retarget(mut s.hover_spring, 0.0)
+    vitro_spike.spring.retarget(mut s.press_spring, 0.0)
+    vitro_spike.spring.retarget(mut s.focus_spring, 0.0)
+}
+
+// Interactive dismiss: honors SwiftUI .interactiveDismissDisabled(_:).
+// When locked, triggers tactile bounce-back rejection instead of closing.
+pub fn dismiss_sheet(mut s: GlassSheetState) {
+    if !s.presented {
+        return
+    }
+    if s.cfg.interactive_dismiss_disabled {
+        s.just_dismiss_rejected = true
+        s.dragging = false
+        s.drag_offset_y = 0.0
+        vitro_spike.spring.retarget(mut s.drag_spring, 0.0)
+        if !s.env.reduce_motion {
+            vitro_spike.spring.retarget_with_velocity(mut s.dismiss_bounce_spring, 0.0, 9.5)
+        }
+        return
+    }
+    force_dismiss_sheet(mut s)
+}
+
+pub fn is_sheet_animating(s: GlassSheetState) -> bool {
+    s.dragging ||
+    vitro_spike.spring.is_moving(s.present_spring) ||
+    vitro_spike.spring.is_moving(s.detent_spring) ||
+    vitro_spike.spring.is_moving(s.drag_spring) ||
+    vitro_spike.spring.is_moving(s.scrim_spring) ||
+    vitro_spike.spring.is_moving(s.dismiss_bounce_spring) ||
+    vitro_spike.spring.is_moving(s.hover_spring) ||
+    vitro_spike.spring.is_moving(s.press_spring) ||
+    vitro_spike.spring.is_moving(s.focus_spring) ||
+    vitro_spike.spring.is_moving(s.merge_spring)
+}
+
+// iOS 26 / macOS Tahoe stacked-sheet parent depth cue: 1.0 at rest -> 0.95 when fully presented.
+pub fn sheet_parent_scale(s: GlassSheetState) -> f32 {
+    if s.env.reduce_motion {
+        return 1.0
+    }
+    let pt = clamp_s_f32(s.present_spring.value, 0.0, 1.0)
+    1.0 - 0.05 * pt
+}
+
+fn max_enabled_detent_fraction(cfg: vitro_spike.meta.GlassSheetConfig) -> f32 {
+    let best: f32 = 0.35
+    if cfg.allow_compact { best = max_s_f32(best, 0.35) }
+    if cfg.allow_medium { best = max_s_f32(best, 0.55) }
+    if cfg.allow_large { best = max_s_f32(best, 0.90) }
+    if cfg.detent == SHEET_DETENT_CUSTOM {
+        best = max_s_f32(best, clamp_s_f32(cfg.custom_detent_fraction, 0.20, 0.95))
+    }
+    best
+}
+
+fn nearest_enabled_detent(cfg: vitro_spike.meta.GlassSheetConfig, target_frac: f32) -> i32 {
+    let best_detent = cfg.detent
+    let best_dist: f32 = 10.0
+    if cfg.allow_compact {
+        let d = abs_s_f32(target_frac - 0.35)
+        if d < best_dist {
+            best_dist = d
+            best_detent = SHEET_DETENT_COMPACT
+        }
+    }
+    if cfg.allow_medium {
+        let d = abs_s_f32(target_frac - 0.55)
+        if d < best_dist {
+            best_dist = d
+            best_detent = SHEET_DETENT_MEDIUM
+        }
+    }
+    if cfg.allow_large {
+        let d = abs_s_f32(target_frac - 0.90)
+        if d < best_dist {
+            best_dist = d
+            best_detent = SHEET_DETENT_LARGE
+        }
+    }
+    if cfg.detent == SHEET_DETENT_CUSTOM {
+        let cf = clamp_s_f32(cfg.custom_detent_fraction, 0.20, 0.95)
+        let d = abs_s_f32(target_frac - cf)
+        if d < best_dist {
+            best_dist = d
+            best_detent = SHEET_DETENT_CUSTOM
+        }
+    }
+    best_detent
+}
+
+fn step_sheet_detent(cfg: vitro_spike.meta.GlassSheetConfig, cur: i32, dir: i32) -> i32 {
+    // dir > 0 expands (Compact -> Medium -> Large); dir < 0 contracts (Large -> Medium -> Compact)
+    if dir > 0 {
+        if cur == SHEET_DETENT_COMPACT {
+            if cfg.allow_medium { return SHEET_DETENT_MEDIUM }
+            if cfg.allow_large { return SHEET_DETENT_LARGE }
+        } else if cur == SHEET_DETENT_MEDIUM {
+            if cfg.allow_large { return SHEET_DETENT_LARGE }
+        }
+    } else if dir < 0 {
+        if cur == SHEET_DETENT_LARGE {
+            if cfg.allow_medium { return SHEET_DETENT_MEDIUM }
+            if cfg.allow_compact { return SHEET_DETENT_COMPACT }
+        } else if cur == SHEET_DETENT_MEDIUM {
+            if cfg.allow_compact { return SHEET_DETENT_COMPACT }
+        }
+    }
+    cur
+}
+
+// Compute live sheet rect (x, y, w, h) incorporating present_spring, detent_spring, drag_spring, and bounce-reject.
+pub fn sheet_rect(s: GlassSheetState) -> (f32, f32, f32, f32) {
+    let win_w = if s.last_win_w > 64.0 { s.last_win_w } else { 1280.0 }
+    let win_h = if s.last_win_h > 64.0 { s.last_win_h } else { 720.0 }
+    let pt = clamp_s_f32(s.present_spring.value, 0.0, 1.05)
+    let bounce_px = if s.env.reduce_motion { 0.0 } else { s.dismiss_bounce_spring.value * 14.0 }
+    let drag_px = s.drag_spring.value
+
+    if s.cfg.presentation_style == SHEET_STYLE_BOTTOM {
+        let margin_x: f32 = 16.0
+        let max_w = max_s_f32(win_w - margin_x * 2.0, 260.0)
+        let sw = min_s_f32(max_s_f32(s.cfg.sheet_width, 300.0), max_w)
+        let frac = clamp_s_f32(s.detent_spring.value, 0.20, 0.95)
+        let sh = clamp_s_f32(win_h * frac, 180.0, win_h - 24.0)
+        let sx = (win_w - sw) * 0.5
+        let target_y = win_h - sh - 12.0
+        let slide_y = if s.env.reduce_motion {
+            target_y
+        } else {
+            win_h + (target_y - win_h) * pt
+        }
+        let sy = clamp_s_f32(slide_y + drag_px + bounce_px, 16.0, win_h + sh)
+        (sx, sy, sw, sh)
+    } else if s.cfg.presentation_style == SHEET_STYLE_INSPECTOR {
+        let sw = min_s_f32(max_s_f32(s.cfg.sheet_width, 280.0), max_s_f32(win_w - 48.0, 280.0))
+        let sh = max_s_f32(win_h - 32.0, 220.0)
+        let sy: f32 = 16.0
+        // Trailing edge in LTR (right), leading edge in RTL (left)
+        let on_left = s.rtl
+        let target_x: f32 = if on_left { 16.0 } else { win_w - sw - 16.0 }
+        let off_x: f32 = if on_left { 0.0 - sw - 24.0 } else { win_w + 24.0 }
+        let sx = if s.env.reduce_motion {
+            target_x
+        } else {
+            off_x + (target_x - off_x) * pt + (if on_left { 0.0 - bounce_px } else { bounce_px })
+        }
+        (sx, sy, sw, sh)
+    } else {
+        // SHEET_STYLE_CENTERED (macOS 26 Tahoe centered modal sheet)
+        let sw = min_s_f32(max_s_f32(s.cfg.sheet_width, 300.0), max_s_f32(win_w - 48.0, 300.0))
+        let sh = min_s_f32(max_s_f32(s.cfg.sheet_height, 200.0), max_s_f32(win_h - 48.0, 200.0))
+        let scale_t: f32 = if s.env.reduce_motion { 1.0 } else { 0.94 + 0.06 * pt }
+        let rw = sw * scale_t
+        let rh = sh * scale_t
+        let sx = (win_w - rw) * 0.5
+        let slide_off: f32 = if s.env.reduce_motion { 0.0 } else { (1.0 - pt) * 24.0 }
+        let sy = (win_h - rh) * 0.5 - slide_off + bounce_px
+        (sx, sy, rw, rh)
+    }
+}
+
+pub fn sheet_grabber_rect(s: GlassSheetState) -> (f32, f32, f32, f32) {
+    let (sx, sy, sw, _sh) = sheet_rect(s)
+    let gw: f32 = 36.0
+    let gh: f32 = 5.0
+    (sx + (sw - gw) * 0.5, sy + 8.0, gw, gh)
+}
+
+pub fn sheet_close_rect(s: GlassSheetState) -> (f32, f32, f32, f32) {
+    let (sx, sy, sw, _sh) = sheet_rect(s)
+    let pad = clamp_s_f32(s.cfg.padding_px, 12.0, 32.0)
+    let top_extra: f32 = if s.cfg.presentation_style == SHEET_STYLE_BOTTOM && s.cfg.show_drag_indicator { 14.0 } else { 0.0 }
+    let sz: f32 = 28.0
+    let cx: f32 = if s.rtl { sx + pad } else { sx + sw - pad - sz }
+    let cy: f32 = sy + pad + top_extra - 2.0
+    (cx, cy, sz, sz)
+}
+
+pub fn sheet_content_rect(s: GlassSheetState) -> (f32, f32, f32, f32) {
+    let (sx, sy, sw, sh) = sheet_rect(s)
+    let pad = clamp_s_f32(s.cfg.padding_px, 12.0, 32.0)
+    let top_extra: f32 = if s.cfg.presentation_style == SHEET_STYLE_BOTTOM && s.cfg.show_drag_indicator { 14.0 } else { 0.0 }
+    let header_h: f32 = if s.subtitle.len() > 0 { 52.0 } else { 34.0 }
+    let footer_h: f32 = if s.actions.len() > 0 { 52.0 } else { 0.0 }
+    let cx = sx + pad
+    let cy = sy + pad + top_extra + header_h + 10.0
+    let cw = max_s_f32(sw - pad * 2.0, 40.0)
+    let ch = max_s_f32(sh - (cy - sy) - pad - footer_h, 24.0)
+    (cx, cy, cw, ch)
+}
+
+pub fn sheet_action_rect(s: GlassSheetState, idx: i32) -> (f32, f32, f32, f32) {
+    let n = s.actions.len().to_i32()
+    if n <= 0 || idx < 0 || idx >= n {
+        return (0.0, 0.0, 0.0, 0.0)
+    }
+    let (sx, sy, sw, sh) = sheet_rect(s)
+    let pad = clamp_s_f32(s.cfg.padding_px, 12.0, 32.0)
+    let btn_h: f32 = 34.0
+    let gap: f32 = 10.0
+    let avail_w = max_s_f32(sw - pad * 2.0, 80.0)
+    let btn_w = min_s_f32((avail_w - gap * (n - 1).to_f32()) / n.to_f32(), 180.0)
+    let total_w = btn_w * n.to_f32() + gap * (n - 1).to_f32()
+    // Right-aligned in LTR (macOS/HIG sheet footer), left-aligned in RTL
+    let start_x: f32 = if s.rtl { sx + pad } else { sx + sw - pad - total_w }
+    let visual_idx: i32 = if s.rtl { (n - 1) - idx } else { idx }
+    let bx = start_x + visual_idx.to_f32() * (btn_w + gap)
+    let by = sy + sh - pad - btn_h
+    (bx, by, btn_w, btn_h)
+}
+
+pub fn sheet_damage_rect(s: GlassSheetState) -> (f32, f32, f32, f32) {
+    let win_w = if s.last_win_w > 64.0 { s.last_win_w } else { 1280.0 }
+    let win_h = if s.last_win_h > 64.0 { s.last_win_h } else { 720.0 }
+    if s.cfg.dim_background && (s.presented || s.scrim_spring.value > 0.01) {
+        return (0.0, 0.0, win_w, win_h)
+    }
+    let (sx, sy, sw, sh) = sheet_rect(s)
+    let pad: f32 = 28.0
+    let rx = max_s_f32(sx - pad, 0.0)
+    let ry = max_s_f32(sy - pad, 0.0)
+    (rx, ry, min_s_f32(sw + pad * 2.0, win_w - rx), min_s_f32(sh + pad * 2.0, win_h - ry))
+}
+
+fn next_enabled_sheet_slot(s: GlassSheetState, cur: i32, dir: i32) -> i32 {
+    let n = s.actions.len().to_i32()
+    let has_close = s.cfg.show_close_button
+    let has_grabber = s.cfg.presentation_style == SHEET_STYLE_BOTTOM && s.cfg.show_drag_indicator
+    let extra_close: i32 = if has_close { 1 } else { 0 }
+    let extra_grab: i32 = if has_grabber { 1 } else { 0 }
+    let total = n + extra_close + extra_grab
+    if total <= 0 {
+        return -3
+    }
+    // Slot order: 0..n-1 actions, then close (-1), then grabber (-2)
+    let cur_pos: i32 = if cur >= 0 && cur < n {
+        cur
+    } else if cur == -1 && has_close {
+        n
+    } else if cur == -2 && has_grabber {
+        n + extra_close
+    } else {
+        0
+    }
+    for step in 1..(total + 1) {
+        let raw = (cur_pos + dir * step) % total
+        let pos = if raw < 0 { raw + total } else { raw }
+        if pos >= 0 && pos < n {
+            if !s.actions[pos.to_u64()].disabled {
+                return pos
+            }
+        } else if pos == n && has_close {
+            return -1
+        } else if has_grabber {
+            return -2
+        }
+    }
+    cur
+}
+
+pub fn update_sheet(mut s: GlassSheetState, inp: vitro_spike.host.VitroInput) {
+    let env_c = s.env.clone()
+    update_sheet_with_env(mut s, inp, env_c)
+}
+
+pub fn update_sheet_with_env(
+    mut s: GlassSheetState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.material.GlassAppearanceEnv,
+) {
+    s.env = env
+    s.just_activated = false
+    s.just_dismissed = false
+    s.just_dismiss_rejected = false
+    if inp.window_width > 64 { s.last_win_w = inp.window_width.to_f32() }
+    if inp.window_height > 64 { s.last_win_h = inp.window_height.to_f32() }
+    let dt = clamp_s_f32(inp.dt_sec, 0.0001, 0.05)
+
+    if s.cfg.disabled && s.presented {
+        force_dismiss_sheet(mut s)
+    }
+
+    // Accessibility-aware spring retuning (Reduce Motion -> critical damping, zero bounce)
+    vitro_spike.spring.retune_accessible(mut s.present_spring, 0.36, 0.14, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.detent_spring, 0.32, 0.18, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.drag_spring, 0.16, 0.10, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.scrim_spring, 0.28, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.dismiss_bounce_spring, 0.24, 0.30, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.hover_spring, 0.20, 0.15, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.press_spring, 0.16, 0.26, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.focus_spring, 0.26, 0.0, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut s.merge_spring, 0.30, 0.20, env.reduce_motion)
+
+    let target_merge: f32 = if s.in_group && !env.reduce_motion { s.smooth_min_k } else { 0.0 }
+    vitro_spike.spring.retarget(mut s.merge_spring, target_merge)
+
+    if s.presented && !s.cfg.disabled {
+        let win_h = if s.last_win_h > 64.0 { s.last_win_h } else { 720.0 }
+        let (sx, sy, sw, sh) = sheet_rect(s)
+        let in_sheet = pt_in_rect_s(inp.mouse_x, inp.mouse_y, sx, sy, sw, sh)
+
+        if in_sheet {
+            s.ptr_norm_x = clamp_s_f32((inp.mouse_x - sx) / max_s_f32(sw, 1.0), 0.0, 1.0)
+            s.ptr_norm_y = clamp_s_f32((inp.mouse_y - sy) / max_s_f32(sh, 1.0), 0.0, 1.0)
+        }
+
+        // Hit-test grabber/header drag zone, close button, and action buttons
+        let hov: i32 = -3
+        let is_bottom = s.cfg.presentation_style == SHEET_STYLE_BOTTOM
+        let grab_zone_h: f32 = if is_bottom && s.cfg.show_drag_indicator { 34.0 } else { 0.0 }
+        if grab_zone_h > 0.0 && pt_in_rect_s(inp.mouse_x, inp.mouse_y, sx, sy, sw, grab_zone_h) {
+            hov = -2
+        }
+        if s.cfg.show_close_button {
+            let (cx, cy, cw, ch) = sheet_close_rect(s)
+            if pt_in_rect_s(inp.mouse_x, inp.mouse_y, cx, cy, cw, ch) {
+                hov = -1
+            }
+        }
+        for i in 0..s.actions.len() {
+            let idx = i.to_i32()
+            if !s.actions[i].disabled {
+                let (bx, by, bw, bh) = sheet_action_rect(s, idx)
+                if pt_in_rect_s(inp.mouse_x, inp.mouse_y, bx, by, bw, bh) {
+                    hov = idx
+                }
+            }
+        }
+        s.hovered_slot = hov
+
+        // Pointer press
+        if inp.mouse_just_pressed != 0 {
+            if !in_sheet {
+                dismiss_sheet(mut s)
+            } else if hov == -2 && is_bottom {
+                s.dragging = true
+                s.drag_start_y = inp.mouse_y
+                s.last_mouse_y = inp.mouse_y
+                s.drag_start_height = sh
+                s.drag_offset_y = 0.0
+                s.drag_velocity_y = 0.0
+                s.pressed_slot = -2
+                s.focused_slot = -2
+            } else if hov != -3 {
+                s.pressed_slot = hov
+                s.focused_slot = hov
+            }
+        }
+
+        // Active bottom-sheet detent/dismiss drag with rubber-band overdrag
+        if s.dragging && inp.mouse_down != 0 {
+            let dy = inp.mouse_y - s.drag_start_y
+            let inst_vel = (inp.mouse_y - s.last_mouse_y) / dt
+            s.drag_velocity_y = s.drag_velocity_y * 0.65 + inst_vel * 0.35
+            s.last_mouse_y = inp.mouse_y
+
+            let max_frac = max_enabled_detent_fraction(s.cfg)
+            let max_h = win_h * max_frac
+            let proposed_h = s.drag_start_height - dy
+            if proposed_h > max_h {
+                let over = proposed_h - max_h
+                let damped = rubber_band(over, win_h * 0.28)
+                s.drag_offset_y = (s.drag_start_height - max_h) - damped
+            } else if dy > 0.0 && s.cfg.interactive_dismiss_disabled {
+                // Rubber-band downward drag when interactive dismiss is disabled
+                s.drag_offset_y = rubber_band(dy, win_h * 0.24)
+            } else {
+                s.drag_offset_y = dy
+            }
+            vitro_spike.spring.retarget(mut s.drag_spring, s.drag_offset_y)
+        }
+
+        // Pointer release: resolve drag snap/dismiss OR button click
+        if inp.mouse_just_released != 0 {
+            if s.dragging {
+                s.dragging = false
+                s.pressed_slot = -3
+                let drop_ratio = s.drag_offset_y / max_s_f32(s.drag_start_height, 120.0)
+                let thresh = clamp_s_f32(s.cfg.dismiss_drag_threshold, 0.18, 0.75)
+                let fast_flick_down = s.drag_velocity_y > 680.0 && s.drag_offset_y > 24.0
+                if drop_ratio >= thresh || fast_flick_down {
+                    dismiss_sheet(mut s)
+                } else {
+                    // Snap to nearest enabled detent using projected height
+                    let proj_h = s.drag_start_height - s.drag_offset_y - s.drag_velocity_y * 0.08
+                    let target_frac = clamp_s_f32(proj_h / max_s_f32(win_h, 200.0), 0.20, 0.95)
+                    let snapped = nearest_enabled_detent(s.cfg, target_frac)
+                    s.active_detent = snapped
+                    s.cfg.detent = snapped
+                    let snap_frac = sheet_detent_fraction(s.cfg, snapped)
+                    vitro_spike.spring.retarget(mut s.detent_spring, snap_frac)
+                    s.drag_offset_y = 0.0
+                    vitro_spike.spring.retarget(mut s.drag_spring, 0.0)
+                }
+            } else if s.pressed_slot != -3 {
+                let slot = s.pressed_slot
+                s.pressed_slot = -3
+                if slot == hov {
+                    if slot == -1 {
+                        force_dismiss_sheet(mut s)
+                    } else if slot >= 0 && slot < s.actions.len().to_i32() {
+                        let act = s.actions[slot.to_u64()]
+                        s.activated_action_idx = slot
+                        s.activated_action_id = act.id.clone()
+                        s.just_activated = true
+                        if act.role == SHEET_ACTION_CANCEL {
+                            force_dismiss_sheet(mut s)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Keyboard navigation & accessibility controls
+        if s.presented && !s.dragging {
+            if inp.key_escape != 0 {
+                dismiss_sheet(mut s)
+            } else if inp.key_tab != 0 {
+                let dir: i32 = if inp.key_shift != 0 { -1 } else { 1 }
+                s.focused_slot = next_enabled_sheet_slot(s, s.focused_slot, dir)
+            } else if inp.key_right != 0 {
+                let dir: i32 = if s.rtl { -1 } else { 1 }
+                s.focused_slot = next_enabled_sheet_slot(s, s.focused_slot, dir)
+            } else if inp.key_left != 0 {
+                let dir: i32 = if s.rtl { 1 } else { -1 }
+                s.focused_slot = next_enabled_sheet_slot(s, s.focused_slot, dir)
+            } else if is_bottom && inp.key_up != 0 {
+                let next_d = step_sheet_detent(s.cfg, s.active_detent, 1)
+                set_sheet_detent(mut s, next_d)
+            } else if is_bottom && inp.key_down != 0 {
+                let next_d = step_sheet_detent(s.cfg, s.active_detent, -1)
+                set_sheet_detent(mut s, next_d)
+            } else if (inp.key_enter != 0 || inp.key_activate != 0) && s.focused_slot != -3 {
+                if s.focused_slot == -1 {
+                    force_dismiss_sheet(mut s)
+                } else if s.focused_slot == -2 && is_bottom {
+                    // Cycle detent on Enter/Space when grabber is focused
+                    let next_d = step_sheet_detent(s.cfg, s.active_detent, 1)
+                    if next_d == s.active_detent {
+                        let down_d = step_sheet_detent(s.cfg, s.active_detent, -1)
+                        set_sheet_detent(mut s, down_d)
+                    } else {
+                        set_sheet_detent(mut s, next_d)
+                    }
+                } else if s.focused_slot >= 0 && s.focused_slot < s.actions.len().to_i32() {
+                    let slot = s.focused_slot
+                    if !s.actions[slot.to_u64()].disabled {
+                        s.activated_action_idx = slot
+                        s.activated_action_id = s.actions[slot.to_u64()].id.clone()
+                        s.just_activated = true
+                        if s.actions[slot.to_u64()].role == SHEET_ACTION_CANCEL {
+                            force_dismiss_sheet(mut s)
+                        }
+                    }
+                }
+            }
+        }
+
+        vitro_spike.spring.retarget(mut s.scrim_spring, if s.cfg.dim_background { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut s.hover_spring, if s.hovered_slot != -3 { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut s.press_spring, if s.pressed_slot != -3 { 1.0 } else { 0.0 })
+        vitro_spike.spring.retarget(mut s.focus_spring, if s.focused { 1.0 } else { 0.0 })
+    } else {
+        vitro_spike.spring.retarget(mut s.present_spring, 0.0)
+        vitro_spike.spring.retarget(mut s.scrim_spring, 0.0)
+        vitro_spike.spring.retarget(mut s.drag_spring, 0.0)
+        vitro_spike.spring.retarget(mut s.hover_spring, 0.0)
+        vitro_spike.spring.retarget(mut s.press_spring, 0.0)
+        vitro_spike.spring.retarget(mut s.focus_spring, 0.0)
+    }
+
+    vitro_spike.spring.step(mut s.present_spring, dt)
+    vitro_spike.spring.step(mut s.detent_spring, dt)
+    vitro_spike.spring.step(mut s.drag_spring, dt)
+    vitro_spike.spring.step(mut s.scrim_spring, dt)
+    vitro_spike.spring.step(mut s.dismiss_bounce_spring, dt)
+    vitro_spike.spring.step(mut s.hover_spring, dt)
+    vitro_spike.spring.step(mut s.press_spring, dt)
+    vitro_spike.spring.step(mut s.focus_spring, dt)
+    vitro_spike.spring.step(mut s.merge_spring, dt)
+}
+
+fn draw_sheet_wrapped_body(
+    x: f32,
+    y: f32,
+    max_width: f32,
+    line_h: f32,
+    scale: f32,
+    font_family: i32,
+    text: str,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+    max_lines: i32,
+    scroll_y: f32,
+    rtl: bool,
+) needs { vitro_spike.host.VitroHost } {
+    if text.len() == 0 || max_width <= 12.0 || max_lines <= 0 {
+        return
+    }
+    let n = text.len()
+    let start: u64 = 0
+    let line_idx: i32 = 0
+    while start < n && line_idx < max_lines {
+        while start < n && text.byte(start).to_i32() == 32 {
+            start = start + 1
+        }
+        if start >= n {
+            return
+        }
+        let end = start
+        let last_space = start
+        let has_space = false
+        let fit_end = start
+        while end < n {
+            let bcode = text.byte(end).to_i32()
+            if bcode == 10 {
+                fit_end = end
+                end = end + 1
+                break
+            }
+            let cand = text[start..end + 1].clone()
+            let w = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, cand)
+            if w <= max_width {
+                fit_end = end + 1
+                if bcode == 32 {
+                    last_space = end
+                    has_space = true
+                }
+                end = end + 1
+            } else {
+                break
+            }
+        }
+        let line_str: str = ""
+        if end < n && end > start && text.byte(end - 1).to_i32() != 10 && line_idx == max_lines - 1 {
+            let rem = text[start..n].clone()
+            line_str = vitro_spike.font_metrics.truncate_text_for(font_family, scale, rem, max_width)
+            start = n
+        } else if end < n && end > start && has_space && last_space > start && text.byte(end - 1).to_i32() != 10 {
+            line_str = text[start..last_space].clone()
+            start = last_space + 1
+        } else {
+            let slice_end = if fit_end > start { fit_end } else { min_s_u64(start + 1, n) }
+            line_str = text[start..slice_end].clone()
+            start = if end > slice_end { end } else { slice_end }
+        }
+        let lw = vitro_spike.font_metrics.measure_text_width_for(font_family, scale, line_str)
+        let draw_x = if rtl { x + max_s_f32(max_width - lw, 0.0) } else { x }
+        let draw_y = y + line_idx.to_f32() * line_h - scroll_y
+        vitro_spike.host.draw_text(draw_x, draw_y, scale, line_str, r, g, b, a)
+        line_idx = line_idx + 1
+    }
+}
+
+pub fn draw_sheet(
+    s: GlassSheetState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_sheet_with_env(s, glass_cfg, s.env, mut reg)
+}
+
+pub fn draw_sheet_with_env(
+    s: GlassSheetState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let pt = clamp_s_f32(s.present_spring.value, 0.0, 1.0)
+    let scrim_t = clamp_s_f32(s.scrim_spring.value, 0.0, 1.0)
+    if pt <= 0.015 && scrim_t <= 0.015 {
+        return
+    }
+
+    let win_w = if s.last_win_w > 64.0 { s.last_win_w } else { 1280.0 }
+    let win_h = if s.last_win_h > 64.0 { s.last_win_h } else { 720.0 }
+
+    // 1. Backdrop dimming scrim
+    if s.cfg.dim_background && scrim_t > 0.01 {
+        let sa = clamp_s_f32(s.cfg.scrim_opacity + (if env.reduce_transparency { 0.12 } else { 0.0 }), 0.0, 0.85) * scrim_t
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: 0.0, y: 0.0, w: win_w, h: win_h, radius: 0.0,
+            r: 0.02, g: 0.03, b: 0.06, a: sa,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    if pt <= 0.015 {
+        return
+    }
+
+    let (sx, sy, sw, sh) = sheet_rect(s)
+    let rad = clamp_s_f32(s.cfg.corner_radius, 12.0, 36.0)
+    vitro_spike.meta.register_node(mut reg, s.id, "GlassSheet", sx, sy, sw, sh)
+
+    // 2. Tahoe Liquid Glass sheet shell
+    let preset = if s.material_preset == vitro_spike.material.MATERIAL_LIQUID_LENS {
+        vitro_spike.material.MATERIAL_REGULAR
+    } else {
+        s.material_preset
+    }
+    let is_clear = preset == vitro_spike.material.MATERIAL_CLEAR
+    let is_prom = preset == vitro_spike.material.MATERIAL_PROMINENT
+    let hov = clamp_s_f32(s.hover_spring.value, 0.0, 1.0)
+    let prs = clamp_s_f32(s.press_spring.value, 0.0, 1.0)
+    let foc = clamp_s_f32(s.focus_spring.value, 0.0, 1.0)
+    let merge_k: f32 = if env.reduce_motion { 0.0 } else { clamp_s_f32(s.merge_spring.value, 0.0, 24.0) }
+    let grp: i32 = if s.group_id > 0 { s.group_id } else { 0 }
+
+    vitro_spike.material.push_glass_shadow(sx, sy, sw, sh, rad, 0.45 * pt, 0.0, s.cfg.disabled, is_clear, env)
+
+    let mat = vitro_spike.material.resolve_adaptive_material(preset, glass_cfg, pt, 0.0, hov * 0.2, foc * 0.3, env)
+    if s.use_custom_tint {
+        mat = vitro_spike.material.with_tint(mat, s.tint_r, s.tint_g, s.tint_b)
+    }
+
+    let pill = vitro_spike.material.build_pill(
+        mat,
+        sx + sw * 0.5,
+        sy + sh * 0.5,
+        sw * 0.5,
+        sh * 0.5,
+        rad,
+        0.0,
+        hov * 0.2,
+        foc * 0.3,
+        merge_k,
+        if reg.selected_id == s.id { 1 } else { 0 },
+        if s.cfg.disabled { 1 } else { 0 },
+    )
+    pill.group_id = grp
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.material.push_material_veil(mat, sx, sy, sw, sh, rad, pt, 1.0)
+    vitro_spike.material.push_specular_rim(sx, sy, sw, sh, rad, mat.rim_intensity, hov * 0.2, 0.0, s.cfg.disabled, env)
+    if !s.cfg.disabled {
+        vitro_spike.material.push_pointer_shimmer(sx, sy, sw, sh, s.ptr_norm_x, s.ptr_norm_y, hov * 0.3, prs * 0.25, env)
+    }
+    vitro_spike.material.push_focus_ring(sx, sy, sw, sh, rad, foc * pt * 0.55, is_prom, env)
+
+    let pad = clamp_s_f32(s.cfg.padding_px, 12.0, 32.0)
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(is_prom, env)
+    let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(is_prom, env)
+    let (div_r, div_g, div_b, div_a) = vitro_spike.material.adaptive_divider_rgba(env)
+    let ink_a = (if s.cfg.disabled { 0.42 } else { 0.96 }) * pt
+    let sec_a = (if s.cfg.disabled { 0.34 } else { 0.78 }) * pt
+
+    // 3. Top HIG capsule drag indicator (bottom sheets)
+    let top_extra: f32 = 0.0
+    if s.cfg.presentation_style == SHEET_STYLE_BOTTOM && s.cfg.show_drag_indicator {
+        top_extra = 14.0
+        let (gx, gy, gw, gh) = sheet_grabber_rect(s)
+        let g_active = s.dragging || s.hovered_slot == -2 || s.focused_slot == -2
+        let ga: f32 = (if g_active { 0.62 } else { 0.34 }) * pt
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: gx, y: gy, w: gw, h: gh, radius: gh * 0.5,
+            r: fg_r, g: fg_g, b: fg_b, a: ga,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if s.focused_slot == -2 {
+            vitro_spike.material.push_focus_ring(gx - 3.0, gy - 3.0, gw + 6.0, gh + 6.0, (gh + 6.0) * 0.5, pt, false, env)
+        }
+    }
+
+    // 4. Header (Title, optional Subtitle, circular Liquid Glass close button, adaptive divider)
+    let title_scale: f32 = 1.42
+    let sub_scale: f32 = 1.02
+    let close_reserve: f32 = if s.cfg.show_close_button { 36.0 } else { 0.0 }
+    let title_max_w = max_s_f32(sw - pad * 2.0 - close_reserve, 48.0)
+
+    if s.title.len() > 0 {
+        let drawn_title = vitro_spike.font_metrics.truncate_text_for(s.font_family, title_scale, s.title, title_max_w)
+        let tw = vitro_spike.font_metrics.measure_text_width_for(s.font_family, title_scale, drawn_title)
+        let tx = if s.rtl { sx + sw - pad - tw } else { sx + pad }
+        let opt_y = vitro_spike.font_metrics.text_optical_y_offset_for(s.font_family, title_scale)
+        vitro_spike.host.draw_text(tx, sy + pad + top_extra + opt_y, title_scale, drawn_title, fg_r, fg_g, fg_b, ink_a)
+    }
+
+    if s.subtitle.len() > 0 {
+        let drawn_sub = vitro_spike.font_metrics.truncate_text_for(s.font_family, sub_scale, s.subtitle, title_max_w)
+        let sub_w = vitro_spike.font_metrics.measure_text_width_for(s.font_family, sub_scale, drawn_sub)
+        let sub_x = if s.rtl { sx + sw - pad - sub_w } else { sx + pad }
+        let opt_s = vitro_spike.font_metrics.text_optical_y_offset_for(s.font_family, sub_scale)
+        vitro_spike.host.draw_text(sub_x, sy + pad + top_extra + 24.0 + opt_s, sub_scale, drawn_sub, sec_r, sec_g, sec_b, sec_a)
+    }
+
+    if s.cfg.show_close_button {
+        let (cx, cy, cw, ch) = sheet_close_rect(s)
+        let c_hov = s.hovered_slot == -1
+        let c_prs = s.pressed_slot == -1
+        let c_foc = s.focused_slot == -1
+        let (hr, hg, hb, ha) = vitro_spike.material.adaptive_hover_wash_rgba(env)
+        let bg_a: f32 = if c_prs { ha * 1.9 } else if c_hov { ha * 1.35 } else { ha * 0.65 }
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx, y: cy, w: cw, h: ch, radius: cw * 0.5,
+            r: hr, g: hg, b: hb, a: bg_a * pt,
+            border_px: if env.increase_contrast { 1.25 } else { 0.75 },
+            br: div_r, bg: div_g, bb: div_b, ba: div_a * pt,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if c_foc {
+            vitro_spike.material.push_focus_ring(cx, cy, cw, ch, cw * 0.5, pt, false, env)
+        }
+        let x_lbl = "x"
+        let xw = vitro_spike.font_metrics.measure_text_width_for(s.font_family, 1.16, x_lbl)
+        let xcap = vitro_spike.font_metrics.text_cap_height_for(s.font_family, 1.16)
+        let xopt = vitro_spike.font_metrics.text_optical_y_offset_for(s.font_family, 1.16)
+        vitro_spike.host.draw_text(cx + (cw - xw) * 0.5, cy + (ch - xcap) * 0.5 + xopt, 1.16, x_lbl, fg_r, fg_g, fg_b, ink_a)
+    }
+
+    let header_h: f32 = if s.subtitle.len() > 0 { 52.0 } else { 34.0 }
+    let div_y = sy + pad + top_extra + header_h
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: sx + pad, y: div_y, w: max_s_f32(sw - pad * 2.0, 0.0),
+        h: if env.increase_contrast { 1.5 } else { 1.0 }, radius: 0.0,
+        r: div_r, g: div_g, b: div_b, a: div_a * 0.80 * pt,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+
+    // 5. Clipped scrollable body content + SwiftUI scrollEdgeEffectStyle
+    let (body_x, body_y, body_w, body_h) = sheet_content_rect(s)
+    vitro_spike.host.VitroHost.set_ui_clip(body_x, body_y, body_w, body_h)
+    let line_h: f32 = 19.0
+    let max_lines = max_s_f32((body_h + s.scroll_offset_px) / line_h + 2.0, 2.0).to_i32()
+    draw_sheet_wrapped_body(
+        body_x,
+        body_y,
+        body_w,
+        line_h,
+        1.10,
+        s.font_family,
+        s.body_text,
+        sec_r,
+        sec_g,
+        sec_b,
+        sec_a,
+        max_lines,
+        s.scroll_offset_px,
+        s.rtl,
+    )
+    if s.scroll_offset_px > 1.0 {
+        let top_int = clamp_s_f32(s.scroll_offset_px / 24.0, 0.0, 1.0) * pt
+        vitro_spike.material.push_scroll_edge_effect(0, s.cfg.scroll_edge_style, body_x, body_y, body_w, body_h, top_int, env)
+    }
+    if s.content_height_px > body_h + s.scroll_offset_px + 1.0 {
+        let bot_int = clamp_s_f32((s.content_height_px - body_h - s.scroll_offset_px) / 24.0, 0.0, 1.0) * pt
+        vitro_spike.material.push_scroll_edge_effect(1, s.cfg.scroll_edge_style, body_x, body_y, body_w, body_h, bot_int, env)
+    }
+    vitro_spike.host.VitroHost.clear_ui_clip()
+
+    // 6. Footer concentric Liquid Glass action bar
+    if s.actions.len() > 0 {
+        let foot_div_y = sy + sh - pad - 44.0
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: sx + pad, y: foot_div_y, w: max_s_f32(sw - pad * 2.0, 0.0),
+            h: if env.increase_contrast { 1.5 } else { 1.0 }, radius: 0.0,
+            r: div_r, g: div_g, b: div_b, a: div_a * 0.70 * pt,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+
+        let inner_rad = vitro_spike.material.concentric_inner_radius(rad, pad * 0.6, 10.0)
+        let (acc_r, acc_g, acc_b) = if s.use_custom_tint {
+            (s.tint_r, s.tint_g, s.tint_b)
+        } else {
+            vitro_spike.material.adaptive_active_accent_rgb(0.14, 0.48, 0.98, env)
+        }
+        let (dest_r, dest_g, dest_b) = vitro_spike.material.adaptive_destructive_rgb(env)
+
+        for i in 0..s.actions.len() {
+            let idx = i.to_i32()
+            let act = s.actions[i]
+            let (bx, by, bw, bh) = sheet_action_rect(s, idx)
+            let is_hov = s.hovered_slot == idx
+            let is_prs = s.pressed_slot == idx
+            let is_foc = s.focused_slot == idx
+
+            let is_primary = act.role == SHEET_ACTION_PRIMARY
+            let is_dest = act.role == SHEET_ACTION_DESTRUCTIVE
+            let is_filled = is_primary || is_dest
+
+            let fill_r: f32 = if is_dest { dest_r } else if is_primary { acc_r } else { fg_r }
+            let fill_g: f32 = if is_dest { dest_g } else if is_primary { acc_g } else { fg_g }
+            let fill_b: f32 = if is_dest { dest_b } else if is_primary { acc_b } else { fg_b }
+            let base_a: f32 = if is_filled {
+                if act.disabled { 0.35 } else if is_prs { 0.96 } else if is_hov { 0.90 } else { 0.84 }
+            } else {
+                if act.disabled { 0.06 } else if is_prs { 0.22 } else if is_hov { 0.16 } else { 0.10 }
+            }
+
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: bx, y: by, w: bw, h: bh, radius: inner_rad,
+                r: fill_r, g: fill_g, b: fill_b, a: base_a * pt,
+                border_px: if env.increase_contrast { 1.5 } else { 1.0 },
+                br: div_r, bg: div_g, bb: div_b, ba: (if is_filled { 0.28 } else { div_a }) * pt,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+
+            if is_foc && !act.disabled {
+                vitro_spike.material.push_focus_ring(bx, by, bw, bh, inner_rad, pt, is_filled, env)
+            }
+
+            let (lbl_r, lbl_g, lbl_b) = vitro_spike.material.adaptive_foreground_rgb(is_filled, env)
+            let lbl_a = (if act.disabled { 0.40 } else { 0.96 }) * pt
+            let lbl_scale: f32 = 1.08
+            let drawn_lbl = vitro_spike.font_metrics.truncate_text_for(s.font_family, lbl_scale, act.label, max_s_f32(bw - 16.0, 24.0))
+            let lw = vitro_spike.font_metrics.measure_text_width_for(s.font_family, lbl_scale, drawn_lbl)
+            let lcap = vitro_spike.font_metrics.text_cap_height_for(s.font_family, lbl_scale)
+            let lopt = vitro_spike.font_metrics.text_optical_y_offset_for(s.font_family, lbl_scale)
+            vitro_spike.host.draw_text(bx + (bw - lw) * 0.5, by + (bh - lcap) * 0.5 + lopt, lbl_scale, drawn_lbl, lbl_r, lbl_g, lbl_b, lbl_a)
+        }
+    }
+}
