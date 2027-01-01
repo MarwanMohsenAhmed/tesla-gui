@@ -1,0 +1,876 @@
+namespace vitro_spike.title_bar
+
+// Component #30a: TitleBar (Catalog Round 5 Stage 1 — macOS 26 Tahoe Liquid Glass & SwiftUI HIG)
+// - SwiftUI .windowStyle(.titleBar) / .windowToolbarStyle: Unified (52px), Compact (38px),
+//   Expanded (68px), and HiddenTitle (40px) styles with spring-animated height morphing,
+// - Authentic macOS traffic-light window controls (Close red, Minimize yellow, Zoom green) with
+//   12px diameter, 8px spacing, synchronized hover glyph reveal (x / - / +), unsaved document dirty
+//   dot, and inactive-window desaturation,
+// - Document proxy vector icon, centered or leading title + subtitle with optical vertical centering
+//   and tail ellipsis truncation,
+// - Trailing concentric Liquid Glass accessory action pills with SF-style vector glyphs, active tint,
+//   and live Cmd/Ctrl keyboard shortcut routing,
+// - Window drag region (drag_delta_x/y) and double-click-to-zoom detection on empty chrome,
+// - Full GlassEffectContainer / glassEffectUnion morphing, tight damage_rect, and 0 idle GPU wakeups,
+// - Full Accessibility: light/dark backdrop polarity, Reduce Transparency, Increase Contrast,
+//   Reduce Motion (critical damping + zero morph necking), Tinted Mode, Focus Ring, and RTL mirroring.
+
+pub const TITLEBAR_STYLE_UNIFIED: i32 = 0
+pub const TITLEBAR_STYLE_COMPACT: i32 = 1
+pub const TITLEBAR_STYLE_EXPANDED: i32 = 2
+pub const TITLEBAR_STYLE_HIDDEN_TITLE: i32 = 3
+
+pub const TRAFFIC_NONE: i32 = 0
+pub const TRAFFIC_CLOSE: i32 = 1
+pub const TRAFFIC_MINIMIZE: i32 = 2
+pub const TRAFFIC_ZOOM: i32 = 3
+
+pub struct TitleBarAction {
+    pub id: str,
+    pub label: str,
+    pub icon: str,
+    pub shortcut: str,
+    pub active: bool,
+    pub disabled: bool,
+}
+
+pub struct TitleBarState {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub title: str,
+    pub subtitle: str,
+    pub cfg: vitro_spike.meta.TitleBarConfig,
+    pub actions: Vec<TitleBarAction>,
+    pub font_family: i32,
+    pub focused: bool,
+    pub focused_slot: i32,          // -1=none, 0..2=traffic lights, 3..=actions
+    pub hovered_traffic: i32,       // 0=none, 1=close, 2=min, 3=zoom
+    pub pressed_traffic: i32,
+    pub hovered_action: i32,        // -1=none
+    pub pressed_action: i32,
+    pub is_dragging: bool,
+    pub drag_anchor_x: f32,
+    pub drag_anchor_y: f32,
+    pub drag_delta_x: f32,
+    pub drag_delta_y: f32,
+    pub just_dragged: bool,
+    pub last_click_age: f32,
+    pub just_clicked_control: i32,  // TRAFFIC_NONE..TRAFFIC_ZOOM
+    pub just_double_clicked_zoom: bool,
+    pub just_triggered_action_id: str,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    pub traffic_hover_spring: vitro_spike.spring.Spring1D,
+    pub hover_spring: vitro_spike.spring.Spring1D,
+    pub press_spring: vitro_spike.spring.Spring1D,
+    pub height_spring: vitro_spike.spring.Spring1D,
+    pub focus_spring: vitro_spike.spring.Spring1D,
+    pub merge_spring: vitro_spike.spring.Spring1D,
+    pub env: vitro_spike.material.GlassAppearanceEnv,
+    pub group_id: i32,
+    pub union_id: i32,
+    pub in_group: bool,
+    pub smooth_min_k: f32,
+    pub use_custom_tint: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub rtl: bool,
+}
+
+fn clamp_tb(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min_tb(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+fn max_tb(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn abs_tb(v: f32) -> f32 {
+    if v < 0.0 { 0.0 - v } else { v }
+}
+
+fn pt_in_tb(px: f32, py: f32, rx: f32, ry: f32, rw: f32, rh: f32) -> bool {
+    px >= rx && px <= rx + rw && py >= ry && py <= ry + rh
+}
+
+fn push_tb_rect(x: f32, y: f32, w: f32, h: f32, rad: f32, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    if a <= 0.002 || w <= 0.0 || h <= 0.0 {
+        return
+    }
+    vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+        x: x, y: y, w: w, h: h, radius: rad,
+        r: r, g: g, b: b, a: a,
+        border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+        _pad0: 0.0, _pad1: 0.0,
+    })
+}
+
+pub fn title_bar_action(
+    id: str,
+    label: str,
+    icon: str,
+    shortcut: str,
+    active: bool,
+    disabled: bool,
+) -> TitleBarAction {
+    TitleBarAction {
+        id: id.clone(),
+        label: label.clone(),
+        icon: icon.clone(),
+        shortcut: shortcut.clone(),
+        active: active,
+        disabled: disabled,
+    }
+}
+
+pub fn title_bar_target_height(cfg: vitro_spike.meta.TitleBarConfig) -> f32 {
+    match cfg.style {
+        1 => 38.0,
+        2 => 68.0,
+        3 => 40.0,
+        _ => clamp_tb(cfg.height, 36.0, 84.0),
+    }
+}
+
+pub fn title_bar_new(
+    id: str,
+    x: f32,
+    y: f32,
+    title: str,
+    subtitle: str,
+    cfg: vitro_spike.meta.TitleBarConfig,
+    move actions: Vec<TitleBarAction>,
+) -> TitleBarState {
+    let h0 = title_bar_target_height(cfg)
+    TitleBarState {
+        id: id.clone(),
+        x: x,
+        y: y,
+        title: title.clone(),
+        subtitle: subtitle.clone(),
+        cfg: cfg,
+        actions: move actions,
+        font_family: 0,
+        focused: false,
+        focused_slot: -1,
+        hovered_traffic: TRAFFIC_NONE,
+        pressed_traffic: TRAFFIC_NONE,
+        hovered_action: -1,
+        pressed_action: -1,
+        is_dragging: false,
+        drag_anchor_x: 0.0,
+        drag_anchor_y: 0.0,
+        drag_delta_x: 0.0,
+        drag_delta_y: 0.0,
+        just_dragged: false,
+        last_click_age: 10.0,
+        just_clicked_control: TRAFFIC_NONE,
+        just_double_clicked_zoom: false,
+        just_triggered_action_id: "",
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        traffic_hover_spring: vitro_spike.spring.preset_titlebar_traffic_hover(0.0),
+        hover_spring: vitro_spike.spring.preset_titlebar_hover(0.0),
+        press_spring: vitro_spike.spring.preset_titlebar_press(0.0),
+        height_spring: vitro_spike.spring.preset_titlebar_height(h0),
+        focus_spring: vitro_spike.spring.preset_titlebar_focus(0.0),
+        merge_spring: vitro_spike.spring.preset_glass_morph(0.0),
+        env: vitro_spike.material.default_glass_env(),
+        group_id: 0,
+        union_id: 0,
+        in_group: false,
+        smooth_min_k: 0.0,
+        use_custom_tint: false,
+        tint_r: 0.14,
+        tint_g: 0.50,
+        tint_b: 1.00,
+        rtl: false,
+    }
+}
+
+pub fn set_title_bar_env(mut tb: TitleBarState, env: vitro_spike.material.GlassAppearanceEnv) {
+    tb.env = env
+}
+
+pub fn set_title_bar_group(mut tb: TitleBarState, group_id: i32, union_id: i32) {
+    tb.group_id = group_id
+    tb.union_id = union_id
+    tb.in_group = group_id > 0
+}
+
+pub fn set_title_bar_material(mut tb: TitleBarState, preset: i32) {
+    tb.cfg.variant = preset
+}
+
+pub fn set_title_bar_tint(mut tb: TitleBarState, use_custom: bool, r: f32, g: f32, b: f32) {
+    tb.use_custom_tint = use_custom
+    tb.tint_r = clamp_tb(r, 0.0, 1.0)
+    tb.tint_g = clamp_tb(g, 0.0, 1.0)
+    tb.tint_b = clamp_tb(b, 0.0, 1.0)
+}
+
+pub fn set_title_bar_rtl(mut tb: TitleBarState, rtl: bool) {
+    tb.rtl = rtl
+}
+
+pub fn set_title_bar_style(mut tb: TitleBarState, style: i32) {
+    tb.cfg.style = style
+    let th = title_bar_target_height(tb.cfg)
+    vitro_spike.spring.retarget(mut tb.height_spring, th)
+}
+
+pub fn set_title_bar_window_active(mut tb: TitleBarState, active: bool) {
+    tb.cfg.window_active = active
+}
+
+pub fn set_title_bar_dirty(mut tb: TitleBarState, dirty: bool) {
+    tb.cfg.document_dirty = dirty
+}
+
+pub fn reposition_title_bar(mut tb: TitleBarState, x: f32, y: f32, width: f32) {
+    tb.x = x
+    tb.y = y
+    tb.cfg.width = max_tb(width, 220.0)
+}
+
+pub fn title_bar_bounds(tb: TitleBarState) -> (f32, f32, f32, f32) {
+    let h = max_tb(tb.height_spring.value, 32.0)
+    (tb.x, tb.y, max_tb(tb.cfg.width, 220.0), h)
+}
+
+pub fn title_bar_edge_distance(a: TitleBarState, b: TitleBarState) -> f32 {
+    let (ax, ay, aw, ah) = title_bar_bounds(a)
+    let (bx, by, bw, bh) = title_bar_bounds(b)
+    vitro_spike.container.rect_edge_distance(
+        ax + aw * 0.5, ay + ah * 0.5, aw * 0.5, ah * 0.5,
+        bx + bw * 0.5, by + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
+}
+
+pub fn is_title_bar_animating(tb: TitleBarState) -> bool {
+    vitro_spike.spring.is_moving(tb.traffic_hover_spring)
+        || vitro_spike.spring.is_moving(tb.hover_spring)
+        || vitro_spike.spring.is_moving(tb.press_spring)
+        || vitro_spike.spring.is_moving(tb.height_spring)
+        || vitro_spike.spring.is_moving(tb.focus_spring)
+        || vitro_spike.spring.is_moving(tb.merge_spring)
+        || tb.is_dragging
+}
+
+pub fn title_bar_damage_rect(tb: TitleBarState) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, bh) = title_bar_bounds(tb)
+    let pad: f32 = 24.0
+    (bx - pad, by - pad, bw + pad * 2.0, bh + pad * 2.0)
+}
+
+fn traffic_light_center(tb: TitleBarState, idx: i32) -> (f32, f32) {
+    let (bx, by, bw, bh) = title_bar_bounds(tb)
+    let cy = by + bh * 0.5
+    let inset: f32 = 20.0
+    let step: f32 = 20.0
+    if tb.rtl {
+        (bx + bw - inset - idx.to_f32() * step, cy)
+    } else {
+        (bx + inset + idx.to_f32() * step, cy)
+    }
+}
+
+fn action_pill_width(act: TitleBarAction, font_family: i32) -> f32 {
+    if act.label.len() == 0 {
+        30.0
+    } else {
+        let tw = vitro_spike.font_metrics.measure_text_width_for(font_family, 0.96, act.label)
+        let icon_w: f32 = if act.icon.len() > 0 { 16.0 } else { 0.0 }
+        clamp_tb(tw + icon_w + 18.0, 34.0, 120.0)
+    }
+}
+
+fn action_pill_rect(tb: TitleBarState, idx: u64) -> (f32, f32, f32, f32) {
+    let (bx, by, bw, bh) = title_bar_bounds(tb)
+    let ph = min_tb(28.0, bh - 10.0)
+    let py = by + (bh - ph) * 0.5
+    let n = tb.actions.len()
+    let gap: f32 = 6.0
+    let edge_pad: f32 = 12.0
+
+    let total_w: f32 = 0.0
+    for i in 0..n {
+        total_w += action_pill_width(tb.actions[i], tb.font_family)
+        if i + 1 < n {
+            total_w += gap
+        }
+    }
+
+    let start_x: f32 = if tb.rtl {
+        bx + edge_pad
+    } else {
+        bx + bw - edge_pad - total_w
+    }
+
+    let cur_x = start_x
+    for i in 0..n {
+        let w = action_pill_width(tb.actions[i], tb.font_family)
+        if i == idx {
+            return (cur_x, py, w, ph)
+        }
+        cur_x += w + gap
+    }
+    (start_x, py, 30.0, ph)
+}
+
+fn traffic_enabled(tb: TitleBarState, ctrl: i32) -> bool {
+    if tb.cfg.disabled || !tb.cfg.show_traffic_lights {
+        return false
+    }
+    match ctrl {
+        1 => tb.cfg.can_close,
+        2 => tb.cfg.can_minimize,
+        3 => tb.cfg.can_zoom,
+        _ => false,
+    }
+}
+
+pub fn update_title_bar(
+    mut tb: TitleBarState,
+    inp: vitro_spike.host.VitroInput,
+    dt_sec: f32,
+) {
+    let env_c = tb.env.clone()
+    update_title_bar_with_env(mut tb, inp, env_c, dt_sec)
+}
+
+pub fn update_title_bar_with_env(
+    mut tb: TitleBarState,
+    inp: vitro_spike.host.VitroInput,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    dt_sec: f32,
+) {
+    tb.env = env
+    tb.just_clicked_control = TRAFFIC_NONE
+    tb.just_double_clicked_zoom = false
+    tb.just_triggered_action_id = ""
+    tb.just_dragged = false
+    tb.drag_delta_x = 0.0
+    tb.drag_delta_y = 0.0
+
+    let dt = clamp_tb(dt_sec, 0.001, 0.05)
+    if tb.last_click_age < 5.0 {
+        tb.last_click_age += dt
+    }
+
+    // Retune springs for Reduce Motion accessibility
+    vitro_spike.spring.retune_accessible(mut tb.traffic_hover_spring, 0.18, 0.10, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut tb.hover_spring, 0.20, 0.12, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut tb.press_spring, 0.15, 0.24, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut tb.height_spring, 0.28, 0.14, env.reduce_motion)
+    vitro_spike.spring.retune_accessible(mut tb.focus_spring, 0.24, 0.0, env.reduce_motion)
+    vitro_spike.spring.retarget(mut tb.height_spring, title_bar_target_height(tb.cfg))
+
+    let (bx, by, bw, bh) = title_bar_bounds(tb)
+    let inside_bar = pt_in_tb(inp.mouse_x, inp.mouse_y, bx, by, bw, bh)
+    if inside_bar && bw > 1.0 && bh > 1.0 {
+        tb.ptr_norm_x = clamp_tb((inp.mouse_x - bx) / bw, 0.0, 1.0)
+        tb.ptr_norm_y = clamp_tb((inp.mouse_y - by) / bh, 0.0, 1.0)
+    }
+
+    let hov_t: i32 = TRAFFIC_NONE
+    let hov_a: i32 = -1
+    let in_traffic_cluster = false
+
+    if !tb.cfg.disabled {
+        // 1. Traffic-light cluster hit-test (synchronized macOS glyph reveal)
+        if tb.cfg.show_traffic_lights {
+            let (c0x, c0y) = traffic_light_center(tb, 0)
+            let (c2x, _) = traffic_light_center(tb, 2)
+            let min_tx = min_tb(c0x, c2x) - 8.0
+            let max_tx = max_tb(c0x, c2x) + 8.0
+            if pt_in_tb(inp.mouse_x, inp.mouse_y, min_tx, c0y - 9.0, max_tx - min_tx, 18.0) {
+                in_traffic_cluster = true
+            }
+            for i in 0..3 {
+                let ctrl = i.to_i32() + 1
+                let (cx, cy) = traffic_light_center(tb, i.to_i32())
+                let dx = inp.mouse_x - cx
+                let dy = inp.mouse_y - cy
+                if dx * dx + dy * dy <= 64.0 && traffic_enabled(tb, ctrl) {
+                    hov_t = ctrl
+                }
+            }
+        }
+
+        // 2. Trailing accessory pills hit-test
+        let an = tb.actions.len()
+        for i in 0..an {
+            if !tb.actions[i].disabled {
+                let (ax, ay, aw, ah) = action_pill_rect(tb, i)
+                if pt_in_tb(inp.mouse_x, inp.mouse_y, ax, ay, aw, ah) {
+                    hov_a = i.to_i32()
+                }
+            }
+        }
+
+        // 3. Pointer press / drag / release
+        if inp.mouse_just_pressed != 0 {
+            if hov_t != TRAFFIC_NONE {
+                tb.pressed_traffic = hov_t
+                tb.pressed_action = -1
+                tb.is_dragging = false
+            } else if hov_a >= 0 {
+                tb.pressed_action = hov_a
+                tb.pressed_traffic = TRAFFIC_NONE
+                tb.is_dragging = false
+            } else if inside_bar {
+                // Double-click zoom on empty TitleBar chrome
+                if tb.cfg.double_click_to_zoom && tb.last_click_age <= 0.35 {
+                    tb.just_double_clicked_zoom = true
+                    tb.last_click_age = 10.0
+                } else {
+                    tb.last_click_age = 0.0
+                }
+                if tb.cfg.draggable {
+                    tb.is_dragging = true
+                    tb.drag_anchor_x = inp.mouse_x
+                    tb.drag_anchor_y = inp.mouse_y
+                }
+            }
+        }
+
+        if tb.is_dragging && inp.mouse_down != 0 {
+            let dx = inp.mouse_x - tb.drag_anchor_x
+            let dy = inp.mouse_y - tb.drag_anchor_y
+            if abs_tb(dx) > 0.25 || abs_tb(dy) > 0.25 {
+                tb.drag_delta_x = dx
+                tb.drag_delta_y = dy
+                tb.x += dx
+                tb.y += dy
+                tb.drag_anchor_x = inp.mouse_x
+                tb.drag_anchor_y = inp.mouse_y
+                tb.just_dragged = true
+            }
+        }
+
+        if inp.mouse_just_released != 0 {
+            if tb.pressed_traffic != TRAFFIC_NONE && tb.pressed_traffic == hov_t {
+                tb.just_clicked_control = tb.pressed_traffic
+            }
+            if tb.pressed_action >= 0 && tb.pressed_action == hov_a {
+                let idx = tb.pressed_action.to_u64()
+                if idx < tb.actions.len() {
+                    tb.just_triggered_action_id = tb.actions[idx].id.clone()
+                }
+            }
+            tb.pressed_traffic = TRAFFIC_NONE
+            tb.pressed_action = -1
+            tb.is_dragging = false
+        }
+
+        // 4. Live keyboard shortcuts for accessory actions
+        let an2 = tb.actions.len()
+        for i in 0..an2 {
+            if !tb.actions[i].disabled && tb.actions[i].shortcut.len() > 0 {
+                if vitro_spike.menu.menu_shortcut_matches(tb.actions[i].shortcut, inp) {
+                    tb.just_triggered_action_id = tb.actions[i].id.clone()
+                    break
+                }
+            }
+        }
+
+        // 5. Focused keyboard navigation (Left/Right mirrored in RTL, Enter/Space activate, Escape blur)
+        if tb.focused {
+            let total_slots = 3 + tb.actions.len().to_i32()
+            let step_dir: i32 = 0
+            if inp.key_right != 0 {
+                step_dir = if tb.rtl { -1 } else { 1 }
+            } else if inp.key_left != 0 {
+                step_dir = if tb.rtl { 1 } else { -1 }
+            }
+            if step_dir != 0 && total_slots > 0 {
+                if tb.focused_slot < 0 {
+                    tb.focused_slot = 0
+                } else {
+                    tb.focused_slot = (tb.focused_slot + step_dir + total_slots) % total_slots
+                }
+            }
+            if inp.key_enter != 0 || inp.key_activate != 0 {
+                if tb.focused_slot >= 0 && tb.focused_slot < 3 {
+                    let ctrl = tb.focused_slot + 1
+                    if traffic_enabled(tb, ctrl) {
+                        tb.just_clicked_control = ctrl
+                    }
+                } else if tb.focused_slot >= 3 {
+                    let a_idx = (tb.focused_slot - 3).to_u64()
+                    if a_idx < tb.actions.len() && !tb.actions[a_idx].disabled {
+                        tb.just_triggered_action_id = tb.actions[a_idx].id.clone()
+                    }
+                }
+            }
+            if inp.key_escape != 0 {
+                tb.focused = false
+                tb.focused_slot = -1
+            }
+        }
+    } else {
+        tb.pressed_traffic = TRAFFIC_NONE
+        tb.pressed_action = -1
+        tb.is_dragging = false
+    }
+
+    tb.hovered_traffic = hov_t
+    tb.hovered_action = hov_a
+
+    let th_target: f32 = if in_traffic_cluster || hov_t != TRAFFIC_NONE { 1.0 } else { 0.0 }
+    let hov_target: f32 = if inside_bar || hov_a >= 0 { 1.0 } else { 0.0 }
+    let prs_target: f32 = if tb.pressed_traffic != TRAFFIC_NONE || tb.pressed_action >= 0 { 1.0 } else { 0.0 }
+    let foc_target: f32 = if tb.focused && !tb.cfg.disabled { 1.0 } else { 0.0 }
+
+    vitro_spike.spring.retarget(mut tb.traffic_hover_spring, th_target)
+    vitro_spike.spring.retarget(mut tb.hover_spring, hov_target)
+    vitro_spike.spring.retarget(mut tb.press_spring, prs_target)
+    vitro_spike.spring.retarget(mut tb.focus_spring, foc_target)
+
+    vitro_spike.spring.step(mut tb.traffic_hover_spring, dt)
+    vitro_spike.spring.step(mut tb.hover_spring, dt)
+    vitro_spike.spring.step(mut tb.press_spring, dt)
+    vitro_spike.spring.step(mut tb.height_spring, dt)
+    vitro_spike.spring.step(mut tb.focus_spring, dt)
+    vitro_spike.spring.step(mut tb.merge_spring, dt)
+}
+
+fn draw_traffic_light_glyph(cx: f32, cy: f32, ctrl: i32, alpha: f32) needs { vitro_spike.host.VitroHost } {
+    if alpha <= 0.04 {
+        return
+    }
+    let gr: f32 = 0.24
+    let gg: f32 = 0.08
+    let gb: f32 = 0.06
+    if ctrl == TRAFFIC_CLOSE {
+        // Crisp X vector glyph
+        push_tb_rect(cx - 2.6, cy - 0.65, 5.2, 1.3, 0.65, gr, gg, gb, alpha)
+        push_tb_rect(cx - 0.65, cy - 2.6, 1.3, 5.2, 0.65, gr, gg, gb, alpha)
+    } else if ctrl == TRAFFIC_MINIMIZE {
+        // Crisp minus bar
+        push_tb_rect(cx - 3.0, cy - 0.65, 6.0, 1.3, 0.65, 0.36, 0.22, 0.02, alpha)
+    } else if ctrl == TRAFFIC_ZOOM {
+        // Crisp expand arrows / plus glyph
+        push_tb_rect(cx - 2.8, cy - 0.65, 5.6, 1.3, 0.65, 0.04, 0.30, 0.08, alpha)
+        push_tb_rect(cx - 0.65, cy - 2.8, 1.3, 5.6, 0.65, 0.04, 0.30, 0.08, alpha)
+    }
+}
+
+fn draw_action_icon(cx: f32, cy: f32, icon: str, r: f32, g: f32, b: f32, a: f32) needs { vitro_spike.host.VitroHost } {
+    if icon == "sidebar" {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 5.0, y: cy - 3.8, w: 10.0, h: 7.6, radius: 1.8,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.25, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_tb_rect(cx - 1.8, cy - 3.2, 1.2, 6.4, 0.5, r, g, b, a)
+    } else if icon == "inspector" {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 5.0, y: cy - 3.8, w: 10.0, h: 7.6, radius: 1.8,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.25, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_tb_rect(cx + 0.8, cy - 3.2, 1.2, 6.4, 0.5, r, g, b, a)
+    } else if icon == "share" {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 3.6, y: cy - 1.0, w: 7.2, h: 5.2, radius: 1.4,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.25, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_tb_rect(cx - 0.65, cy - 4.8, 1.3, 5.2, 0.65, r, g, b, a)
+        push_tb_rect(cx - 2.4, cy - 4.2, 4.8, 1.2, 0.6, r, g, b, a)
+    } else if icon == "search" {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 4.2, y: cy - 4.2, w: 6.4, h: 6.4, radius: 3.2,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_tb_rect(cx + 1.2, cy + 1.2, 3.0, 1.4, 0.7, r, g, b, a)
+    } else if icon == "gear" || icon == "settings" {
+        vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+            x: cx - 4.0, y: cy - 4.0, w: 8.0, h: 8.0, radius: 4.0,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.4, br: r, bg: g, bb: b, ba: a, _pad0: 0.0, _pad1: 0.0,
+        })
+        push_tb_rect(cx - 1.5, cy - 1.5, 3.0, 3.0, 1.5, r, g, b, a)
+    } else {
+        // Default SF plus
+        push_tb_rect(cx - 4.0, cy - 0.7, 8.0, 1.4, 0.7, r, g, b, a)
+        push_tb_rect(cx - 0.7, cy - 4.0, 1.4, 8.0, 0.7, r, g, b, a)
+    }
+}
+
+pub fn draw_title_bar(
+    tb: TitleBarState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    draw_title_bar_with_env(tb, glass_cfg, tb.env, mut reg)
+}
+
+pub fn draw_title_bar_with_env(
+    tb: TitleBarState,
+    glass_cfg: vitro_spike.meta.GlassSurfaceConfig,
+    env: vitro_spike.material.GlassAppearanceEnv,
+    mut reg: vitro_spike.meta.SceneRegistry,
+) needs { vitro_spike.host.VitroHost } {
+    let (bx, by, bw, bh) = title_bar_bounds(tb)
+    vitro_spike.meta.register_node(mut reg, tb.id, "TitleBar", bx, by, bw, bh)
+
+    let rad = clamp_tb(tb.cfg.corner_radius, 0.0, bh * 0.5)
+    let hov = clamp_tb(tb.hover_spring.value, 0.0, 1.0)
+    let prs = clamp_tb(tb.press_spring.value, 0.0, 1.0)
+    let foc = clamp_tb(tb.focus_spring.value, 0.0, 1.0)
+    let th_v = clamp_tb(tb.traffic_hover_spring.value, 0.0, 1.0)
+    let merge_k = clamp_tb(tb.merge_spring.value, 0.0, 24.0)
+    let eff_k: f32 = if env.reduce_motion { 0.0 } else { merge_k }
+    let sel_i: i32 = if reg.selected_id == tb.id { 1 } else { 0 }
+
+    let preset = if tb.cfg.variant == vitro_spike.material.MATERIAL_LIQUID_LENS {
+        vitro_spike.material.MATERIAL_CHROME
+    } else {
+        tb.cfg.variant
+    }
+    let is_clear = preset == vitro_spike.material.MATERIAL_CLEAR
+
+    // 1. Adaptive Liquid Glass TitleBar Chrome Shell
+    vitro_spike.material.push_glass_shadow(bx, by, bw, bh, rad, hov * 0.35, prs * 0.25, tb.cfg.disabled, is_clear, env)
+    let mat = vitro_spike.material.resolve_adaptive_material(
+        preset,
+        glass_cfg,
+        1.0,
+        prs * 0.25,
+        hov * 0.35,
+        foc,
+        env,
+    )
+    let pill = vitro_spike.material.build_pill(
+        mat,
+        bx + bw * 0.5,
+        by + bh * 0.5,
+        bw * 0.5,
+        bh * 0.5,
+        rad,
+        prs * 0.25,
+        hov * 0.35,
+        foc,
+        eff_k,
+        sel_i,
+        if tb.cfg.disabled { 1 } else { 0 },
+    )
+    pill.group_id = if tb.group_id > 0 { tb.group_id } else { 0 }
+    vitro_spike.host.VitroHost.push_pill(pill)
+    vitro_spike.material.push_material_veil(mat, bx, by, bw, bh, rad, 1.0, 1.0)
+    vitro_spike.material.push_specular_rim(bx, by, bw, bh, rad, mat.rim_intensity, hov * 0.35, prs * 0.3, tb.cfg.disabled, env)
+    if !tb.cfg.disabled {
+        vitro_spike.material.push_pointer_shimmer(bx, by, bw, bh, tb.ptr_norm_x, tb.ptr_norm_y, hov * 0.4, prs * 0.35, env)
+    }
+    vitro_spike.material.push_focus_ring(bx, by, bw, bh, rad, foc, false, env)
+
+    // Subtle bottom hairline divider separating TitleBar from window content
+    let (dr, dg, db, da) = vitro_spike.material.adaptive_divider_rgba(env)
+    push_tb_rect(bx + 8.0, by + bh - 1.0, max_tb(bw - 16.0, 0.0), 1.0, 0.5, dr, dg, db, da)
+
+    // 2. macOS Traffic-Light Window Controls (Close / Minimize / Zoom)
+    let light_bg = vitro_spike.material.is_light_backdrop(env)
+    if tb.cfg.show_traffic_lights {
+        for i in 0..3 {
+            let ctrl = i.to_i32() + 1
+            let (cx, cy) = traffic_light_center(tb, i.to_i32())
+            let enabled = traffic_enabled(tb, ctrl)
+            let show_color = enabled && (tb.cfg.window_active || th_v > 0.15)
+            let is_prs = tb.pressed_traffic == ctrl
+            let cr: f32 = if !show_color {
+                if light_bg { 0.72 } else { 0.34 }
+            } else if ctrl == TRAFFIC_CLOSE {
+                1.00
+            } else if ctrl == TRAFFIC_MINIMIZE {
+                0.996
+            } else {
+                0.157
+            }
+            let cg: f32 = if !show_color {
+                if light_bg { 0.72 } else { 0.35 }
+            } else if ctrl == TRAFFIC_CLOSE {
+                0.373
+            } else if ctrl == TRAFFIC_MINIMIZE {
+                0.737
+            } else {
+                0.784
+            }
+            let cb: f32 = if !show_color {
+                if light_bg { 0.74 } else { 0.38 }
+            } else if ctrl == TRAFFIC_CLOSE {
+                0.341
+            } else if ctrl == TRAFFIC_MINIMIZE {
+                0.180
+            } else {
+                0.251
+            }
+            let ca: f32 = if enabled { 0.96 } else { 0.35 }
+            let dim_mul: f32 = if is_prs { 0.80 } else { 1.0 }
+            let d: f32 = 12.0
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: cx - d * 0.5, y: cy - d * 0.5, w: d, h: d, radius: d * 0.5,
+                r: cr * dim_mul, g: cg * dim_mul, b: cb * dim_mul, a: ca,
+                border_px: if env.increase_contrast { 1.2 } else { 0.75 },
+                br: cr * 0.65, bg: cg * 0.65, bb: cb * 0.65, ba: ca * 0.55,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+
+            // Unsaved document dirty dot inside Close button when not hovering
+            if ctrl == TRAFFIC_CLOSE && tb.cfg.document_dirty && th_v < 0.35 {
+                push_tb_rect(cx - 2.0, cy - 2.0, 4.0, 4.0, 2.0, 0.25, 0.06, 0.04, 0.75 * (1.0 - th_v * 2.0))
+            }
+
+            // Synchronized hover glyph reveal
+            if enabled && th_v > 0.05 {
+                draw_traffic_light_glyph(cx, cy, ctrl, th_v * 0.85)
+            }
+
+            // Keyboard focus ring on individual traffic light
+            if tb.focused && tb.focused_slot == i.to_i32() {
+                vitro_spike.material.push_focus_ring(cx - 7.5, cy - 7.5, 15.0, 15.0, 7.5, 1.0, false, env)
+            }
+        }
+    }
+
+    // 3. Window Title, Subtitle & Document Proxy Icon
+    let (fg_r, fg_g, fg_b) = vitro_spike.material.adaptive_foreground_rgb(false, env)
+    let (sec_r, sec_g, sec_b) = vitro_spike.material.adaptive_secondary_foreground_rgb(false, env)
+    let ink_a: f32 = if tb.cfg.disabled { 0.42 } else if tb.cfg.window_active { 0.96 } else { 0.62 }
+
+    if tb.cfg.style != TITLEBAR_STYLE_HIDDEN_TITLE {
+        let traffic_reserve: f32 = if tb.cfg.show_traffic_lights { 80.0 } else { 18.0 }
+        let an = tb.actions.len()
+        let act_reserve: f32 = 16.0
+        for i in 0..an {
+            act_reserve += action_pill_width(tb.actions[i], tb.font_family) + 6.0
+        }
+
+        let title_scale: f32 = if tb.cfg.style == TITLEBAR_STYLE_COMPACT { 1.06 } else if tb.cfg.style == TITLEBAR_STYLE_EXPANDED { 1.24 } else { 1.15 }
+        let sub_scale: f32 = 0.92
+        let has_sub = tb.subtitle.len() > 0 && tb.cfg.style != TITLEBAR_STYLE_COMPACT
+        let proxy_w: f32 = if tb.cfg.show_document_proxy { 18.0 } else { 0.0 }
+
+        let avail_w = max_tb(bw - traffic_reserve - act_reserve - proxy_w - 16.0, 48.0)
+        let shown_title = vitro_spike.font_metrics.truncate_text_for(tb.font_family, title_scale, tb.title, avail_w)
+        let tw = vitro_spike.font_metrics.measure_text_width_for(tb.font_family, title_scale, shown_title)
+        let cap_t = vitro_spike.font_metrics.text_cap_height_for(tb.font_family, title_scale)
+        let opt_t = vitro_spike.font_metrics.text_optical_y_offset_for(tb.font_family, title_scale)
+
+        let block_w = tw + proxy_w
+        let tx: f32 = if tb.cfg.title_alignment == 0 {
+            let centered = bx + (bw - block_w) * 0.5
+            let lo = bx + (if tb.rtl { act_reserve } else { traffic_reserve })
+            let hi = bx + bw - (if tb.rtl { traffic_reserve } else { act_reserve }) - block_w
+            clamp_tb(centered, lo, max_tb(lo, hi))
+        } else if tb.rtl {
+            bx + bw - traffic_reserve - block_w
+        } else {
+            bx + traffic_reserve
+        }
+
+        let ty: f32 = if has_sub {
+            by + bh * 0.5 - cap_t * 0.88 + opt_t
+        } else {
+            by + (bh - cap_t) * 0.5 + opt_t
+        }
+
+        // Document proxy icon
+        if tb.cfg.show_document_proxy {
+            let px_cx = if tb.rtl { tx + tw + 9.0 } else { tx + 6.0 }
+            let px_cy = ty + cap_t * 0.5
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: px_cx - 4.0, y: px_cy - 5.0, w: 8.0, h: 10.0, radius: 1.8,
+                r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                border_px: 1.25, br: sec_r, bg: sec_g, bb: sec_b, ba: ink_a * 0.85,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+            push_tb_rect(px_cx - 2.0, px_cy - 1.4, 4.0, 1.1, 0.5, sec_r, sec_g, sec_b, ink_a * 0.7)
+            push_tb_rect(px_cx - 2.0, px_cy + 1.0, 2.8, 1.1, 0.5, sec_r, sec_g, sec_b, ink_a * 0.7)
+        }
+
+        let text_x = if tb.cfg.show_document_proxy && !tb.rtl { tx + proxy_w } else { tx }
+        vitro_spike.host.draw_text(text_x, ty, title_scale, shown_title, fg_r, fg_g, fg_b, ink_a)
+
+        if has_sub {
+            let shown_sub = vitro_spike.font_metrics.truncate_text_for(tb.font_family, sub_scale, tb.subtitle, avail_w)
+            let sw = vitro_spike.font_metrics.measure_text_width_for(tb.font_family, sub_scale, shown_sub)
+            let sx: f32 = if tb.cfg.title_alignment == 0 {
+                bx + (bw - sw) * 0.5
+            } else if tb.rtl {
+                bx + bw - traffic_reserve - sw
+            } else {
+                text_x
+            }
+            let sy = ty + cap_t + 4.0
+            vitro_spike.host.draw_text(sx, sy, sub_scale, shown_sub, sec_r, sec_g, sec_b, ink_a * 0.82)
+        }
+    }
+
+    // 4. Trailing Liquid Glass Accessory Action Pills
+    let (hw_r, hw_g, hw_b, hw_a) = vitro_spike.material.adaptive_hover_wash_rgba(env)
+    let (acc_r, acc_g, acc_b) = vitro_spike.material.adaptive_active_accent_rgb(tb.tint_r, tb.tint_g, tb.tint_b, env)
+    let an = tb.actions.len()
+    for i in 0..an {
+        let act = tb.actions[i]
+        let (ax, ay, aw, ah) = action_pill_rect(tb, i)
+        let a_rad = vitro_spike.material.concentric_inner_radius(rad, 5.0, 8.0)
+        let is_hov = tb.hovered_action == i.to_i32()
+        let is_prs = tb.pressed_action == i.to_i32()
+        let a_alpha: f32 = if tb.cfg.disabled || act.disabled { 0.38 } else { 0.94 }
+
+        if act.active {
+            push_tb_rect(ax, ay, aw, ah, a_rad, acc_r, acc_g, acc_b, if is_prs { 0.32 } else { 0.22 })
+        } else if is_hov || is_prs {
+            let mul: f32 = if is_prs { 1.45 } else { 1.0 }
+            push_tb_rect(ax, ay, aw, ah, a_rad, hw_r, hw_g, hw_b, clamp_tb(hw_a * mul, 0.0, 0.35))
+        }
+
+        if env.increase_contrast {
+            vitro_spike.host.VitroHost.push_rect(vitro_spike.host.VitroUiRect {
+                x: ax, y: ay, w: aw, h: ah, radius: a_rad,
+                r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+                border_px: 1.2, br: fg_r, bg: fg_g, bb: fg_b, ba: 0.32,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+
+        let ir = if act.active { acc_r } else { fg_r }
+        let ig = if act.active { acc_g } else { fg_g }
+        let ib = if act.active { acc_b } else { fg_b }
+
+        if act.label.len() == 0 {
+            draw_action_icon(ax + aw * 0.5, ay + ah * 0.5, act.icon, ir, ig, ib, a_alpha)
+        } else {
+            let l_scale: f32 = 0.96
+            let cap = vitro_spike.font_metrics.text_cap_height_for(tb.font_family, l_scale)
+            let opt = vitro_spike.font_metrics.text_optical_y_offset_for(tb.font_family, l_scale)
+            let ly = ay + (ah - cap) * 0.5 + opt
+            let has_ic = act.icon.len() > 0
+            let max_lw = max_tb(aw - (if has_ic { 28.0 } else { 14.0 }), 20.0)
+            let lbl = vitro_spike.font_metrics.truncate_text_for(tb.font_family, l_scale, act.label, max_lw)
+            if has_ic {
+                let ic_x = if tb.rtl { ax + aw - 11.0 } else { ax + 11.0 }
+                draw_action_icon(ic_x, ay + ah * 0.5, act.icon, ir, ig, ib, a_alpha)
+                let lx = if tb.rtl { ax + 8.0 } else { ax + 21.0 }
+                vitro_spike.host.draw_text(lx, ly, l_scale, lbl, ir, ig, ib, a_alpha)
+            } else {
+                let lw = vitro_spike.font_metrics.measure_text_width_for(tb.font_family, l_scale, lbl)
+                vitro_spike.host.draw_text(ax + (aw - lw) * 0.5, ly, l_scale, lbl, ir, ig, ib, a_alpha)
+            }
+        }
+
+        if tb.focused && tb.focused_slot == 3 + i.to_i32() {
+            vitro_spike.material.push_focus_ring(ax, ay, aw, ah, a_rad, 1.0, false, env)
+        }
+    }
+}
