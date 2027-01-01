@@ -1,0 +1,1084 @@
+namespace vitro_basic.textfield_core
+
+// Headless, material-agnostic core for TextField & SolidTextField (Phase 5, Wave 3).
+// Consumes vitro_basic.{math, geometry, text, text_edit, spring}.
+// Zero glass imports, zero solid imports, zero VitroHost.push_pill / draw calls.
+
+pub const TEXTFIELD_MIN_WIDTH: f32 = 88.0
+pub const TEXTFIELD_MIN_HEIGHT: f32 = 28.0
+pub const TEXTFIELD_DEFAULT_HEIGHT: f32 = 36.0
+pub const TEXTFIELD_UNDO_CAP: i32 = 64
+pub const TEXTFIELD_UNDO_COALESCE_SEC: f32 = 0.60
+pub const TEXTFIELD_DBLCLICK_SEC: f32 = 0.38
+pub const TEXTFIELD_BLINK_PERIOD_SEC: f32 = 0.54
+pub const TEXTFIELD_SIZE_SMALL: i32 = 0
+pub const TEXTFIELD_SIZE_REGULAR: i32 = 1
+pub const TEXTFIELD_SIZE_LARGE: i32 = 2
+
+pub struct TextFieldCore {
+    pub id: str,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    // Material-agnostic content & behavior fields
+    pub text: str,
+    pub placeholder: str,
+    pub max_length: i32,
+    pub disabled: bool,
+    pub error: bool,
+    pub text_dir: i32,
+    pub secure_mode: bool,
+    // Layout & interaction state
+    pub focused: bool,
+    pub hovered: bool,
+    pub selecting: bool,
+    pub caret: i32,
+    pub sel_anchor: i32,
+    pub scroll_x: f32,
+    pub blink_timer: f32,
+    pub blink_on: bool,
+    pub left_pad_extra: f32,
+    pub font_family: i32,
+    pub skip_register_node: bool,
+    pub is_pill: bool,
+    pub local_clipboard: str,
+    // Coalesced Undo / Redo history
+    pub undo_texts: Vec<str>,
+    pub undo_carets: Vec<i32>,
+    pub undo_anchors: Vec<i32>,
+    pub redo_texts: Vec<str>,
+    pub redo_carets: Vec<i32>,
+    pub redo_anchors: Vec<i32>,
+    pub undo_last_op: i32,       // 0=none, 1=insert, 2=delete
+    pub undo_coalesce_timer: f32,
+    // Secure reveal & button hover state
+    pub secure_revealed: bool,
+    pub reveal_hovered: bool,
+    pub clear_hovered: bool,
+    pub just_submitted: bool,
+    pub click_count: i32,
+    pub click_timer: f32,
+    pub last_click_x: f32,
+    pub ptr_norm_x: f32,
+    pub ptr_norm_y: f32,
+    // 7 material-agnostic springs
+    pub caret_blink_spring: vitro_basic.spring.Spring1D,
+    pub caret_x_spring: vitro_basic.spring.Spring1D,
+    pub focus_spring: vitro_basic.spring.Spring1D,
+    pub hover_spring: vitro_basic.spring.Spring1D,
+    pub error_spring: vitro_basic.spring.Spring1D,
+    pub clear_spring: vitro_basic.spring.Spring1D,
+    pub reveal_spring: vitro_basic.spring.Spring1D,
+}
+
+pub fn effective_size(width: f32, height: f32) -> (f32, f32) {
+    let w = if width < TEXTFIELD_MIN_WIDTH { TEXTFIELD_MIN_WIDTH } else { width }
+    let h = if height < TEXTFIELD_MIN_HEIGHT { TEXTFIELD_MIN_HEIGHT } else { height }
+    (w, h)
+}
+
+pub fn preset_height(size_preset: i32) -> f32 {
+    if size_preset == TEXTFIELD_SIZE_SMALL {
+        28.0
+    } else if size_preset == TEXTFIELD_SIZE_LARGE {
+        42.0
+    } else {
+        TEXTFIELD_DEFAULT_HEIGHT
+    }
+}
+
+pub fn text_scale(height: f32) -> f32 {
+    let h = if height < TEXTFIELD_MIN_HEIGHT { TEXTFIELD_MIN_HEIGHT } else { height }
+    if h >= 32.0 {
+        1.35
+    } else {
+        // Smooth optical scale for compact 28..32px fields
+        1.08 + ((h - 28.0) / 4.0) * 0.27
+    }
+}
+
+pub fn corner_radius(height: f32, is_pill: bool) -> f32 {
+    let h = if height < TEXTFIELD_MIN_HEIGHT { TEXTFIELD_MIN_HEIGHT } else { height }
+    if is_pill {
+        h * 0.5
+    } else {
+        vitro_basic.math.min_f32(vitro_basic.math.clamp_f32(h * 0.28, 8.0, 12.0), h * 0.5)
+    }
+}
+
+pub fn solid_corner_radius(height: f32, is_pill: bool) -> f32 {
+    let h = if height < TEXTFIELD_MIN_HEIGHT { TEXTFIELD_MIN_HEIGHT } else { height }
+    if is_pill {
+        h * 0.5
+    } else {
+        vitro_basic.math.min_f32(vitro_basic.math.clamp_f32(h * 0.22, 6.0, 10.0), h * 0.5)
+    }
+}
+
+pub fn bullet_step(scale: f32) -> f32 {
+    9.6 * (scale / 1.35)
+}
+
+pub fn bullet_diameter(scale: f32) -> f32 {
+    5.6 * (scale / 1.35)
+}
+
+pub fn is_masked(core: TextFieldCore) -> bool {
+    core.secure_mode && !core.secure_revealed
+}
+
+pub fn measure_display_prefix_px(core: TextFieldCore, scale: f32, index: i32) -> f32 {
+    let n = core.text.len().to_i32()
+    let idx = vitro_basic.math.clamp_i32(index, 0, n)
+    if idx <= 0 { return 0.0 }
+    if is_masked(core) {
+        idx.to_f32() * bullet_step(scale)
+    } else {
+        let sub = core.text[0..idx.to_u64()]
+        vitro_basic.text.measure_text_width_for(core.font_family, scale, sub)
+    }
+}
+
+pub fn measure_display_total_px(core: TextFieldCore, scale: f32) -> f32 {
+    measure_display_prefix_px(core, scale, core.text.len().to_i32())
+}
+
+// Unified geometry helpers shared by BOTH update (hit-testing) and draw (rendering) -> 0.0px drift.
+pub fn clear_center(core: TextFieldCore) -> (f32, f32) {
+    let (ew, eh) = effective_size(core.width, core.height)
+    let cx = if core.text_dir == 1 { core.x + 18.0 } else { core.x + ew - 18.0 }
+    let cy = core.y + eh * 0.5
+    (cx, cy)
+}
+
+pub fn reveal_center(core: TextFieldCore) -> (f32, f32) {
+    let (ew, eh) = effective_size(core.width, core.height)
+    let show_clear = core.text.len() > 0 && !core.disabled
+    let offset: f32 = if show_clear { 40.0 } else { 18.0 }
+    let cx = if core.text_dir == 1 { core.x + offset } else { core.x + ew - offset }
+    let cy = core.y + eh * 0.5
+    (cx, cy)
+}
+
+pub fn content_bounds(core: TextFieldCore) -> (f32, f32) {
+    let (ew, _) = effective_size(core.width, core.height)
+    let show_clear = core.text.len() > 0 && !core.disabled
+    let show_reveal = core.secure_mode && !core.disabled
+    let trailing_reserve: f32 = if show_clear && show_reveal {
+        54.0
+    } else if show_clear || show_reveal {
+        32.0
+    } else {
+        14.0
+    }
+    let leading_reserve: f32 = 14.0 + core.left_pad_extra
+    if core.text_dir == 1 {
+        let content_left = core.x + trailing_reserve
+        let content_w = vitro_basic.math.max_f32(20.0, ew - trailing_reserve - leading_reserve)
+        (content_left, content_w)
+    } else {
+        let content_left = core.x + leading_reserve
+        let content_w = vitro_basic.math.max_f32(20.0, ew - leading_reserve - trailing_reserve)
+        (content_left, content_w)
+    }
+}
+
+pub fn text_origin_x(core: TextFieldCore, total_px: f32) -> f32 {
+    let (content_left, content_w) = content_bounds(core)
+    if core.text_dir == 1 && total_px < content_w {
+        content_left + (content_w - total_px)
+    } else {
+        content_left - core.scroll_x
+    }
+}
+
+pub fn damage_rect(core: TextFieldCore, pad: f32) -> (f32, f32, f32, f32) {
+    let (ew, eh) = effective_size(core.width, core.height)
+    let p = vitro_basic.math.clamp_f32(pad, 4.0, 32.0)
+    (core.x - p, core.y - p, ew + p * 2.0, eh + p * 2.0)
+}
+
+pub fn edge_distance(a: TextFieldCore, b: TextFieldCore) -> f32 {
+    let (aw, ah) = effective_size(a.width, a.height)
+    let (bw, bh) = effective_size(b.width, b.height)
+    vitro_basic.geometry.rect_edge_distance(
+        a.x + aw * 0.5, a.y + ah * 0.5, aw * 0.5, ah * 0.5,
+        b.x + bw * 0.5, b.y + bh * 0.5, bw * 0.5, bh * 0.5,
+    )
+}
+
+pub fn textfield_core_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    initial_text: str,
+    placeholder: str,
+    disabled: bool,
+    error: bool,
+) -> TextFieldCore {
+    let (ew, eh) = effective_size(width, height)
+    let clean = vitro_basic.text_edit.sanitize_single_line_text(initial_text)
+    let len_i = clean.len().to_i32()
+    let scale = text_scale(eh)
+    let init_cx = vitro_basic.text.measure_text_width_for(0, scale, clean)
+    let ut: Vec<str> = []
+    let uc: Vec<i32> = []
+    let ua: Vec<i32> = []
+    let rt: Vec<str> = []
+    let rc: Vec<i32> = []
+    let ra: Vec<i32> = []
+    TextFieldCore {
+        id: id.clone(),
+        x: x,
+        y: y,
+        width: ew,
+        height: eh,
+        text: clean,
+        placeholder: placeholder.clone(),
+        max_length: 120,
+        disabled: disabled,
+        error: error,
+        text_dir: 0,
+        secure_mode: false,
+        focused: false,
+        hovered: false,
+        selecting: false,
+        caret: len_i,
+        sel_anchor: len_i,
+        scroll_x: 0.0,
+        blink_timer: 0.0,
+        blink_on: true,
+        left_pad_extra: 0.0,
+        font_family: 0,
+        skip_register_node: false,
+        is_pill: false,
+        local_clipboard: "",
+        undo_texts: move ut,
+        undo_carets: move uc,
+        undo_anchors: move ua,
+        redo_texts: move rt,
+        redo_carets: move rc,
+        redo_anchors: move ra,
+        undo_last_op: 0,
+        undo_coalesce_timer: 0.0,
+        secure_revealed: false,
+        reveal_hovered: false,
+        clear_hovered: false,
+        just_submitted: false,
+        click_count: 0,
+        click_timer: 0.0,
+        last_click_x: 0.0,
+        ptr_norm_x: 0.5,
+        ptr_norm_y: 0.5,
+        caret_blink_spring: vitro_basic.spring.preset_caret_blink(0.0),
+        caret_x_spring: vitro_basic.spring.preset_caret_slide(init_cx),
+        focus_spring: vitro_basic.spring.preset_focus_ring(0.0),
+        hover_spring: vitro_basic.spring.preset_hover_lift(0.0),
+        error_spring: vitro_basic.spring.preset_field_error(if error { 1.0 } else { 0.0 }),
+        clear_spring: vitro_basic.spring.preset_field_clear(if len_i > 0 && !disabled { 1.0 } else { 0.0 }),
+        reveal_spring: vitro_basic.spring.preset_field_clear(0.0),
+    }
+}
+
+pub fn reposition(mut core: TextFieldCore, x: f32, y: f32, width: f32, height: f32) {
+    let (ew, eh) = effective_size(width, height)
+    core.x = x
+    core.y = y
+    core.width = ew
+    core.height = eh
+}
+
+pub fn set_size_preset(mut core: TextFieldCore, size_preset: i32) {
+    core.height = preset_height(size_preset)
+}
+
+pub fn has_selection(core: TextFieldCore) -> bool {
+    core.caret != core.sel_anchor
+}
+
+pub fn selection_bounds(core: TextFieldCore) -> (i32, i32) {
+    let n = core.text.len().to_i32()
+    let a = vitro_basic.math.clamp_i32(core.sel_anchor, 0, n)
+    let b = vitro_basic.math.clamp_i32(core.caret, 0, n)
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+pub fn selected_text(core: TextFieldCore) -> str {
+    let (lo, hi) = selection_bounds(core)
+    if lo == hi { return "" }
+    core.text[lo.to_u64()..hi.to_u64()].clone()
+}
+
+pub fn clear_undo_history(mut core: TextFieldCore) {
+    let empty_ut: Vec<str> = []
+    let empty_uc: Vec<i32> = []
+    let empty_ua: Vec<i32> = []
+    let empty_rt: Vec<str> = []
+    let empty_rc: Vec<i32> = []
+    let empty_ra: Vec<i32> = []
+    core.undo_texts = move empty_ut
+    core.undo_carets = move empty_uc
+    core.undo_anchors = move empty_ua
+    core.redo_texts = move empty_rt
+    core.redo_carets = move empty_rc
+    core.redo_anchors = move empty_ra
+    core.undo_last_op = 0
+    core.undo_coalesce_timer = 0.0
+}
+
+pub fn commit_undo_boundary(mut core: TextFieldCore) {
+    core.undo_last_op = 0
+    core.undo_coalesce_timer = 0.0
+}
+
+pub fn set_secure_mode(mut core: TextFieldCore, secure: bool) {
+    core.secure_mode = secure
+    core.secure_revealed = false
+    if secure {
+        clear_undo_history(mut core)
+    }
+    let scale = text_scale(core.height)
+    let cx = measure_display_prefix_px(core, scale, core.caret)
+    core.caret_x_spring.value = cx
+    core.caret_x_spring.target = cx
+    core.caret_x_spring.velocity = 0.0
+}
+
+pub fn toggle_secure_reveal(mut core: TextFieldCore) -> bool {
+    if !core.secure_mode || core.disabled {
+        return false
+    }
+    core.secure_revealed = !core.secure_revealed
+    let scale = text_scale(core.height)
+    let cx = measure_display_prefix_px(core, scale, core.caret)
+    core.caret_x_spring.value = cx
+    core.caret_x_spring.target = cx
+    core.caret_x_spring.velocity = 0.0
+    true
+}
+
+fn reset_blink(mut core: TextFieldCore) {
+    core.blink_timer = 0.0
+    core.blink_on = true
+    vitro_basic.spring.retarget(mut core.caret_blink_spring, 1.0)
+}
+
+fn push_undo_snapshot_op(mut core: TextFieldCore, op_kind: i32, allow_coalesce: bool) {
+    // Apple HIG SecureField: never retain sensitive password history in undo buffers.
+    if core.secure_mode {
+        clear_undo_history(mut core)
+        return
+    }
+    if allow_coalesce && op_kind != 0 && core.undo_last_op == op_kind && core.undo_coalesce_timer <= TEXTFIELD_UNDO_COALESCE_SEC && core.undo_texts.len() > 0 {
+        core.undo_coalesce_timer = 0.0
+        return
+    }
+    let un = core.undo_texts.len()
+    if un > 0 && core.undo_texts[un - 1] == core.text && core.undo_carets[un - 1] == core.caret && core.undo_anchors[un - 1] == core.sel_anchor {
+        core.undo_last_op = op_kind
+        core.undo_coalesce_timer = 0.0
+        return
+    }
+    if un >= TEXTFIELD_UNDO_CAP.to_u64() {
+        let next_t: Vec<str> = []
+        let next_c: Vec<i32> = []
+        let next_a: Vec<i32> = []
+        for i in 1..un {
+            next_t.push(core.undo_texts[i].clone())
+            next_c.push(core.undo_carets[i])
+            next_a.push(core.undo_anchors[i])
+        }
+        core.undo_texts = move next_t
+        core.undo_carets = move next_c
+        core.undo_anchors = move next_a
+    }
+    core.undo_texts.push(core.text.clone())
+    core.undo_carets.push(core.caret)
+    core.undo_anchors.push(core.sel_anchor)
+    core.undo_last_op = op_kind
+    core.undo_coalesce_timer = 0.0
+    let empty_rt: Vec<str> = []
+    let empty_rc: Vec<i32> = []
+    let empty_ra: Vec<i32> = []
+    core.redo_texts = move empty_rt
+    core.redo_carets = move empty_rc
+    core.redo_anchors = move empty_ra
+}
+
+pub fn undo(mut core: TextFieldCore) -> bool {
+    if core.disabled || core.secure_mode || core.undo_texts.len() == 0 { return false }
+    let last = core.undo_texts.len() - 1
+    if core.redo_texts.len() >= TEXTFIELD_UNDO_CAP.to_u64() {
+        let rn = core.redo_texts.len()
+        let next_rt: Vec<str> = []
+        let next_rc: Vec<i32> = []
+        let next_ra: Vec<i32> = []
+        for i in 1..rn {
+            next_rt.push(core.redo_texts[i].clone())
+            next_rc.push(core.redo_carets[i])
+            next_ra.push(core.redo_anchors[i])
+        }
+        core.redo_texts = move next_rt
+        core.redo_carets = move next_rc
+        core.redo_anchors = move next_ra
+    }
+    core.redo_texts.push(core.text.clone())
+    core.redo_carets.push(core.caret)
+    core.redo_anchors.push(core.sel_anchor)
+
+    core.text = core.undo_texts[last].clone()
+    let max_n = core.text.len().to_i32()
+    core.caret = vitro_basic.math.clamp_i32(core.undo_carets[last], 0, max_n)
+    core.sel_anchor = vitro_basic.math.clamp_i32(core.undo_anchors[last], 0, max_n)
+
+    let next_t: Vec<str> = []
+    let next_c: Vec<i32> = []
+    let next_a: Vec<i32> = []
+    for i in 0..last {
+        next_t.push(core.undo_texts[i].clone())
+        next_c.push(core.undo_carets[i])
+        next_a.push(core.undo_anchors[i])
+    }
+    core.undo_texts = move next_t
+    core.undo_carets = move next_c
+    core.undo_anchors = move next_a
+    core.undo_last_op = 0
+    core.undo_coalesce_timer = 0.0
+    reset_blink(mut core)
+    true
+}
+
+pub fn redo(mut core: TextFieldCore) -> bool {
+    if core.disabled || core.secure_mode || core.redo_texts.len() == 0 { return false }
+    let last = core.redo_texts.len() - 1
+    if core.undo_texts.len() >= TEXTFIELD_UNDO_CAP.to_u64() {
+        let un = core.undo_texts.len()
+        let next_ut: Vec<str> = []
+        let next_uc: Vec<i32> = []
+        let next_ua: Vec<i32> = []
+        for i in 1..un {
+            next_ut.push(core.undo_texts[i].clone())
+            next_uc.push(core.undo_carets[i])
+            next_ua.push(core.undo_anchors[i])
+        }
+        core.undo_texts = move next_ut
+        core.undo_carets = move next_uc
+        core.undo_anchors = move next_ua
+    }
+    core.undo_texts.push(core.text.clone())
+    core.undo_carets.push(core.caret)
+    core.undo_anchors.push(core.sel_anchor)
+
+    core.text = core.redo_texts[last].clone()
+    let max_n = core.text.len().to_i32()
+    core.caret = vitro_basic.math.clamp_i32(core.redo_carets[last], 0, max_n)
+    core.sel_anchor = vitro_basic.math.clamp_i32(core.redo_anchors[last], 0, max_n)
+
+    let next_t: Vec<str> = []
+    let next_c: Vec<i32> = []
+    let next_a: Vec<i32> = []
+    for i in 0..last {
+        next_t.push(core.redo_texts[i].clone())
+        next_c.push(core.redo_carets[i])
+        next_a.push(core.redo_anchors[i])
+    }
+    core.redo_texts = move next_t
+    core.redo_carets = move next_c
+    core.redo_anchors = move next_a
+    core.undo_last_op = 0
+    core.undo_coalesce_timer = 0.0
+    reset_blink(mut core)
+    true
+}
+
+pub fn set_text(mut core: TextFieldCore, new_text: str) {
+    let clean = vitro_basic.text_edit.sanitize_single_line_text(new_text)
+    let max_l = if core.max_length > 0 { core.max_length } else { 120 }
+    if clean.len().to_i32() > max_l {
+        let cut = max_l.to_u64()
+        core.text = clean[0..cut].clone()
+    } else {
+        core.text = clean
+    }
+    let n = core.text.len().to_i32()
+    core.caret = n
+    core.sel_anchor = n
+    core.scroll_x = 0.0
+    core.undo_last_op = 0
+    let scale = text_scale(core.height)
+    let cx = measure_display_prefix_px(core, scale, n)
+    core.caret_x_spring.value = cx
+    core.caret_x_spring.target = cx
+    core.caret_x_spring.velocity = 0.0
+}
+
+pub fn delete_selection(mut core: TextFieldCore) -> bool {
+    let (lo, hi) = selection_bounds(core)
+    if lo == hi { return false }
+    let n = core.text.len()
+    let lo_u = lo.to_u64()
+    let hi_u = hi.to_u64()
+    let left = core.text[0..lo_u]
+    let right = core.text[hi_u..n]
+    core.text = "${left}${right}"
+    core.caret = lo
+    core.sel_anchor = lo
+    true
+}
+
+pub fn insert_str(mut core: TextFieldCore, s: str) -> bool {
+    if core.disabled || s.len() == 0 { return false }
+    let clean = vitro_basic.text_edit.sanitize_single_line_text(s)
+    if clean.len() == 0 { return false }
+    let max_l = if core.max_length > 0 { core.max_length } else { 120 }
+    let (lo, hi) = selection_bounds(core)
+    let after_del_len = core.text.len().to_i32() - (hi - lo)
+    if after_del_len >= max_l { return false }
+    let avail = (max_l - after_del_len).to_u64()
+    let ins = if clean.len() > avail { clean[0..avail].clone() } else { clean }
+    if ins.len() == 0 { return false }
+
+    let is_single_non_space = ins.len() == 1 && ins.byte(0).to_i32() != 32 && !has_selection(core)
+    push_undo_snapshot_op(mut core, 1, is_single_non_space)
+    let _ = delete_selection(mut core)
+    let cur_len = core.text.len().to_i32()
+    let n = core.text.len()
+    let pos = vitro_basic.math.clamp_i32(core.caret, 0, cur_len).to_u64()
+    let left = core.text[0..pos]
+    let right = core.text[pos..n]
+    core.text = "${left}${ins}${right}"
+    core.caret = (pos + ins.len()).to_i32()
+    core.sel_anchor = core.caret
+    if !is_single_non_space {
+        core.undo_last_op = 0
+    }
+    reset_blink(mut core)
+    true
+}
+
+pub fn cut_selection(mut core: TextFieldCore) -> str {
+    if core.disabled || !has_selection(core) || is_masked(core) { return "" }
+    let sel = selected_text(core)
+    push_undo_snapshot_op(mut core, 0, false)
+    let _ = delete_selection(mut core)
+    core.local_clipboard = sel.clone()
+    reset_blink(mut core)
+    sel
+}
+
+pub fn paste_text(mut core: TextFieldCore, clip: str) -> bool {
+    if core.disabled || clip.len() == 0 { return false }
+    let clean = vitro_basic.text_edit.sanitize_single_line_text(clip)
+    if clean.len() == 0 { return false }
+    commit_undo_boundary(mut core)
+    let ok = insert_str(mut core, clean)
+    commit_undo_boundary(mut core)
+    ok
+}
+
+pub fn backspace(mut core: TextFieldCore) -> bool {
+    if core.disabled { return false }
+    if has_selection(core) {
+        push_undo_snapshot_op(mut core, 0, false)
+        let _ = delete_selection(mut core)
+        reset_blink(mut core)
+        return true
+    }
+    if core.caret <= 0 { return false }
+    push_undo_snapshot_op(mut core, 2, true)
+    let n = core.text.len()
+    let pos = vitro_basic.math.clamp_i32(core.caret, 0, n.to_i32()).to_u64()
+    let left = core.text[0..pos - 1]
+    let right = core.text[pos..n]
+    core.text = "${left}${right}"
+    core.caret = (pos - 1).to_i32()
+    core.sel_anchor = core.caret
+    reset_blink(mut core)
+    true
+}
+
+pub fn delete_forward(mut core: TextFieldCore) -> bool {
+    if core.disabled { return false }
+    if has_selection(core) {
+        push_undo_snapshot_op(mut core, 0, false)
+        let _ = delete_selection(mut core)
+        reset_blink(mut core)
+        return true
+    }
+    let n = core.text.len().to_i32()
+    if core.caret >= n { return false }
+    push_undo_snapshot_op(mut core, 2, true)
+    let pos = vitro_basic.math.clamp_i32(core.caret, 0, n).to_u64()
+    let left = core.text[0..pos]
+    let right = core.text[pos + 1..core.text.len()]
+    core.text = "${left}${right}"
+    core.sel_anchor = core.caret
+    reset_blink(mut core)
+    true
+}
+
+pub fn delete_word_backward(mut core: TextFieldCore) -> bool {
+    if core.disabled { return false }
+    if has_selection(core) {
+        push_undo_snapshot_op(mut core, 0, false)
+        let _ = delete_selection(mut core)
+        reset_blink(mut core)
+        return true
+    }
+    if core.caret <= 0 { return false }
+    let target = if is_masked(core) { 0 } else { vitro_basic.text_edit.find_prev_word_boundary(core.text, core.caret) }
+    if target == core.caret { return false }
+    push_undo_snapshot_op(mut core, 0, false)
+    core.sel_anchor = target
+    let _ = delete_selection(mut core)
+    reset_blink(mut core)
+    true
+}
+
+pub fn delete_word_forward(mut core: TextFieldCore) -> bool {
+    if core.disabled { return false }
+    if has_selection(core) {
+        push_undo_snapshot_op(mut core, 0, false)
+        let _ = delete_selection(mut core)
+        reset_blink(mut core)
+        return true
+    }
+    let n = core.text.len().to_i32()
+    if core.caret >= n { return false }
+    let target = if is_masked(core) { n } else { vitro_basic.text_edit.find_next_word_boundary(core.text, core.caret) }
+    if target == core.caret { return false }
+    push_undo_snapshot_op(mut core, 0, false)
+    core.sel_anchor = target
+    let _ = delete_selection(mut core)
+    reset_blink(mut core)
+    true
+}
+
+pub fn select_all(mut core: TextFieldCore) {
+    core.sel_anchor = 0
+    core.caret = core.text.len().to_i32()
+    commit_undo_boundary(mut core)
+    reset_blink(mut core)
+}
+
+pub fn clear_text(mut core: TextFieldCore) -> bool {
+    if core.disabled || core.text.len() == 0 { return false }
+    push_undo_snapshot_op(mut core, 0, false)
+    core.text = ""
+    core.caret = 0
+    core.sel_anchor = 0
+    core.scroll_x = 0.0
+    core.caret_x_spring.value = 0.0
+    core.caret_x_spring.target = 0.0
+    core.caret_x_spring.velocity = 0.0
+    reset_blink(mut core)
+    true
+}
+
+fn caret_index_from_local_x_display(core: TextFieldCore, local_x: f32, scale: f32) -> i32 {
+    let n = core.text.len().to_i32()
+    if n == 0 || local_x <= 0.0 { return 0 }
+    if is_masked(core) {
+        let step = bullet_step(scale)
+        let idx = ((local_x + step * 0.5) / step).to_i64().to_i32()
+        return vitro_basic.math.clamp_i32(idx, 0, n)
+    }
+    let best_i: i32 = 0
+    let best_d: f32 = vitro_basic.math.abs_f32(local_x)
+    let nu = core.text.len()
+    for i in 1..nu + 1 {
+        let sub = core.text[0..i]
+        let w = vitro_basic.text.measure_text_width_for(core.font_family, scale, sub)
+        let d = vitro_basic.math.abs_f32(local_x - w)
+        if d < best_d {
+            best_d = d
+            best_i = i.to_i32()
+        }
+    }
+    best_i
+}
+
+pub fn is_animating(core: TextFieldCore) -> bool {
+    if (core.focused && !core.disabled) || core.selecting { return true }
+    vitro_basic.spring.is_moving(core.caret_blink_spring) ||
+    vitro_basic.spring.is_moving(core.caret_x_spring) ||
+    vitro_basic.spring.is_moving(core.focus_spring) ||
+    vitro_basic.spring.is_moving(core.hover_spring) ||
+    vitro_basic.spring.is_moving(core.error_spring) ||
+    vitro_basic.spring.is_moving(core.clear_spring) ||
+    vitro_basic.spring.is_moving(core.reveal_spring)
+}
+
+// Accessibility semantics (never exposes masked password plaintext to screen readers).
+pub fn a11y_role(core: TextFieldCore) -> str {
+    if core.secure_mode { "SecureTextField" } else { "TextField" }
+}
+
+pub fn a11y_value(core: TextFieldCore) -> str {
+    if is_masked(core) {
+        let n = core.text.len()
+        let out: str = ""
+        for i in 0..n {
+            let _ = i
+            out = "${out}*"
+        }
+        out
+    } else {
+        core.text.clone()
+    }
+}
+
+pub fn update_core(
+    mut core: TextFieldCore,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    clip_in: str,
+    reduce_motion: bool,
+) -> (bool, bool, str) {
+    // Returns (text_changed, consumed_pointer_or_key, new_clipboard_out)
+    core.just_submitted = false
+    let (ew, eh) = effective_size(core.width, core.height)
+    core.width = ew
+    core.height = eh
+    let scale = text_scale(eh)
+
+    let dt = if inp.dt_sec > 0.0 { inp.dt_sec } else { 0.016 }
+    if core.undo_last_op != 0 {
+        core.undo_coalesce_timer = core.undo_coalesce_timer + dt
+    }
+    if core.click_count > 0 {
+        core.click_timer = core.click_timer + dt
+        if core.click_timer > TEXTFIELD_DBLCLICK_SEC {
+            core.click_count = 0
+            core.click_timer = 0.0
+        }
+    }
+
+    let inside = !ui_consumed &&
+        inp.mouse_x >= core.x && inp.mouse_x <= core.x + ew &&
+        inp.mouse_y >= core.y && inp.mouse_y <= core.y + eh
+
+    let show_clear = core.text.len() > 0 && !core.disabled
+    let show_reveal = core.secure_mode && !core.disabled
+    let (clear_cx, clear_cy) = clear_center(core)
+    let (rev_cx, rev_cy) = reveal_center(core)
+    let btn_hit_r: f32 = 11.0
+    let over_clear = show_clear && inside &&
+        vitro_basic.math.abs_f32(inp.mouse_x - clear_cx) <= btn_hit_r &&
+        vitro_basic.math.abs_f32(inp.mouse_y - clear_cy) <= btn_hit_r
+    let over_reveal = show_reveal && inside && !over_clear &&
+        vitro_basic.math.abs_f32(inp.mouse_x - rev_cx) <= btn_hit_r &&
+        vitro_basic.math.abs_f32(inp.mouse_y - rev_cy) <= btn_hit_r
+
+    core.clear_hovered = over_clear
+    core.reveal_hovered = over_reveal
+
+    let total_px_before = measure_display_total_px(core, scale)
+    let origin_x = text_origin_x(core, total_px_before)
+    let changed = false
+    let consumed = false
+    let clip_out: str = ""
+
+    if core.disabled {
+        core.focused = false
+        core.hovered = false
+        core.selecting = false
+        core.secure_revealed = false
+        core.clear_hovered = false
+        core.reveal_hovered = false
+    } else {
+        core.hovered = inside
+
+        if inp.mouse_just_pressed != 0 {
+            if over_clear {
+                if clear_text(mut core) {
+                    changed = true
+                }
+                core.focused = true
+                core.selecting = false
+                consumed = true
+            } else if over_reveal {
+                let _ = toggle_secure_reveal(mut core)
+                core.focused = true
+                core.selecting = false
+                reset_blink(mut core)
+                consumed = true
+            } else if inside {
+                core.focused = true
+                commit_undo_boundary(mut core)
+                let local_x = inp.mouse_x - origin_x
+                let idx = caret_index_from_local_x_display(core, local_x, scale)
+
+                let same_spot = vitro_basic.math.abs_f32(inp.mouse_x - core.last_click_x) <= 8.0
+                if core.click_count > 0 && core.click_timer <= TEXTFIELD_DBLCLICK_SEC && same_spot {
+                    core.click_count = if core.click_count >= 3 { 1 } else { core.click_count + 1 }
+                } else {
+                    core.click_count = 1
+                }
+                core.click_timer = 0.0
+                core.last_click_x = inp.mouse_x
+
+                if core.click_count == 3 {
+                    select_all(mut core)
+                    core.selecting = false
+                } else if core.click_count == 2 {
+                    if is_masked(core) {
+                        select_all(mut core)
+                    } else {
+                        let (wlo, whi) = vitro_basic.text_edit.word_bounds_at(core.text, idx)
+                        core.sel_anchor = wlo
+                        core.caret = whi
+                    }
+                    core.selecting = false
+                    reset_blink(mut core)
+                } else {
+                    core.selecting = true
+                    core.caret = idx
+                    if inp.key_shift == 0 {
+                        core.sel_anchor = idx
+                    }
+                    reset_blink(mut core)
+                }
+                consumed = true
+            } else if !ui_consumed {
+                core.focused = false
+                core.selecting = false
+                core.secure_revealed = false
+                commit_undo_boundary(mut core)
+            }
+        }
+
+        if core.selecting && inp.mouse_down != 0 {
+            consumed = true
+            let cur_tot = measure_display_total_px(core, scale)
+            let cur_org = text_origin_x(core, cur_tot)
+            let local_x = inp.mouse_x - cur_org
+            core.caret = caret_index_from_local_x_display(core, local_x, scale)
+            reset_blink(mut core)
+        }
+        if core.selecting && (inp.mouse_just_released != 0 || inp.mouse_down == 0) {
+            core.selecting = false
+        }
+
+        if core.focused {
+            if inp.key_undo != 0 {
+                if undo(mut core) { changed = true }
+                consumed = true
+            }
+            if inp.key_redo != 0 {
+                if redo(mut core) { changed = true }
+                consumed = true
+            }
+            if inp.key_copy != 0 {
+                if has_selection(core) && !is_masked(core) {
+                    let s = selected_text(core)
+                    core.local_clipboard = s.clone()
+                    clip_out = s
+                }
+                consumed = true
+            }
+            if inp.key_cut != 0 {
+                let s = cut_selection(mut core)
+                if s.len() > 0 {
+                    clip_out = s
+                    changed = true
+                }
+                consumed = true
+            }
+            if inp.key_paste != 0 {
+                let src = if clip_in.len() > 0 { clip_in } else { core.local_clipboard.clone() }
+                if paste_text(mut core, src) {
+                    changed = true
+                }
+                consumed = true
+            }
+
+            let cc = vitro_basic.math.clamp_i32(inp.char_count, 0, 4)
+            for k in 0..cc {
+                let cp = match k {
+                    0 => inp.char_0,
+                    1 => inp.char_1,
+                    2 => inp.char_2,
+                    _ => inp.char_3,
+                }
+                let s = vitro_basic.text_edit.ascii_codepoint_to_str(cp)
+                if s.len() > 0 {
+                    if insert_str(mut core, s) {
+                        changed = true
+                    }
+                    consumed = true
+                }
+            }
+
+            if inp.key_select_all != 0 {
+                select_all(mut core)
+                consumed = true
+            }
+            if inp.key_backspace != 0 {
+                if inp.key_ctrl != 0 {
+                    if delete_word_backward(mut core) { changed = true }
+                } else {
+                    if backspace(mut core) { changed = true }
+                }
+                consumed = true
+            }
+            if inp.key_delete != 0 {
+                if inp.key_ctrl != 0 {
+                    if delete_word_forward(mut core) { changed = true }
+                } else {
+                    if delete_forward(mut core) { changed = true }
+                }
+                consumed = true
+            }
+            let n = core.text.len().to_i32()
+            if inp.key_left != 0 {
+                commit_undo_boundary(mut core)
+                if inp.key_ctrl != 0 {
+                    let target = if is_masked(core) { 0 } else { vitro_basic.text_edit.find_prev_word_boundary(core.text, core.caret) }
+                    core.caret = target
+                    if inp.key_shift == 0 { core.sel_anchor = target }
+                } else if inp.key_shift != 0 {
+                    core.caret = vitro_basic.math.clamp_i32(core.caret - 1, 0, n)
+                } else if has_selection(core) {
+                    let (lo, _) = selection_bounds(core)
+                    core.caret = lo
+                    core.sel_anchor = lo
+                } else {
+                    core.caret = vitro_basic.math.clamp_i32(core.caret - 1, 0, n)
+                    core.sel_anchor = core.caret
+                }
+                reset_blink(mut core)
+                consumed = true
+            }
+            if inp.key_right != 0 {
+                commit_undo_boundary(mut core)
+                if inp.key_ctrl != 0 {
+                    let target = if is_masked(core) { n } else { vitro_basic.text_edit.find_next_word_boundary(core.text, core.caret) }
+                    core.caret = target
+                    if inp.key_shift == 0 { core.sel_anchor = target }
+                } else if inp.key_shift != 0 {
+                    core.caret = vitro_basic.math.clamp_i32(core.caret + 1, 0, n)
+                } else if has_selection(core) {
+                    let (_, hi) = selection_bounds(core)
+                    core.caret = hi
+                    core.sel_anchor = hi
+                } else {
+                    core.caret = vitro_basic.math.clamp_i32(core.caret + 1, 0, n)
+                    core.sel_anchor = core.caret
+                }
+                reset_blink(mut core)
+                consumed = true
+            }
+            if inp.key_home != 0 {
+                commit_undo_boundary(mut core)
+                core.caret = 0
+                if inp.key_shift == 0 { core.sel_anchor = 0 }
+                reset_blink(mut core)
+                consumed = true
+            }
+            if inp.key_end != 0 {
+                commit_undo_boundary(mut core)
+                core.caret = n
+                if inp.key_shift == 0 { core.sel_anchor = n }
+                reset_blink(mut core)
+                consumed = true
+            }
+            if inp.key_enter != 0 {
+                core.just_submitted = true
+                commit_undo_boundary(mut core)
+                consumed = true
+            }
+            if !consumed && !ui_consumed && inp.key_escape != 0 {
+                core.focused = false
+                core.selecting = false
+                core.secure_revealed = false
+                commit_undo_boundary(mut core)
+                consumed = true
+            }
+        }
+    }
+
+    // Clamp caret & update pixel-exact sub-character horizontal scroll
+    let cur_n = core.text.len().to_i32()
+    core.caret = vitro_basic.math.clamp_i32(core.caret, 0, cur_n)
+    core.sel_anchor = vitro_basic.math.clamp_i32(core.sel_anchor, 0, cur_n)
+    let caret_px = measure_display_prefix_px(core, scale, core.caret)
+    let total_px = measure_display_total_px(core, scale)
+    let (_, safe_vis) = content_bounds(core)
+    if caret_px - core.scroll_x > safe_vis - 2.0 {
+        core.scroll_x = caret_px - (safe_vis - 2.0)
+    } else if caret_px - core.scroll_x < 0.0 {
+        core.scroll_x = caret_px
+    }
+    let max_scroll = if total_px > safe_vis - 2.0 { total_px - (safe_vis - 2.0) } else { 0.0 }
+    core.scroll_x = vitro_basic.math.clamp_f32(core.scroll_x, 0.0, max_scroll)
+
+    // Accessibility-aware spring retuning (Reduce Motion forces critical damping, zero bounce)
+    vitro_basic.spring.retune_accessible(mut core.caret_blink_spring, 0.14, 0.0, reduce_motion)
+    vitro_basic.spring.retune_accessible(mut core.caret_x_spring, 0.10, 0.0, reduce_motion)
+    vitro_basic.spring.retune_accessible(mut core.focus_spring, 0.26, 0.0, reduce_motion)
+    vitro_basic.spring.retune_accessible(mut core.hover_spring, 0.24, 0.18, reduce_motion)
+    vitro_basic.spring.retune_accessible(mut core.error_spring, 0.22, 0.18, reduce_motion)
+    vitro_basic.spring.retune_accessible(mut core.clear_spring, 0.18, 0.15, reduce_motion)
+    vitro_basic.spring.retune_accessible(mut core.reveal_spring, 0.18, 0.15, reduce_motion)
+
+    if core.focused && !core.disabled && !has_selection(core) {
+        core.blink_timer = core.blink_timer + dt
+        if core.blink_timer >= TEXTFIELD_BLINK_PERIOD_SEC {
+            core.blink_timer = core.blink_timer - TEXTFIELD_BLINK_PERIOD_SEC
+            core.blink_on = !core.blink_on
+        }
+        vitro_basic.spring.retarget(mut core.caret_blink_spring, if core.blink_on { 1.0 } else { 0.0 })
+    } else {
+        core.blink_timer = 0.0
+        core.blink_on = false
+        vitro_basic.spring.retarget(mut core.caret_blink_spring, 0.0)
+    }
+
+    if reduce_motion {
+        core.caret_x_spring.value = caret_px
+        core.caret_x_spring.target = caret_px
+        core.caret_x_spring.velocity = 0.0
+    } else {
+        vitro_basic.spring.retarget(mut core.caret_x_spring, caret_px)
+    }
+
+    let post_show_clear = core.text.len() > 0 && !core.disabled
+    let post_show_reveal = core.secure_mode && !core.disabled
+    vitro_basic.spring.retarget(mut core.focus_spring, if core.focused { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut core.hover_spring, if core.hovered { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut core.error_spring, if core.error { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut core.clear_spring, if post_show_clear { 1.0 } else { 0.0 })
+    vitro_basic.spring.retarget(mut core.reveal_spring, if post_show_reveal { 1.0 } else { 0.0 })
+
+    vitro_basic.spring.step(mut core.caret_blink_spring, dt)
+    vitro_basic.spring.step(mut core.caret_x_spring, dt)
+    vitro_basic.spring.step(mut core.focus_spring, dt)
+    vitro_basic.spring.step(mut core.hover_spring, dt)
+    vitro_basic.spring.step(mut core.error_spring, dt)
+    vitro_basic.spring.step(mut core.clear_spring, dt)
+    vitro_basic.spring.step(mut core.reveal_spring, dt)
+
+    (changed, consumed, clip_out)
+}
+
+pub fn update_core_host(
+    mut core: TextFieldCore,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    reduce_motion: bool,
+) -> (bool, bool) needs { vitro_host.host.VitroHost } {
+    let clip_in = if core.focused && inp.key_paste != 0 {
+        vitro_host.host.get_clipboard_text()
+    } else {
+        ""
+    }
+    let (ch, cons, clip_out) = update_core(mut core, inp, ui_consumed, clip_in, reduce_motion)
+    if clip_out.len() > 0 && !is_masked(core) {
+        vitro_host.host.set_clipboard_text(clip_out)
+    }
+    (ch, cons)
+}

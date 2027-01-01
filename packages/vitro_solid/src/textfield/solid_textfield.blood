@@ -1,0 +1,649 @@
+namespace vitro_solid.solid_textfield
+
+// Component #20: SolidTextField — Thin Sequoia / iOS 18 solid renderer over vitro_basic.textfield_core (Phase 5, Wave 3).
+// Headless editing, selection, coalesced Undo/Redo, SecureField masking, scroll_x, hit-testing,
+// damage rect, and 7 core springs live in vitro_basic.textfield_core + vitro_basic.text_edit.
+// 100% opaque Sequoia/iOS 18 semantic tokens (Default, Bezel, Prominent, Plain) and push_rect rendering live here.
+// Vibrancy-free: ZERO VitroHost.push_pill calls, ZERO vitro_basic_glass imports.
+
+pub const SOLID_TEXTFIELD_SIZE_SMALL: i32 = 0
+pub const SOLID_TEXTFIELD_SIZE_REGULAR: i32 = 1
+pub const SOLID_TEXTFIELD_SIZE_LARGE: i32 = 2
+
+// SolidTextField semantic variants (0..3)
+pub const SOLID_TEXTFIELD_DEFAULT: i32 = 0
+pub const SOLID_TEXTFIELD_BEZEL: i32 = 1
+pub const SOLID_TEXTFIELD_PROMINENT: i32 = 2
+pub const SOLID_TEXTFIELD_PLAIN: i32 = 3
+
+pub fn solid_textfield_variant_name(variant: i32) -> str {
+    match variant {
+        1 => "Bezel",
+        2 => "Prominent",
+        3 => "Plain",
+        _ => "Default",
+    }
+}
+
+@derive(Copy)
+pub struct SolidTextFieldTokens {
+    pub variant: i32,
+    pub fill_r: f32,
+    pub fill_g: f32,
+    pub fill_b: f32,
+    pub fill_a: f32,
+    pub border_r: f32,
+    pub border_g: f32,
+    pub border_b: f32,
+    pub border_a: f32,
+    pub border_px: f32,
+    pub top_recess_a: f32,
+    pub hover_wash_r: f32,
+    pub hover_wash_g: f32,
+    pub hover_wash_b: f32,
+    pub hover_wash_a: f32,
+    pub fg_r: f32,
+    pub fg_g: f32,
+    pub fg_b: f32,
+    pub ph_r: f32,
+    pub ph_g: f32,
+    pub ph_b: f32,
+    pub ph_a: f32,
+    pub accent_r: f32,
+    pub accent_g: f32,
+    pub accent_b: f32,
+    pub has_shadow: bool,
+}
+
+pub fn resolve_solid_textfield_tokens(
+    variant: i32,
+    focused: f32,
+    hovered: f32,
+    error_t: f32,
+    disabled: bool,
+    border_width_px: f32,
+    border_opacity: f32,
+    top_recess_alpha: f32,
+    hover_overlay_strength: f32,
+    use_custom_tint: bool,
+    tint_r: f32,
+    tint_g: f32,
+    tint_b: f32,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) -> SolidTextFieldTokens {
+    let light = vitro_solid.solid_material.is_light_appearance(env)
+    let (sys_ar, sys_ag, sys_ab) = vitro_solid.solid_material.system_accent_rgb(env)
+    let (err_r, err_g, err_b) = vitro_solid.solid_material.system_destructive_rgb(env)
+    let acc_r = if error_t > 0.25 { err_r } else if use_custom_tint { tint_r } else { sys_ar }
+    let acc_g = if error_t > 0.25 { err_g } else if use_custom_tint { tint_g } else { sys_ag }
+    let acc_b = if error_t > 0.25 { err_b } else if use_custom_tint { tint_b } else { sys_ab }
+
+    let (fg_r, fg_g, fg_b) = vitro_solid.solid_material.solid_foreground_rgb(env)
+    let (ph_r, ph_g, ph_b) = vitro_solid.solid_material.solid_secondary_foreground_rgb(env)
+
+    // Opaque Sequoia well fill per variant (0=Default, 1=Bezel, 2=Prominent, 3=Plain)
+    let fill_r: f32 = if variant == SOLID_TEXTFIELD_PLAIN {
+        if light { 1.00 } else { 0.14 }
+    } else if variant == SOLID_TEXTFIELD_PROMINENT {
+        if light { 0.945 } else { 0.195 }
+    } else if variant == SOLID_TEXTFIELD_BEZEL {
+        if light { 0.985 } else { 0.115 }
+    } else {
+        if light { 1.000 } else { 0.145 }
+    }
+    let fill_g: f32 = if variant == SOLID_TEXTFIELD_PLAIN {
+        if light { 1.00 } else { 0.14 }
+    } else if variant == SOLID_TEXTFIELD_PROMINENT {
+        if light { 0.952 } else { 0.205 }
+    } else if variant == SOLID_TEXTFIELD_BEZEL {
+        if light { 0.988 } else { 0.122 }
+    } else {
+        if light { 1.000 } else { 0.152 }
+    }
+    let fill_b: f32 = if variant == SOLID_TEXTFIELD_PLAIN {
+        if light { 1.00 } else { 0.15 }
+    } else if variant == SOLID_TEXTFIELD_PROMINENT {
+        if light { 0.968 } else { 0.228 }
+    } else if variant == SOLID_TEXTFIELD_BEZEL {
+        if light { 0.994 } else { 0.138 }
+    } else {
+        if light { 1.000 } else { 0.172 }
+    }
+    let fill_a: f32 = if variant == SOLID_TEXTFIELD_PLAIN {
+        if focused > 0.1 || hovered > 0.1 { 0.94 } else { 0.0 }
+    } else if disabled {
+        0.72
+    } else {
+        1.0
+    }
+
+    let base_br: f32 = if light { 0.08 } else { 1.0 }
+    let base_bg: f32 = if light { 0.10 } else { 1.0 }
+    let base_bb: f32 = if light { 0.14 } else { 1.0 }
+    let br = if error_t > 0.25 || focused > 0.15 { acc_r } else { base_br }
+    let bg = if error_t > 0.25 || focused > 0.15 { acc_g } else { base_bg }
+    let bb = if error_t > 0.25 || focused > 0.15 { acc_b } else { base_bb }
+    let base_ba = vitro_basic.math.clamp_f32(border_opacity, 0.0, 1.0)
+    let ba: f32 = if env.increase_contrast {
+        0.88
+    } else if error_t > 0.25 {
+        0.78 + 0.20 * focused
+    } else if focused > 0.15 {
+        0.72 + 0.22 * focused
+    } else if variant == SOLID_TEXTFIELD_PLAIN {
+        base_ba * 0.45 * hovered
+    } else if variant == SOLID_TEXTFIELD_BEZEL {
+        vitro_basic.math.min_f32(1.0, base_ba + 0.08)
+    } else {
+        base_ba
+    }
+    let bpx: f32 = if env.increase_contrast {
+        1.5
+    } else if variant == SOLID_TEXTFIELD_PLAIN && focused <= 0.15 && hovered <= 0.15 {
+        0.0
+    } else {
+        vitro_basic.math.clamp_f32(border_width_px, 0.0, 4.0) + 0.4 * focused
+    }
+
+    let hover_wash_c: f32 = if light { 0.04 } else { 1.0 }
+    let hover_wash_a: f32 = if disabled { 0.0 } else { vitro_basic.math.clamp_f32(hover_overlay_strength, 0.0, 0.25) * hovered }
+    let recess_a: f32 = if variant == SOLID_TEXTFIELD_PLAIN || disabled { 0.0 } else { vitro_basic.math.clamp_f32(top_recess_alpha, 0.0, 0.35) }
+    let ph_a: f32 = if env.increase_contrast { 0.78 } else { 0.54 }
+
+    SolidTextFieldTokens {
+        variant: variant,
+        fill_r: fill_r,
+        fill_g: fill_g,
+        fill_b: fill_b,
+        fill_a: fill_a,
+        border_r: br,
+        border_g: bg,
+        border_b: bb,
+        border_a: ba,
+        border_px: bpx,
+        top_recess_a: recess_a,
+        hover_wash_r: hover_wash_c,
+        hover_wash_g: hover_wash_c,
+        hover_wash_b: hover_wash_c,
+        hover_wash_a: hover_wash_a,
+        fg_r: fg_r,
+        fg_g: fg_g,
+        fg_b: fg_b,
+        ph_r: ph_r,
+        ph_g: ph_g,
+        ph_b: ph_b,
+        ph_a: ph_a,
+        accent_r: acc_r,
+        accent_g: acc_g,
+        accent_b: acc_b,
+        has_shadow: variant == SOLID_TEXTFIELD_BEZEL || variant == SOLID_TEXTFIELD_PROMINENT,
+    }
+}
+
+pub struct SolidTextFieldState {
+    pub core: vitro_basic.textfield_core.TextFieldCore,
+    pub cfg: vitro_solid.solid_textfield_meta.SolidTextFieldConfig,
+    // Solid-only Sequoia appearance & shadow fields (zero Glass fields)
+    pub solid_enabled: bool,
+    pub custom_tint_enabled: bool,
+    pub tint_r: f32,
+    pub tint_g: f32,
+    pub tint_b: f32,
+    pub shadow_enabled: bool,
+    pub shadow_ambient_opacity: f32,
+    pub shadow_ambient_spread_px: f32,
+    pub shadow_ambient_offset_y_px: f32,
+    pub shadow_contact_opacity: f32,
+    pub shadow_contact_offset_y_px: f32,
+    pub damage_pad_px: f32,
+}
+
+fn sync_cfg_to_core(mut tf: SolidTextFieldState) {
+    tf.core.text = tf.cfg.text.clone()
+    tf.core.placeholder = tf.cfg.placeholder.clone()
+    tf.core.max_length = tf.cfg.max_length
+    tf.core.disabled = tf.cfg.disabled
+    tf.core.error = tf.cfg.error
+    tf.core.text_dir = tf.cfg.text_dir
+    tf.core.secure_mode = tf.cfg.secure_mode
+}
+
+fn sync_core_to_cfg(mut tf: SolidTextFieldState) {
+    tf.cfg.text = tf.core.text.clone()
+    tf.cfg.placeholder = tf.core.placeholder.clone()
+    tf.cfg.max_length = tf.core.max_length
+    tf.cfg.disabled = tf.core.disabled
+    tf.cfg.error = tf.core.error
+    tf.cfg.text_dir = tf.core.text_dir
+    tf.cfg.secure_mode = tf.core.secure_mode
+}
+
+pub fn solid_textfield_new(
+    id: str,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    initial_text: str,
+    placeholder: str,
+    disabled: bool,
+    error: bool,
+) -> SolidTextFieldState {
+    let core = vitro_basic.textfield_core.textfield_core_new(
+        id, x, y, width, height, initial_text, placeholder, disabled, error,
+    )
+    let cfg = vitro_solid.solid_textfield_meta.default_solid_textfield_config()
+    cfg.text = core.text.clone()
+    cfg.placeholder = core.placeholder.clone()
+    cfg.disabled = core.disabled
+    cfg.error = core.error
+    SolidTextFieldState {
+        core: core,
+        cfg: cfg,
+        solid_enabled: true,
+        custom_tint_enabled: false,
+        tint_r: 0.039,
+        tint_g: 0.518,
+        tint_b: 1.000,
+        shadow_enabled: true,
+        shadow_ambient_opacity: 0.14,
+        shadow_ambient_spread_px: 3.0,
+        shadow_ambient_offset_y_px: 1.5,
+        shadow_contact_opacity: 0.08,
+        shadow_contact_offset_y_px: 0.5,
+        damage_pad_px: 10.0,
+    }
+}
+
+pub fn reposition_solid_textfield(mut tf: SolidTextFieldState, x: f32, y: f32, width: f32, height: f32) {
+    vitro_basic.textfield_core.reposition(mut tf.core, x, y, width, height)
+}
+
+pub fn set_solid_textfield_variant(mut tf: SolidTextFieldState, variant: i32) {
+    tf.cfg.solid_variant = vitro_basic.math.clamp_i32(variant, 0, 3)
+}
+
+pub fn set_solid_textfield_tint(mut tf: SolidTextFieldState, enabled: bool, r: f32, g: f32, b: f32) {
+    tf.custom_tint_enabled = enabled
+    tf.tint_r = vitro_basic.math.clamp_f32(r, 0.0, 1.0)
+    tf.tint_g = vitro_basic.math.clamp_f32(g, 0.0, 1.0)
+    tf.tint_b = vitro_basic.math.clamp_f32(b, 0.0, 1.0)
+}
+
+pub fn set_solid_text(mut tf: SolidTextFieldState, new_text: str) {
+    tf.core.max_length = tf.cfg.max_length
+    vitro_basic.textfield_core.set_text(mut tf.core, new_text)
+    tf.cfg.text = tf.core.text.clone()
+}
+
+pub fn clear_solid_text(mut tf: SolidTextFieldState) -> bool {
+    let ok = vitro_basic.textfield_core.clear_text(mut tf.core)
+    if ok { tf.cfg.text = tf.core.text.clone() }
+    ok
+}
+
+pub fn is_solid_textfield_animating(tf: SolidTextFieldState) -> bool {
+    vitro_basic.textfield_core.is_animating(tf.core)
+}
+
+pub fn solid_textfield_damage_rect(tf: SolidTextFieldState) -> (f32, f32, f32, f32) {
+    vitro_basic.textfield_core.damage_rect(tf.core, tf.damage_pad_px)
+}
+
+pub fn solid_textfield_a11y_role(tf: SolidTextFieldState) -> str {
+    if tf.cfg.secure_mode { "SolidSecureTextField" } else { "SolidTextField" }
+}
+
+pub fn solid_textfield_a11y_value(tf: SolidTextFieldState) -> str {
+    vitro_basic.textfield_core.a11y_value(tf.core)
+}
+
+pub fn update_solid_textfield_env(
+    mut tf: SolidTextFieldState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    clip_in: str,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) -> (bool, bool, str) {
+    sync_cfg_to_core(mut tf)
+    let (ch, cons, clip_out) = vitro_basic.textfield_core.update_core(mut tf.core, inp, ui_consumed, clip_in, env.reduce_motion)
+    sync_core_to_cfg(mut tf)
+    (ch, cons, clip_out)
+}
+
+pub fn update_solid_textfield(
+    mut tf: SolidTextFieldState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+) -> (bool, bool) {
+    let clip_in = tf.core.local_clipboard.clone()
+    let (ch, cons, _) = update_solid_textfield_env(mut tf, inp, ui_consumed, clip_in, vitro_solid.solid_material.default_solid_env())
+    (ch, cons)
+}
+
+pub fn update_solid_textfield_host(
+    mut tf: SolidTextFieldState,
+    inp: vitro_host.host.VitroInput,
+    ui_consumed: bool,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+) -> (bool, bool) needs { vitro_host.host.VitroHost } {
+    let clip_in = if tf.core.focused && inp.key_paste != 0 {
+        vitro_host.host.get_clipboard_text()
+    } else {
+        ""
+    }
+    let (ch, cons, clip_out) = update_solid_textfield_env(mut tf, inp, ui_consumed, clip_in, env)
+    if clip_out.len() > 0 && !vitro_basic.textfield_core.is_masked(tf.core) {
+        vitro_host.host.set_clipboard_text(clip_out)
+    }
+    (ch, cons)
+}
+
+pub fn draw_solid_textfield_env(
+    tf: SolidTextFieldState,
+    env: vitro_solid.solid_material.SolidAppearanceEnv,
+    mut reg: vitro_basic.registry.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    let c = tf.core.clone()
+    c.text = tf.cfg.text.clone()
+    c.placeholder = tf.cfg.placeholder.clone()
+    c.disabled = tf.cfg.disabled
+    c.error = tf.cfg.error
+    c.text_dir = tf.cfg.text_dir
+    c.secure_mode = tf.cfg.secure_mode
+
+    let (ew, eh) = vitro_basic.textfield_core.effective_size(c.width, c.height)
+    if !c.skip_register_node {
+        vitro_basic.registry.register_node(mut reg, c.id, solid_textfield_a11y_role(tf), c.x, c.y, ew, eh)
+    }
+
+    let foc = vitro_basic.math.clamp_f32(c.focus_spring.value, 0.0, 1.0)
+    let err = vitro_basic.math.clamp_f32(c.error_spring.value, 0.0, 1.0)
+    let hov = vitro_basic.math.clamp_f32(c.hover_spring.value, 0.0, 1.0)
+    let light = vitro_solid.solid_material.is_light_appearance(env)
+    let corner_r = vitro_basic.textfield_core.solid_corner_radius(eh, c.is_pill)
+    let scale = vitro_basic.textfield_core.text_scale(eh)
+
+    let tok = resolve_solid_textfield_tokens(
+        tf.cfg.solid_variant, foc, hov, err, c.disabled,
+        tf.cfg.border_width_px, tf.cfg.border_opacity, tf.cfg.top_recess_alpha, tf.cfg.hover_overlay_strength,
+        tf.custom_tint_enabled, tf.tint_r, tf.tint_g, tf.tint_b, env,
+    )
+
+    // 1. Opaque Sequoia well + optional subtle shadow + 1px top recess bevel (push_rect only)
+    if tf.solid_enabled {
+        if tf.shadow_enabled && tok.has_shadow && !c.disabled {
+            vitro_solid.solid_material.push_solid_shadow_tuned(
+                c.x, c.y, ew, eh, corner_r, 0.0f32, 0.0f32, false, env, true,
+                tf.shadow_ambient_opacity, tf.shadow_ambient_spread_px, tf.shadow_ambient_offset_y_px,
+                tf.shadow_contact_opacity, tf.shadow_contact_offset_y_px,
+            )
+        }
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: c.x, y: c.y, w: ew, h: eh, radius: corner_r,
+            r: tok.fill_r, g: tok.fill_g, b: tok.fill_b, a: tok.fill_a,
+            border_px: tok.border_px, br: tok.border_r, bg: tok.border_g, bb: tok.border_b, ba: tok.border_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        if tok.top_recess_a > 0.005 {
+            let rec_c: f32 = if light { 0.0 } else { 0.0 }
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: c.x + 2.0, y: c.y + 1.0, w: vitro_basic.math.max_f32(4.0, ew - 4.0), h: 1.0, radius: 0.5,
+                r: rec_c, g: rec_c, b: rec_c, a: tok.top_recess_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+        if tok.hover_wash_a > 0.004 {
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: c.x + 1.0, y: c.y + 1.0, w: ew - 2.0, h: eh - 2.0,
+                radius: if corner_r > 1.0 { corner_r - 1.0 } else { corner_r },
+                r: tok.hover_wash_r, g: tok.hover_wash_g, b: tok.hover_wash_b, a: tok.hover_wash_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // 2. Concentric outer keyboard focus ring
+    if foc > 0.01 && !c.disabled {
+        vitro_solid.solid_material.push_solid_focus_ring_tinted(
+            c.x, c.y, ew, eh, corner_r, foc, tok.accent_r, tok.accent_g, tok.accent_b, false, env,
+        )
+    }
+
+    let (content_left, vis_w) = vitro_basic.textfield_core.content_bounds(c)
+    let total_px = vitro_basic.textfield_core.measure_display_total_px(c, scale)
+    let origin_x = vitro_basic.textfield_core.text_origin_x(c, total_px)
+    let cap_h = vitro_basic.text.text_cap_height_for(c.font_family, scale)
+    let opt_y = vitro_basic.text.text_optical_y_offset_for(c.font_family, scale)
+    let text_y = c.y + (eh - cap_h) * 0.5 + opt_y
+    let line_h = vitro_basic.math.clamp_f32(cap_h * 1.48, 12.0, eh - 10.0)
+    let line_y = c.y + (eh - line_h) * 0.5
+    let alpha_mul: f32 = if c.disabled { 0.42 } else { 1.0 }
+
+    vitro_host.host.VitroHost.set_ui_clip(content_left, c.y + 3.0, vis_w, eh - 6.0)
+
+    // 3. Selection highlight
+    if c.focused && vitro_basic.textfield_core.has_selection(c) {
+        let (lo, hi) = vitro_basic.textfield_core.selection_bounds(c)
+        let x0 = vitro_basic.textfield_core.measure_display_prefix_px(c, scale, lo)
+        let x1 = vitro_basic.textfield_core.measure_display_prefix_px(c, scale, hi)
+        if x1 - x0 > 1.0 {
+            let sel_a: f32 = if env.increase_contrast { 0.48 } else if light { 0.24 } else { 0.36 }
+            vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                x: origin_x + x0, y: line_y, w: x1 - x0, h: line_h, radius: 4.0,
+                r: tok.accent_r, g: tok.accent_g, b: tok.accent_b, a: sel_a,
+                border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                _pad0: 0.0, _pad1: 0.0,
+            })
+        }
+    }
+
+    // 4. Placeholder, Masked Bullets, or Plaintext
+    if c.text.len() == 0 {
+        let ph_w = vitro_basic.text.measure_text_width_for(c.font_family, scale, c.placeholder)
+        let ph_x = if c.text_dir == 1 && ph_w < vis_w { content_left + (vis_w - ph_w) } else { content_left }
+        vitro_host.host.draw_text(ph_x, text_y, scale, c.placeholder, tok.ph_r, tok.ph_g, tok.ph_b, tok.ph_a * alpha_mul)
+    } else if vitro_basic.textfield_core.is_masked(c) {
+        let step = vitro_basic.textfield_core.bullet_step(scale)
+        let diam = vitro_basic.textfield_core.bullet_diameter(scale)
+        let rad = diam * 0.5
+        let by = c.y + (eh - diam) * 0.5
+        let n = c.text.len()
+        for i in 0..n {
+            let bx = origin_x + i.to_f32() * step + (step - diam) * 0.5
+            if bx + diam >= content_left - 2.0 && bx <= content_left + vis_w + 2.0 {
+                vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+                    x: bx, y: by, w: diam, h: diam, radius: rad,
+                    r: tok.fg_r, g: tok.fg_g, b: tok.fg_b, a: 0.96 * alpha_mul,
+                    border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+                    _pad0: 0.0, _pad1: 0.0,
+                })
+            }
+        }
+    } else {
+        vitro_host.host.draw_text(origin_x, text_y, scale, c.text, tok.fg_r, tok.fg_g, tok.fg_b, 0.96 * alpha_mul)
+    }
+
+    // 5. Spring-blinking caret
+    let blink_a = vitro_basic.math.clamp_f32(c.caret_blink_spring.value * foc, 0.0, 1.0)
+    if blink_a > 0.03 && !c.disabled && !vitro_basic.textfield_core.has_selection(c) {
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: origin_x + c.caret_x_spring.value, y: line_y, w: 2.0, h: line_h, radius: 1.0,
+            r: tok.accent_r, g: tok.accent_g, b: tok.accent_b, a: blink_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    vitro_host.host.VitroHost.clear_ui_clip()
+
+    // 6. Optional SecureField Reveal Eye button
+    let rev_a = vitro_basic.math.clamp_f32(c.reveal_spring.value, 0.0, 1.0)
+    if rev_a > 0.05 {
+        let (rx, ry) = vitro_basic.textfield_core.reveal_center(c)
+        vitro_basic.registry.register_node(mut reg, "${c.id}_reveal", "RevealButton", rx - 9.0, ry - 9.0, 18.0, 18.0)
+        let bg_a: f32 = (if c.reveal_hovered { 0.24 } else { 0.12 }) * rev_a
+        let bg_c: f32 = if light { 0.08 } else { 1.0 }
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: rx - 8.0, y: ry - 8.0, w: 16.0, h: 16.0, radius: 8.0,
+            r: bg_c, g: bg_c, b: bg_c, a: bg_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let ic_a = (if c.secure_revealed { 1.0 } else { 0.84 }) * rev_a
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: rx - 5.2, y: ry - 3.2, w: 10.4, h: 6.4, radius: 3.2,
+            r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+            border_px: 1.3, br: tok.fg_r, bg: tok.fg_g, bb: tok.fg_b, ba: ic_a,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: rx - 1.6, y: ry - 1.6, w: 3.2, h: 3.2, radius: 1.6,
+            r: tok.fg_r, g: tok.fg_g, b: tok.fg_b, a: ic_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+    }
+
+    // 7. Crisp circular vector clear button
+    let clr_a = vitro_basic.math.clamp_f32(c.clear_spring.value, 0.0, 1.0)
+    if clr_a > 0.05 {
+        let (cx, cy) = vitro_basic.textfield_core.clear_center(c)
+        vitro_basic.registry.register_node(mut reg, "${c.id}_clear", "ClearButton", cx - 8.5, cy - 8.5, 17.0, 17.0)
+        let cbg_c: f32 = if light { 0.16 } else { 0.92 }
+        let cbg_a: f32 = (if c.clear_hovered { 0.36 } else { 0.24 }) * clr_a
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect {
+            x: cx - 7.5, y: cy - 7.5, w: 15.0, h: 15.0, radius: 7.5,
+            r: cbg_c, g: cbg_c, b: cbg_c, a: cbg_a,
+            border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0,
+            _pad0: 0.0, _pad1: 0.0,
+        })
+        let x_c: f32 = if light { 0.99 } else { 0.12 }
+        let ca = 0.96 * clr_a
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect { x: cx - 2.8, y: cy - 2.8, w: 1.8, h: 1.8, radius: 0.7, r: x_c, g: x_c, b: x_c, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect { x: cx + 1.0, y: cy - 2.8, w: 1.8, h: 1.8, radius: 0.7, r: x_c, g: x_c, b: x_c, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect { x: cx - 1.0, y: cy - 1.0, w: 2.0, h: 2.0, radius: 0.8, r: x_c, g: x_c, b: x_c, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect { x: cx - 2.8, y: cy + 1.0, w: 1.8, h: 1.8, radius: 0.7, r: x_c, g: x_c, b: x_c, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+        vitro_host.host.VitroHost.push_rect(vitro_host.host.VitroUiRect { x: cx + 1.0, y: cy + 1.0, w: 1.8, h: 1.8, radius: 0.7, r: x_c, g: x_c, b: x_c, a: ca, border_px: 0.0, br: 0.0, bg: 0.0, bb: 0.0, ba: 0.0, _pad0: 0.0, _pad1: 0.0 })
+    }
+}
+
+pub fn draw_solid_textfield(
+    tf: SolidTextFieldState,
+    mut reg: vitro_basic.registry.SceneRegistry,
+) needs { vitro_host.host.VitroHost } {
+    draw_solid_textfield_env(tf, vitro_solid.solid_material.default_solid_env(), mut reg)
+}
+
+// --- Full Unity-Style EditorProps Bridge ---
+
+pub fn apply_solid_textfield_editor_props(
+    mut tf: SolidTextFieldState,
+    p: vitro_solid.solid_textfield_meta.SolidTextFieldEditorProps,
+) {
+    let (ew, eh) = vitro_basic.textfield_core.effective_size(p.width, p.height)
+    tf.core.x = p.x
+    tf.core.y = p.y
+    tf.core.width = ew
+    tf.core.height = eh
+    tf.core.is_pill = p.is_pill
+    tf.core.left_pad_extra = vitro_basic.math.clamp_f32(p.left_pad_extra, 0.0, 64.0)
+    tf.cfg.max_length = vitro_basic.math.clamp_i32(p.max_length, 1, 512)
+    tf.core.max_length = tf.cfg.max_length
+    tf.cfg.text_dir = vitro_basic.math.clamp_i32(p.text_dir, 0, 1)
+    tf.core.text_dir = tf.cfg.text_dir
+    vitro_basic.textfield_core.set_secure_mode(mut tf.core, p.secure_mode)
+    tf.cfg.secure_mode = tf.core.secure_mode
+    tf.core.secure_revealed = p.secure_mode && !p.disabled && p.secure_revealed
+    tf.cfg.placeholder = p.placeholder.clone()
+    tf.core.placeholder = p.placeholder.clone()
+    tf.cfg.disabled = p.disabled
+    tf.core.disabled = p.disabled
+    tf.cfg.error = p.error
+    tf.core.error = p.error
+    tf.cfg.solid_variant = vitro_basic.math.clamp_i32(p.solid_variant, 0, 3)
+    tf.solid_enabled = p.solid_enabled
+    tf.cfg.border_width_px = vitro_basic.math.clamp_f32(p.border_width_px, 0.0, 4.0)
+    tf.cfg.border_opacity = vitro_basic.math.clamp_f32(p.border_opacity, 0.0, 1.0)
+    tf.cfg.top_recess_alpha = vitro_basic.math.clamp_f32(p.top_recess_alpha, 0.0, 0.35)
+    tf.cfg.hover_overlay_strength = vitro_basic.math.clamp_f32(p.hover_overlay_strength, 0.0, 0.25)
+    set_solid_textfield_tint(mut tf, p.use_custom_tint, p.custom_tint_r, p.custom_tint_g, p.custom_tint_b)
+    tf.core.font_family = vitro_basic.math.clamp_i32(p.font_family, 0, 1)
+    if p.text != tf.cfg.text {
+        set_solid_text(mut tf, p.text.clone())
+    }
+    let cur_n = tf.core.text.len().to_i32()
+    tf.core.caret = vitro_basic.math.clamp_i32(p.caret_index, 0, cur_n)
+    tf.core.sel_anchor = vitro_basic.math.clamp_i32(p.sel_anchor, 0, cur_n)
+    tf.core.focused = !p.disabled && p.focused
+    tf.core.hovered = !p.disabled && p.hovered
+    tf.core.selecting = !p.disabled && p.selecting
+    tf.core.clear_hovered = !p.disabled && p.clear_hovered
+    tf.core.reveal_hovered = !p.disabled && p.secure_mode && p.reveal_hovered
+    tf.shadow_enabled = p.shadow_enabled
+    tf.shadow_ambient_opacity = vitro_basic.math.clamp_f32(p.shadow_ambient_opacity, 0.0, 0.6)
+    tf.shadow_ambient_spread_px = vitro_basic.math.clamp_f32(p.shadow_ambient_spread_px, 0.0, 16.0)
+    tf.shadow_ambient_offset_y_px = vitro_basic.math.clamp_f32(p.shadow_ambient_offset_y_px, 0.0, 12.0)
+    tf.shadow_contact_opacity = vitro_basic.math.clamp_f32(p.shadow_contact_opacity, 0.0, 0.6)
+    tf.shadow_contact_offset_y_px = vitro_basic.math.clamp_f32(p.shadow_contact_offset_y_px, 0.0, 8.0)
+    tf.damage_pad_px = vitro_basic.math.clamp_f32(p.damage_pad_px, 4.0, 32.0)
+    if p.use_custom_springs {
+        vitro_basic.spring.retune_accessible(mut tf.core.caret_blink_spring, p.caret_blink_duration, p.caret_blink_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.core.caret_x_spring, p.caret_slide_duration, p.caret_slide_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.core.focus_spring, p.focus_duration, p.focus_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.core.hover_spring, p.hover_duration, p.hover_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.core.error_spring, p.error_duration, p.error_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.core.clear_spring, p.clear_duration, p.clear_bounce, p.reduce_motion)
+        vitro_basic.spring.retune_accessible(mut tf.core.reveal_spring, p.reveal_duration, p.reveal_bounce, p.reduce_motion)
+    }
+}
+
+pub fn snapshot_solid_textfield_editor_props(tf: SolidTextFieldState) -> vitro_solid.solid_textfield_meta.SolidTextFieldEditorProps {
+    let p = vitro_solid.solid_textfield_meta.default_solid_textfield_editor_props()
+    let (ew, eh) = vitro_basic.textfield_core.effective_size(tf.core.width, tf.core.height)
+    p.size_preset = if eh <= 30.0 { SOLID_TEXTFIELD_SIZE_SMALL } else if eh >= 40.0 { SOLID_TEXTFIELD_SIZE_LARGE } else { SOLID_TEXTFIELD_SIZE_REGULAR }
+    p.width = ew
+    p.height = eh
+    p.corner_radius = vitro_basic.textfield_core.solid_corner_radius(eh, tf.core.is_pill)
+    p.is_pill = tf.core.is_pill
+    p.left_pad_extra = tf.core.left_pad_extra
+    p.max_length = tf.cfg.max_length
+    p.text_dir = tf.cfg.text_dir
+    p.secure_mode = tf.cfg.secure_mode
+    p.secure_revealed = tf.core.secure_revealed
+    p.solid_variant = tf.cfg.solid_variant
+    p.solid_enabled = tf.solid_enabled
+    p.border_width_px = tf.cfg.border_width_px
+    p.border_opacity = tf.cfg.border_opacity
+    p.top_recess_alpha = tf.cfg.top_recess_alpha
+    p.hover_overlay_strength = tf.cfg.hover_overlay_strength
+    p.use_custom_tint = tf.custom_tint_enabled
+    p.custom_tint_r = tf.tint_r
+    p.custom_tint_g = tf.tint_g
+    p.custom_tint_b = tf.tint_b
+    p.text = tf.cfg.text.clone()
+    p.placeholder = tf.cfg.placeholder.clone()
+    p.font_family = tf.core.font_family
+    p.text_scale = vitro_basic.textfield_core.text_scale(eh)
+    p.disabled = tf.cfg.disabled
+    p.error = tf.cfg.error
+    p.focused = tf.core.focused
+    p.hovered = tf.core.hovered
+    p.selecting = tf.core.selecting
+    p.clear_hovered = tf.core.clear_hovered
+    p.reveal_hovered = tf.core.reveal_hovered
+    p.caret_index = tf.core.caret
+    p.sel_anchor = tf.core.sel_anchor
+    p.shadow_enabled = tf.shadow_enabled
+    p.shadow_ambient_opacity = tf.shadow_ambient_opacity
+    p.shadow_ambient_spread_px = tf.shadow_ambient_spread_px
+    p.shadow_ambient_offset_y_px = tf.shadow_ambient_offset_y_px
+    p.shadow_contact_opacity = tf.shadow_contact_opacity
+    p.shadow_contact_offset_y_px = tf.shadow_contact_offset_y_px
+    p.x = tf.core.x
+    p.y = tf.core.y
+    p.damage_pad_px = tf.damage_pad_px
+    p
+}
