@@ -177,6 +177,8 @@ void vitro_host_profile_passes(float* out_blit_ms, float* out_glass_ms, float* o
 void vitro_host_profile_damage_passes(float dx, float dy, float dw, float dh, float* out_blit_ms, float* out_glass_ms, float* out_ui_ms, float* out_glyph_ms);
 int32_t vitro_host_save_png(const char* path);
 int32_t vitro_host_verify_png(const char* path, int32_t* out_w, int32_t* out_h);
+void vitro_host_web_set_app_handle(uint64_t handle);
+uint64_t vitro_host_web_get_app_handle(void);
 
 #ifdef __cplusplus
 }

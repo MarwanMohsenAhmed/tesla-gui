@@ -20,6 +20,7 @@
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/emscripten.h>
 #elif defined(__wasm__)
+__attribute__((import_module("vitro_web"), import_name("now_sec")))
 extern double vitro_web_now_sec(void);
 #elif defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN

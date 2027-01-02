@@ -490,6 +490,91 @@ pub fn App.shutdown_interactive(
     session.exit_code
 }
 
+// Freestanding Web/WASM interactive lifecycle (no `std.sys.Host` / POSIX syscalls).
+// Driven by `packages/vitro_host/web/boot.js` via `requestAnimationFrame`.
+pub fn App.init_web(
+    mut a: App,
+) -> InteractiveSession needs { vitro_host.host.VitroHost } {
+    vitro_host.render_config.apply_to_host(a.frame.render_cfg)
+    let rc = vitro_host.host.VitroHost.init(a.width, a.height, 0)
+    if rc != 0 {
+        return InteractiveSession.inactive(a.frame.render_cfg, 1)
+    }
+
+    vitro_host.host.VitroHost.set_wallpaper(if a.frame.light_theme { 2 } else { 3 })
+    InteractiveSession {
+        hook: vitro_host.render_config.measure_hook_new(a.frame.render_cfg),
+        inp: vitro_host.host.empty_input(),
+        stats: vitro_host.host.empty_stats(),
+        scene_dirty: 1,
+        shot_idx: 0,
+        active: true,
+        exit_code: 0,
+    }
+}
+
+pub fn App.tick_web(
+    mut a: App,
+    mut session: InteractiveSession,
+    on_frame: (mut Frame) -> (),
+) -> bool needs { vitro_host.host.VitroHost } {
+    if !session.active {
+        return false
+    }
+
+    vitro_host.host.VitroHost.poll_input(mut session.inp)
+    if session.inp.should_close != 0 || session.inp.key_escape != 0 {
+        session.active = false
+        return false
+    }
+
+    a.frame.begin(session.inp)
+    if a.frame.resized() {
+        session.scene_dirty = 1
+    }
+
+    on_frame(mut a.frame)
+
+    if a.frame.should_quit {
+        session.active = false
+        return false
+    }
+    if a.frame.request_redraw {
+        session.scene_dirty = 1
+    }
+    if a.frame.theme_changed {
+        vitro_host.host.VitroHost.set_wallpaper(if a.frame.light_theme { 2 } else { 3 })
+        session.scene_dirty = 1
+    }
+    if a.frame.mode_changed || a.frame.fps_changed {
+        vitro_host.render_config.apply_to_host(a.frame.render_cfg)
+        session.hook = vitro_host.render_config.measure_hook_new(a.frame.render_cfg)
+        session.scene_dirty = 1
+    }
+
+    vitro_host.host.VitroHost.render_frame(session.scene_dirty, mut session.stats)
+    vitro_host.render_config.measure_record_frame(mut session.hook, session.stats)
+    session.scene_dirty = 0
+
+    if session.inp.key_screenshot != 0 {
+        session.shot_idx += 1
+        let rname = vitro_host.render_config.render_mode_name(a.frame.render_cfg.render_mode)
+        let path = "${a.screenshot_prefix}_${rname}_shot_${session.shot_idx}.png"
+        let _ = vitro_host.host.save_screenshot(path)
+    }
+
+    true
+}
+
+pub fn App.shutdown_web(
+    mut a: App,
+    mut session: InteractiveSession,
+) -> u8 needs { vitro_host.host.VitroHost } {
+    session.active = false
+    vitro_host.host.VitroHost.shutdown()
+    session.exit_code
+}
+
 // Interactive application loop with automatic host lifecycle, wallpaper sync,
 // solid/glass + FPS hotkey handling, MeasureHook reporting, and screenshot capture.
 // Native platforms run the synchronous `while` loop; Web/WASM drives `tick_interactive`

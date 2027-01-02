@@ -2948,3 +2948,13 @@ int32_t vitro_host_download_file(const char* url, const char* dest_path) {
     }
     return 1;
 }
+
+static uint64_t g_vitro_web_app_handle = 0;
+
+void vitro_host_web_set_app_handle(uint64_t handle) {
+    g_vitro_web_app_handle = handle;
+}
+
+uint64_t vitro_host_web_get_app_handle(void) {
+    return g_vitro_web_app_handle;
+}

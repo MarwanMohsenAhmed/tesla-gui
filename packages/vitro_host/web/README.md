@@ -23,7 +23,7 @@ blood build --help | grep -i target
 If Blood `0.0.28` supports `--target wasm32-unknown-unknown`:
 
 ```bash
-blood build --package vitro_counter --target wasm32-unknown-unknown
+blood build vitro_counter.main --target wasm32-unknown-unknown --emit cdylib -o packages/vitro_host/web/vitro_counter.wasm
 ```
 
 Link `packages/vitro_host/native/vitro_platform_web.c` into `packages/vitro_host/web/vitro_counter.wasm` with undefined `"vitro_web"` imports resolved at instantiation time by `VitroWebHost.createWasmImports()`.

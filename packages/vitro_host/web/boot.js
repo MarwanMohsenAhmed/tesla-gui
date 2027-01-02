@@ -80,6 +80,9 @@ export async function bootVitroWeb(options = {}) {
     const imports = host.createWasmImports();
     const { instance } = await WebAssembly.instantiate(bytes, imports);
     const exports = instance.exports;
+    if (typeof exports.__wasm_call_ctors === "function") {
+      exports.__wasm_call_ctors();
+    }
     const memory = exports.memory;
     host.attachWasmInstance(memory, exports);
 

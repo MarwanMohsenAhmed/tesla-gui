@@ -16,15 +16,42 @@
  * `requestAnimationFrame` with a timestamp accumulator for 24/30/60 FPS caps.
  * ============================================================================ */
 
+#if defined(__wasm__) || defined(VITRO_WEB_HOST_TEST)
+
 #include "vitro_host.h"
 #include "vitro_pacer.h"
 #include "font_atlas.h"
 
-#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#if defined(__wasm__) && !defined(__wasi__) && !defined(__EMSCRIPTEN__)
+/* Freestanding wasm32-unknown-unknown: no libc headers available */
+static inline float fabsf(float x) {
+    return __builtin_fabsf(x);
+}
+static inline size_t strlen(const char* s) {
+    size_t n = 0;
+    while (s[n] != '\0') n++;
+    return n;
+}
+static inline void* memcpy(void* dst, const void* src, size_t n) {
+    unsigned char* d = (unsigned char*)dst;
+    const unsigned char* s = (const unsigned char*)src;
+    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    return dst;
+}
+static inline void* memset(void* dst, int c, size_t n) {
+    unsigned char* d = (unsigned char*)dst;
+    unsigned char v = (unsigned char)c;
+    for (size_t i = 0; i < n; i++) d[i] = v;
+    return dst;
+}
+#else
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#endif
 
 /* ============================================================================
  * WASM Import / Export Macros
@@ -955,3 +982,16 @@ int32_t vitro_host_verify_png(const char* path, int32_t* out_w, int32_t* out_h) 
     if (out_h) *out_h = W.last_png_h;
     return 0;
 }
+
+
+static uint64_t g_vitro_web_app_handle = 0;
+
+void vitro_host_web_set_app_handle(uint64_t handle) {
+    g_vitro_web_app_handle = handle;
+}
+
+uint64_t vitro_host_web_get_app_handle(void) {
+    return g_vitro_web_app_handle;
+}
+
+#endif /* defined(__wasm__) || defined(VITRO_WEB_HOST_TEST) */
