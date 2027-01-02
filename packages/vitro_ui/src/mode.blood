@@ -1,6 +1,6 @@
 namespace vitro_ui.mode
 
-// Optional switchable SurfaceMode facade for Vitro (Phase 6).
+// Optional switchable SurfaceMode facade for Vitro (Phase 6) + RenderMode/FPS cap bridge (Brief 97).
 // Solid = 0 (zero Glass GPU cost, emits push_rect only, pill_count == 0)
 // Glass = 1 (Liquid Glass pipeline, emits push_pill)
 
@@ -43,4 +43,34 @@ pub fn toggle_mode(mode: SurfaceMode) -> SurfaceMode {
 
 pub fn mode_name(mode: SurfaceMode) -> str {
     if mode.value == SURFACE_MODE_GLASS { "Glass" } else { "Solid" }
+}
+
+pub fn surface_mode_for_render_mode(render_mode: i32) -> SurfaceMode {
+    if render_mode == vitro_host.host.RENDER_MODE_GLASS_FULL || render_mode == vitro_host.host.RENDER_MODE_GLASS_LIGHT {
+        glass()
+    } else {
+        solid()
+    }
+}
+
+pub fn render_mode_for_surface_mode(surface_mode: SurfaceMode) -> i32 {
+    if is_glass(surface_mode) {
+        vitro_host.host.RENDER_MODE_GLASS_FULL
+    } else {
+        vitro_host.host.RENDER_MODE_SOLID_FAST
+    }
+}
+
+pub fn apply_render_config(cfg: vitro_host.render_config.RenderConfig) -> SurfaceMode needs { vitro_host.host.VitroHost } {
+    vitro_host.render_config.apply_to_host(cfg)
+    surface_mode_for_render_mode(cfg.render_mode)
+}
+
+test "surface_mode_render_mode_bridge" {
+    assert is_solid(surface_mode_for_render_mode(vitro_host.host.RENDER_MODE_SOLID_FAST))
+    assert is_glass(surface_mode_for_render_mode(vitro_host.host.RENDER_MODE_GLASS_FULL))
+    assert is_glass(surface_mode_for_render_mode(vitro_host.host.RENDER_MODE_GLASS_LIGHT))
+    assert is_solid(surface_mode_for_render_mode(vitro_host.host.RENDER_MODE_SAVER))
+    assert render_mode_for_surface_mode(solid()) == vitro_host.host.RENDER_MODE_SOLID_FAST
+    assert render_mode_for_surface_mode(glass()) == vitro_host.host.RENDER_MODE_GLASS_FULL
 }

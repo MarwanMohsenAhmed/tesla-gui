@@ -5,6 +5,9 @@ namespace vitro_counter.main
 // Compiles ZERO lines of vitro_basic_glass.
 // Submits ZERO Glass pills (pill_count == 0, glass_ms == 0.0) and avoids
 // self-invalidating live telemetry in the UI so idle frames sleep at 0% GPU.
+// Brief 97: Supports render modes (solid-fast, glass-full, glass-light, saver),
+// FPS caps (24/30/60/unlimited) via developer API, config file, CLI, and hotkeys
+// (F6 / Ctrl+M / M for mode, F7 / Ctrl+F / F for FPS cap), plus MeasureHook telemetry.
 
 pub const ACTION_NONE: i32 = 0
 pub const ACTION_DEC: i32 = 1
@@ -15,11 +18,19 @@ pub struct CounterApp {
     pub count: i64,
     pub step: i64,
     pub light_theme: bool,
+    pub render_cfg: vitro_host.render_config.RenderConfig,
     pub card: vitro_solid.solid_surface.SolidSurfaceState,
     pub btn_dec: vitro_solid.solid_button.SolidButtonState,
     pub btn_inc: vitro_solid.solid_button.SolidButtonState,
     pub btn_reset: vitro_solid.solid_button.SolidButtonState,
     pub toggle_step10: vitro_solid.solid_toggle.SolidToggleState,
+}
+
+@derive(Copy)
+pub struct StepEvents {
+    pub theme_changed: bool,
+    pub mode_changed: bool,
+    pub fps_changed: bool,
 }
 
 pub fn step_for_mode(step_x10: bool) -> i64 {
@@ -39,24 +50,7 @@ pub fn apply_counter_action(count: i64, step: i64, action: i32) -> i64 {
 }
 
 pub fn compute_percentiles(samples: [f32]) -> (f32, f32) {
-    if samples.len() == 0 {
-        return (0.0, 0.0)
-    }
-    let sorted: Vec<f32> = samples.to_vec()
-    let n = sorted.len()
-    for i in 1..n {
-        let key = sorted[i]
-        let j = i
-        while j > 0 && sorted[j - 1] > key {
-            sorted[j] = sorted[j - 1]
-            j -= 1
-        }
-        sorted[j] = key
-    }
-    let p50 = sorted[n / 2]
-    let p95_idx = (n * 95) / 100
-    let p95 = sorted[if p95_idx < n { p95_idx } else { n - 1 }]
-    (p50, p95)
+    vitro_host.render_config.compute_percentiles(samples)
 }
 
 fn counter_env(light_theme: bool) -> vitro_solid.solid_material.SolidAppearanceEnv {
@@ -69,7 +63,7 @@ fn counter_env(light_theme: bool) -> vitro_solid.solid_material.SolidAppearanceE
 
 fn card_layout(win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
     let cw: f32 = 420.0
-    let ch: f32 = 300.0
+    let ch: f32 = 312.0
     let cx = (win_w - cw) * 0.5
     let cy = (win_h - ch) * 0.5
     (cx, cy, cw, ch)
@@ -86,7 +80,12 @@ fn sync_button_pos(mut btn: vitro_solid.solid_button.SolidButtonState, cx: f32, 
     btn.core.pos_spring.y.velocity = 0.0
 }
 
-pub fn counter_app_new(win_w: f32, win_h: f32, light_theme: bool) -> CounterApp {
+pub fn counter_app_new_with_config(
+    win_w: f32,
+    win_h: f32,
+    light_theme: bool,
+    render_cfg: vitro_host.render_config.RenderConfig,
+) -> CounterApp {
     let (x, y, w, h) = card_layout(win_w, win_h)
     let mid_x = x + w * 0.5
     let btn_y = y + 188.0
@@ -163,12 +162,17 @@ pub fn counter_app_new(win_w: f32, win_h: f32, light_theme: bool) -> CounterApp 
         count: 0,
         step: 1,
         light_theme: light_theme,
+        render_cfg: render_cfg,
         card: card,
         btn_dec: btn_dec,
         btn_inc: btn_inc,
         btn_reset: btn_reset,
         toggle_step10: toggle_step10,
     }
+}
+
+pub fn counter_app_new(win_w: f32, win_h: f32, light_theme: bool) -> CounterApp {
+    counter_app_new_with_config(win_w, win_h, light_theme, vitro_host.render_config.default_solid_config())
 }
 
 pub fn relayout_counter(mut app: CounterApp, win_w: f32, win_h: f32) {
@@ -194,10 +198,13 @@ fn step_and_draw_counter(
     inp: vitro_host.host.VitroInput,
     mcfg: vitro_basic.meta_core.MotionLensConfig,
     mut reg: vitro_basic.registry.SceneRegistry,
-) -> bool needs { vitro_host.host.VitroHost } {
+) -> StepEvents needs { vitro_host.host.VitroHost } {
     let win_w = inp.window_width.to_f32()
     let win_h = inp.window_height.to_f32()
     let theme_changed = false
+
+    // User render mode + FPS cap hotkeys (F6/Ctrl+M/M and F7/Ctrl+F/F)
+    let hk = vitro_host.render_config.apply_user_hotkeys(mut app.render_cfg, inp)
 
     // Keyboard shortcuts: + / Up / Right / Space increment, - / Down / Left decrement,
     // R / 0 reset, T toggles Dark/Light Sequoia theme.
@@ -273,7 +280,7 @@ fn step_and_draw_counter(
     let count_str = "${app.count}"
     vitro_basic.text.draw_label_centered(x, y + 76.0, w, 64.0, 0, 3.0, count_str, ink_r, ink_g, ink_b, 1.0)
 
-    // Step indicator
+    // Step indicator + static render mode / FPS badge (mutates only when user changes settings)
     let step_label = "Step: ${app.step}"
     vitro_basic.text.draw_label_centered(x, y + 136.0, w, 24.0, 0, 0.90, step_label, ink_r, ink_g, ink_b, sub_a)
 
@@ -283,6 +290,9 @@ fn step_and_draw_counter(
     vitro_solid.solid_button.draw_solid_button_twin(app.btn_reset, mcfg, mut reg, win_w, env)
     vitro_solid.solid_toggle.draw_solid_toggle_with_env(app.toggle_step10, mcfg, mut reg, x + 28.0, env)
 
+    let mode_badge = vitro_host.render_config.config_status_badge(app.render_cfg)
+    vitro_basic.text.draw_label_centered(x, y + 278.0, w, 22.0, 0, 0.78, mode_badge, ink_r, ink_g, ink_b, sub_a)
+
     // Static footer hint (never mutates per frame so idle stays at 0% GPU)
     vitro_basic.text.draw_label_centered(
         0.0,
@@ -291,30 +301,37 @@ fn step_and_draw_counter(
         24.0,
         0,
         0.82,
-        "Keys: +/- adjust | R reset | T theme | S shot | Esc quit",
+        "Keys: +/- adjust | R reset | T theme | M/F6 mode | F/F7 fps | S shot | Esc quit",
         ink_r,
         ink_g,
         ink_b,
         sub_a,
     )
 
-    theme_changed
+    StepEvents {
+        theme_changed: theme_changed,
+        mode_changed: hk.mode_changed,
+        fps_changed: hk.fps_changed,
+    }
 }
 
-fn run_headless_perf_proof(out_dir: str, bench_frames: i64, light_theme: bool) -> u8 needs { vitro_host.host.VitroHost, std.sys.Host } fails { std.sys.IoError } {
+fn run_single_headless_measure(
+    out_dir: str,
+    bench_frames: i64,
+    light_theme: bool,
+    render_cfg: vitro_host.render_config.RenderConfig,
+    save_shot: bool,
+) -> u8 needs { vitro_host.host.VitroHost, std.sys.Host } fails { std.sys.IoError } {
     let w: i32 = 1280
     let h: i32 = 720
-    let rc = vitro_host.host.VitroHost.init(w, h, 1)
-    if rc != 0 {
-        std.sys.Stdio.eprintln("[vitro_counter] Headless init failed: ${rc}")
-        return 1
-    }
 
+    vitro_host.render_config.apply_to_host(render_cfg)
     vitro_host.host.VitroHost.set_wallpaper(if light_theme { 2 } else { 3 })
 
     let mcfg = vitro_basic.meta_core.preset_motion_balanced()
     let reg = vitro_basic.registry.registry_new()
-    let app = counter_app_new(w.to_f32(), h.to_f32(), light_theme)
+    let app = counter_app_new_with_config(w.to_f32(), h.to_f32(), light_theme, render_cfg)
+    let hook = vitro_host.render_config.measure_hook_new(render_cfg)
 
     let inp = vitro_host.host.empty_input()
     inp.window_width = w
@@ -325,6 +342,7 @@ fn run_headless_perf_proof(out_dir: str, bench_frames: i64, light_theme: bool) -
     // 1. Initial full frame
     let _ = step_and_draw_counter(mut app, inp, mcfg, mut reg)
     vitro_host.host.VitroHost.render_frame(1, mut stats)
+    vitro_host.render_config.measure_record_frame(mut hook, stats)
 
     // Profile passes right after full frame to prove glass_ms == 0.0
     let blit_ms: f32 = 0.0
@@ -332,6 +350,7 @@ fn run_headless_perf_proof(out_dir: str, bench_frames: i64, light_theme: bool) -
     let ui_ms: f32 = 0.0
     let glyph_ms: f32 = 0.0
     vitro_host.host.VitroHost.profile_passes(mut blit_ms, mut glass_ms, mut ui_ms, mut glyph_ms)
+    vitro_host.render_config.measure_record_passes(mut hook, blit_ms, glass_ms, ui_ms, glyph_ms)
 
     // 2. Idle / cached frames benchmark (scene_dirty = 0, no input changes)
     let n_frames = if bench_frames > 1 { bench_frames } else { 2 }
@@ -340,6 +359,7 @@ fn run_headless_perf_proof(out_dir: str, bench_frames: i64, light_theme: bool) -
     for _i in 0..n_frames {
         let _ = step_and_draw_counter(mut app, inp, mcfg, mut reg)
         vitro_host.host.VitroHost.render_frame(0, mut stats)
+        vitro_host.render_config.measure_record_frame(mut hook, stats)
         if stats.scene_rebuilt < 0 { idle_skips += 1 }
         idle_samples.push(stats.cpu_ms)
     }
@@ -367,41 +387,106 @@ fn run_headless_perf_proof(out_dir: str, bench_frames: i64, light_theme: bool) -
         }
         let _ = step_and_draw_counter(mut app, click_inp, mcfg, mut reg)
         vitro_host.host.VitroHost.render_frame(0, mut stats)
+        vitro_host.render_config.measure_record_frame(mut hook, stats)
         if stats.scene_rebuilt == 2 { partial_hits += 1 }
         click_samples.push(stats.cpu_ms)
     }
     let (click_p50, click_p95) = compute_percentiles(click_samples.view_of())
+    let summary = vitro_host.render_config.measure_summarize(hook)
 
     if out_dir.len() > 0 {
         std.sys.Fs.make_dir_all(out_dir.clone())?
-        let shot_path = "${out_dir}/counter_solid.png"
-        let src = vitro_host.host.save_screenshot(shot_path.clone())
-        if src != 0 {
-            std.sys.Stdio.eprintln("[vitro_counter] PNG save failed: ${src}")
-            vitro_host.host.VitroHost.shutdown()
-            return 2
+        let rname = vitro_host.render_config.render_mode_name(render_cfg.render_mode)
+        let fname = vitro_host.render_config.fps_cap_name(render_cfg.fps_cap)
+        let json_path = "${out_dir}/measure_counter_${rname}_${fname}.json"
+        let json_body = vitro_host.render_config.format_measure_json(
+            "vitro_counter", "solid", stats.backend_id, reg.nodes.len().to_i64(), app.count, summary,
+        )
+        std.sys.write_text(json_path, json_body)?
+
+        if save_shot {
+            let shot_path = "${out_dir}/counter_solid.png"
+            let src = vitro_host.host.save_screenshot(shot_path.clone())
+            if src != 0 {
+                std.sys.Stdio.eprintln("[vitro_counter] PNG save failed: ${src}")
+                return 2
+            }
+            let (vrc, vw, vh) = vitro_host.host.verify_screenshot(shot_path.clone())
+            if vrc != 0 {
+                std.sys.Stdio.eprintln("[vitro_counter] PNG verify failed: ${vrc}")
+                return 3
+            }
+            std.sys.Stdio.eprintln("[vitro_counter] snapshot=${shot_path} (${vw}x${vh})")
         }
-        let (vrc, vw, vh) = vitro_host.host.verify_screenshot(shot_path.clone())
-        if vrc != 0 {
-            std.sys.Stdio.eprintln("[vitro_counter] PNG verify failed: ${vrc}")
-            vitro_host.host.VitroHost.shutdown()
-            return 3
-        }
-        std.sys.Stdio.eprintln("[vitro_counter] snapshot=${shot_path} (${vw}x${vh})")
     }
 
-    let bname = vitro_host.host.backend_id_name(stats.backend_id)
-    std.sys.Stdio.eprintln(
-        "[vitro_counter] variant=solid backend=${stats.backend_id} (${bname}) nodes=${reg.nodes.len()} count=${app.count} blit_ms=${blit_ms} glass_ms=${glass_ms} ui_ms=${ui_ms} glyph_ms=${glyph_ms} idle_p50_ms=${idle_p50} idle_p95_ms=${idle_p95} idle_skips=${idle_skips}/${n_frames} click_p50_ms=${click_p50} click_p95_ms=${click_p95} partial_hits=${partial_hits}/${n_frames}",
+    let measure_line = vitro_host.render_config.format_measure_line(
+        "vitro_counter", "solid", stats.backend_id, reg.nodes.len().to_i64(), app.count, summary,
     )
-
-    vitro_host.host.VitroHost.shutdown()
+    std.sys.Stdio.eprintln(
+        "${measure_line} idle_p50_ms=${idle_p50} idle_p95_ms=${idle_p95} idle_ratio=${idle_skips}/${n_frames} click_p50_ms=${click_p50} click_p95_ms=${click_p95} partial_hits=${partial_hits}/${n_frames}",
+    )
     0
 }
 
-fn run_interactive(light_theme: bool) -> u8 needs { vitro_host.host.VitroHost, std.sys.Host } fails { std.sys.IoError } {
+fn run_headless_perf_proof(
+    out_dir: str,
+    bench_frames: i64,
+    light_theme: bool,
+    render_cfg: vitro_host.render_config.RenderConfig,
+    measure_all: bool,
+) -> u8 needs { vitro_host.host.VitroHost, std.sys.Host } fails { std.sys.IoError } {
+    let w: i32 = 1280
+    let h: i32 = 720
+    vitro_host.render_config.apply_to_host(render_cfg)
+    let rc = vitro_host.host.VitroHost.init(w, h, 1)
+    if rc != 0 {
+        std.sys.Stdio.eprintln("[vitro_counter] Headless init failed: ${rc}")
+        return 1
+    }
+
+    let exit_code: u8 = 0
+    if measure_all {
+        let modes: Vec<i32> = [
+            vitro_host.host.RENDER_MODE_SOLID_FAST,
+            vitro_host.host.RENDER_MODE_GLASS_FULL,
+            vitro_host.host.RENDER_MODE_GLASS_LIGHT,
+            vitro_host.host.RENDER_MODE_SAVER,
+        ]
+        let caps: Vec<i32> = [
+            vitro_host.host.FPS_CAP_24,
+            vitro_host.host.FPS_CAP_30,
+            vitro_host.host.FPS_CAP_60,
+            vitro_host.host.FPS_CAP_UNLIMITED,
+        ]
+        for mi in 0..modes.len() {
+            for ci in 0..caps.len() {
+                let c = vitro_host.render_config.developer_config(modes[mi], caps[ci], render_cfg.user_hotkeys_enabled)
+                let save_shot = (mi == 0 && ci == 2)
+                let code = run_single_headless_measure(out_dir.clone(), bench_frames, light_theme, c, save_shot)?
+                if code != 0 {
+                    exit_code = code
+                    break
+                }
+            }
+            if exit_code != 0 { break }
+        }
+    } else {
+        exit_code = run_single_headless_measure(out_dir, bench_frames, light_theme, render_cfg, true)?
+    }
+
+    vitro_host.host.VitroHost.shutdown()
+    exit_code
+}
+
+fn run_interactive(
+    light_theme: bool,
+    render_cfg: vitro_host.render_config.RenderConfig,
+    config_path: str,
+) -> u8 needs { vitro_host.host.VitroHost, std.sys.Host } fails { std.sys.IoError } {
     let win_w: i32 = 800
     let win_h: i32 = 520
+    vitro_host.render_config.apply_to_host(render_cfg)
     let rc = vitro_host.host.VitroHost.init(win_w, win_h, 0)
     if rc != 0 {
         std.sys.Stdio.eprintln("[vitro_counter] Interactive init failed: ${rc}")
@@ -412,7 +497,8 @@ fn run_interactive(light_theme: bool) -> u8 needs { vitro_host.host.VitroHost, s
 
     let mcfg = vitro_basic.meta_core.preset_motion_balanced()
     let reg = vitro_basic.registry.registry_new()
-    let app = counter_app_new(win_w.to_f32(), win_h.to_f32(), light_theme)
+    let app = counter_app_new_with_config(win_w.to_f32(), win_h.to_f32(), light_theme, render_cfg)
+    let hook = vitro_host.render_config.measure_hook_new(render_cfg)
 
     let inp = vitro_host.host.empty_input()
     let stats = vitro_host.host.empty_stats()
@@ -429,13 +515,28 @@ fn run_interactive(light_theme: bool) -> u8 needs { vitro_host.host.VitroHost, s
             scene_dirty = 1
         }
 
-        let theme_changed = step_and_draw_counter(mut app, inp, mcfg, mut reg)
-        if theme_changed {
+        let ev = step_and_draw_counter(mut app, inp, mcfg, mut reg)
+        if ev.theme_changed {
             vitro_host.host.VitroHost.set_wallpaper(if app.light_theme { 2 } else { 3 })
+            scene_dirty = 1
+        }
+        if ev.mode_changed || ev.fps_changed {
+            if hook.frames_total > 0 {
+                let seg = vitro_host.render_config.measure_summarize(hook)
+                std.sys.Stdio.eprintln(vitro_host.render_config.format_measure_line(
+                    "vitro_counter", "solid", stats.backend_id, reg.nodes.len().to_i64(), app.count, seg,
+                ))
+            }
+            vitro_host.render_config.apply_to_host(app.render_cfg)
+            if config_path.len() > 0 {
+                let _ = vitro_host.render_config.save_config_file(app.render_cfg, config_path.clone())
+            }
+            hook = vitro_host.render_config.measure_hook_new(app.render_cfg)
             scene_dirty = 1
         }
 
         vitro_host.host.VitroHost.render_frame(scene_dirty, mut stats)
+        vitro_host.render_config.measure_record_frame(mut hook, stats)
         scene_dirty = 0
 
         if inp.key_screenshot != 0 {
@@ -443,6 +544,13 @@ fn run_interactive(light_theme: bool) -> u8 needs { vitro_host.host.VitroHost, s
             let path = "counter_shot_${shot_idx}.png"
             let _ = vitro_host.host.save_screenshot(path)
         }
+    }
+
+    if hook.frames_total > 0 {
+        let final_sum = vitro_host.render_config.measure_summarize(hook)
+        std.sys.Stdio.eprintln(vitro_host.render_config.format_measure_line(
+            "vitro_counter", "solid", stats.backend_id, reg.nodes.len().to_i64(), app.count, final_sum,
+        ))
     }
 
     vitro_host.host.VitroHost.shutdown()
@@ -454,26 +562,47 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         provide { vitro_host.host.VitroHost } {
             let args = std.os.args()
             let headless = false
+            let measure_all = false
             let out_dir = ""
+            let config_path = vitro_host.render_config.DEFAULT_CONFIG_FILENAME
             let backend_mode: i32 = vitro_host.host.BACKEND_AUTO
             let bench_frames: i64 = 30
             let light_theme = false
+            let cli_mode = ""
+            let cli_fps = ""
 
             for i in 0..args.len() {
                 if args[i] == "--headless" { headless = true }
+                if args[i] == "--measure-all" { measure_all = true }
                 if args[i] == "--out" && i + 1 < args.len() { out_dir = args[i + 1] }
+                if args[i] == "--config" && i + 1 < args.len() { config_path = args[i + 1] }
                 if args[i] == "--fast" { bench_frames = 5 }
                 if args[i] == "--light" { light_theme = true }
+                if (args[i] == "--mode" || args[i] == "--render-mode") && i + 1 < args.len() {
+                    cli_mode = args[i + 1]
+                }
+                if (args[i] == "--fps" || args[i] == "--fps-cap") && i + 1 < args.len() {
+                    cli_fps = args[i + 1]
+                }
                 if args[i] == "--backend" && i + 1 < args.len() {
                     backend_mode = vitro_host.host.parse_backend_mode(args[i + 1])
                 }
             }
 
+            let base_cfg = vitro_host.render_config.default_solid_config()
+            let render_cfg = vitro_host.render_config.load_config_file(base_cfg, config_path.clone())
+            if cli_mode.len() > 0 && vitro_host.render_config.is_valid_render_mode_name(cli_mode.clone()) {
+                render_cfg.render_mode = vitro_host.render_config.parse_render_mode(cli_mode)
+            }
+            if cli_fps.len() > 0 && vitro_host.render_config.is_valid_fps_cap_name(cli_fps.clone()) {
+                render_cfg.fps_cap = vitro_host.render_config.parse_fps_cap(cli_fps)
+            }
+
             vitro_host.host.VitroHost.set_backend(backend_mode)
             if headless {
-                return run_headless_perf_proof(out_dir, bench_frames, light_theme)?
+                return run_headless_perf_proof(out_dir, bench_frames, light_theme, render_cfg, measure_all)?
             }
-            run_interactive(light_theme)?
+            run_interactive(light_theme, render_cfg, config_path)?
         }
     }
 }
@@ -497,8 +626,10 @@ test "counter_app_init_and_relayout" {
     assert app.count == 0
     assert app.step == 1
     assert !app.light_theme
+    assert app.render_cfg.render_mode == vitro_host.host.RENDER_MODE_SOLID_FAST
+    assert app.render_cfg.fps_cap == vitro_host.host.FPS_CAP_60
     assert app.card.core.width == 420.0
-    assert app.card.core.height == 300.0
+    assert app.card.core.height == 312.0
     assert app.btn_inc.core.cx == 640.0
 
     relayout_counter(mut app, 800.0, 520.0)
@@ -523,4 +654,37 @@ test "counter_backend_mode_parsing" {
     assert vitro_host.host.parse_backend_mode("auto") == vitro_host.host.BACKEND_AUTO
     assert vitro_host.host.backend_id_name(1) == "D3D12"
     assert vitro_host.host.backend_id_name(2) == "Vulkan"
+}
+
+test "counter_render_mode_hotkeys_and_measure_hook" {
+    let cfg = vitro_host.render_config.developer_config(
+        vitro_host.host.RENDER_MODE_SOLID_FAST,
+        vitro_host.host.FPS_CAP_30,
+        true,
+    )
+    let app = counter_app_new_with_config(1280.0, 720.0, false, cfg)
+    assert app.render_cfg.render_mode == vitro_host.host.RENDER_MODE_SOLID_FAST
+    assert app.render_cfg.fps_cap == 30
+
+    let inp = vitro_host.host.empty_input()
+    inp.key_cycle_render_mode = 1
+    inp.key_cycle_fps_cap = 1
+    let hk = vitro_host.render_config.apply_user_hotkeys(mut app.render_cfg, inp)
+    assert hk.mode_changed && hk.fps_changed
+    assert app.render_cfg.render_mode == vitro_host.host.RENDER_MODE_GLASS_FULL
+    assert app.render_cfg.fps_cap == 60
+
+    let hook = vitro_host.render_config.measure_hook_new(app.render_cfg)
+    let st = vitro_host.host.empty_stats()
+    st.render_mode = vitro_host.host.RENDER_MODE_SOLID_FAST
+    st.fps_cap = 60
+    st.effective_fps_cap = 60
+    st.cpu_ms = 0.45
+    st.blur_passes = 0
+    st.pill_count = 0
+    vitro_host.render_config.measure_record_frame(mut hook, st)
+    let sum = vitro_host.render_config.measure_summarize(hook)
+    assert sum.frames_total == 1
+    assert sum.blur_passes_total == 0
+    assert sum.pills_rendered_total == 0
 }

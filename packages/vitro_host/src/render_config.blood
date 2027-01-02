@@ -1,0 +1,663 @@
+namespace vitro_host.render_config
+
+// Render modes + FPS caps (Neon brief 97)
+// Render modes: solid-fast (0), glass-full (1), glass-light (2), saver (3)
+// FPS caps: 24, 30, 60, unlimited (0)
+// Selectable by developer (RenderConfig API + CLI) and user (hotkeys + config file).
+// Includes reusable MeasureHook telemetry collector for counter benchmarks & runtime loops.
+
+pub const DEFAULT_CONFIG_FILENAME: str = "vitro_render.cfg"
+
+pub fn normalize_render_mode(mode: i32) -> i32 {
+    if mode < vitro_host.host.RENDER_MODE_SOLID_FAST || mode > vitro_host.host.RENDER_MODE_SAVER {
+        vitro_host.host.RENDER_MODE_GLASS_FULL
+    } else {
+        mode
+    }
+}
+
+pub fn parse_render_mode(name: str) -> i32 {
+    if name == "solid-fast" || name == "solid_fast" || name == "solid" || name == "SOLID-FAST" || name == "SOLID" || name == "0" {
+        vitro_host.host.RENDER_MODE_SOLID_FAST
+    } else if name == "glass-full" || name == "glass_full" || name == "glass" || name == "GLASS-FULL" || name == "GLASS" || name == "1" {
+        vitro_host.host.RENDER_MODE_GLASS_FULL
+    } else if name == "glass-light" || name == "glass_light" || name == "light" || name == "GLASS-LIGHT" || name == "2" {
+        vitro_host.host.RENDER_MODE_GLASS_LIGHT
+    } else if name == "saver" || name == "power-saver" || name == "power_saver" || name == "battery" || name == "SAVER" || name == "3" {
+        vitro_host.host.RENDER_MODE_SAVER
+    } else {
+        vitro_host.host.RENDER_MODE_SOLID_FAST
+    }
+}
+
+pub fn is_valid_render_mode_name(name: str) -> bool {
+    name == "solid-fast" || name == "solid_fast" || name == "solid" || name == "SOLID-FAST" || name == "SOLID" || name == "0" ||
+    name == "glass-full" || name == "glass_full" || name == "glass" || name == "GLASS-FULL" || name == "GLASS" || name == "1" ||
+    name == "glass-light" || name == "glass_light" || name == "light" || name == "GLASS-LIGHT" || name == "2" ||
+    name == "saver" || name == "power-saver" || name == "power_saver" || name == "battery" || name == "SAVER" || name == "3"
+}
+
+pub fn render_mode_name(mode: i32) -> str {
+    if mode == vitro_host.host.RENDER_MODE_SOLID_FAST {
+        "solid-fast"
+    } else if mode == vitro_host.host.RENDER_MODE_GLASS_FULL {
+        "glass-full"
+    } else if mode == vitro_host.host.RENDER_MODE_GLASS_LIGHT {
+        "glass-light"
+    } else if mode == vitro_host.host.RENDER_MODE_SAVER {
+        "saver"
+    } else {
+        "solid-fast"
+    }
+}
+
+pub fn next_render_mode(mode: i32) -> i32 {
+    if mode == vitro_host.host.RENDER_MODE_SOLID_FAST {
+        vitro_host.host.RENDER_MODE_GLASS_FULL
+    } else if mode == vitro_host.host.RENDER_MODE_GLASS_FULL {
+        vitro_host.host.RENDER_MODE_GLASS_LIGHT
+    } else if mode == vitro_host.host.RENDER_MODE_GLASS_LIGHT {
+        vitro_host.host.RENDER_MODE_SAVER
+    } else {
+        vitro_host.host.RENDER_MODE_SOLID_FAST
+    }
+}
+
+pub fn normalize_fps_cap(fps: i32) -> i32 {
+    if fps == vitro_host.host.FPS_CAP_24 || fps == vitro_host.host.FPS_CAP_30 || fps == vitro_host.host.FPS_CAP_60 {
+        fps
+    } else {
+        vitro_host.host.FPS_CAP_UNLIMITED
+    }
+}
+
+pub fn parse_fps_cap(name: str) -> i32 {
+    if name == "24" {
+        vitro_host.host.FPS_CAP_24
+    } else if name == "30" {
+        vitro_host.host.FPS_CAP_30
+    } else if name == "60" {
+        vitro_host.host.FPS_CAP_60
+    } else {
+        vitro_host.host.FPS_CAP_UNLIMITED
+    }
+}
+
+pub fn is_valid_fps_cap_name(name: str) -> bool {
+    name == "24" || name == "30" || name == "60" ||
+    name == "unlimited" || name == "UNLIMITED" || name == "uncapped" || name == "off" || name == "none" || name == "0"
+}
+
+pub fn fps_cap_name(fps: i32) -> str {
+    if fps == vitro_host.host.FPS_CAP_24 {
+        "24"
+    } else if fps == vitro_host.host.FPS_CAP_30 {
+        "30"
+    } else if fps == vitro_host.host.FPS_CAP_60 {
+        "60"
+    } else {
+        "unlimited"
+    }
+}
+
+pub fn next_fps_cap(fps: i32) -> i32 {
+    if fps == vitro_host.host.FPS_CAP_24 {
+        vitro_host.host.FPS_CAP_30
+    } else if fps == vitro_host.host.FPS_CAP_30 {
+        vitro_host.host.FPS_CAP_60
+    } else if fps == vitro_host.host.FPS_CAP_60 {
+        vitro_host.host.FPS_CAP_UNLIMITED
+    } else {
+        vitro_host.host.FPS_CAP_24
+    }
+}
+
+pub fn effective_fps_cap(render_mode: i32, fps_cap: i32) -> i32 {
+    let cap = normalize_fps_cap(fps_cap)
+    if render_mode == vitro_host.host.RENDER_MODE_SAVER {
+        if cap == vitro_host.host.FPS_CAP_UNLIMITED || cap > vitro_host.host.FPS_CAP_30 {
+            return vitro_host.host.FPS_CAP_24
+        }
+    }
+    cap
+}
+
+pub fn target_frame_ms(eff_fps: i32) -> f32 {
+    if eff_fps <= 0 {
+        0.0
+    } else {
+        1000.0 / eff_fps.to_f32()
+    }
+}
+
+pub fn expected_blur_passes(render_mode: i32, has_glass_pills: bool) -> i32 {
+    if !has_glass_pills {
+        return 0
+    }
+    if render_mode == vitro_host.host.RENDER_MODE_GLASS_FULL {
+        4
+    } else if render_mode == vitro_host.host.RENDER_MODE_GLASS_LIGHT {
+        2
+    } else {
+        0
+    }
+}
+
+@derive(Copy, Eq)
+pub struct RenderConfig {
+    pub render_mode: i32,
+    pub fps_cap: i32,
+    pub user_hotkeys_enabled: bool,
+}
+
+pub fn default_solid_config() -> RenderConfig {
+    RenderConfig {
+        render_mode: vitro_host.host.RENDER_MODE_SOLID_FAST,
+        fps_cap: vitro_host.host.FPS_CAP_60,
+        user_hotkeys_enabled: true,
+    }
+}
+
+pub fn default_glass_config() -> RenderConfig {
+    RenderConfig {
+        render_mode: vitro_host.host.RENDER_MODE_GLASS_FULL,
+        fps_cap: vitro_host.host.FPS_CAP_60,
+        user_hotkeys_enabled: true,
+    }
+}
+
+pub fn developer_config(render_mode: i32, fps_cap: i32, allow_user_hotkeys: bool) -> RenderConfig {
+    RenderConfig {
+        render_mode: normalize_render_mode(render_mode),
+        fps_cap: normalize_fps_cap(fps_cap),
+        user_hotkeys_enabled: allow_user_hotkeys,
+    }
+}
+
+pub fn apply_to_host(cfg: RenderConfig) needs { vitro_host.host.VitroHost } {
+    vitro_host.host.VitroHost.set_render_mode(normalize_render_mode(cfg.render_mode))
+    vitro_host.host.VitroHost.set_fps_cap(normalize_fps_cap(cfg.fps_cap))
+}
+
+pub fn serialize_config(cfg: RenderConfig) -> str {
+    let rm = render_mode_name(cfg.render_mode)
+    let fc = fps_cap_name(cfg.fps_cap)
+    let hk = if cfg.user_hotkeys_enabled { "true" } else { "false" }
+    "# Vitro Render Configuration\nrender_mode=${rm}\nfps_cap=${fc}\nuser_hotkeys=${hk}\n"
+}
+
+fn trim_ws(s: str) -> str {
+    let n = s.len()
+    if n == 0 { return "" }
+    let start: u64 = 0
+    while start < n {
+        let ch = s[start..start + 1].clone()
+        if ch == " " || ch == "\t" || ch == "\r" || ch == "\n" {
+            start += 1
+        } else {
+            break
+        }
+    }
+    let end = n
+    while end > start {
+        let ch = s[end - 1..end].clone()
+        if ch == " " || ch == "\t" || ch == "\r" || ch == "\n" {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    s[start..end].clone()
+}
+
+pub fn parse_config_text(base: RenderConfig, text: str) -> RenderConfig {
+    let out = base
+    let n = text.len()
+    let line_start: u64 = 0
+    for i in 0..=n {
+        let at_end = (i == n)
+        let is_nl = if !at_end { text[i..i + 1].clone() == "\n" } else { false }
+        if at_end || is_nl {
+            let line = trim_ws(text[line_start..i].clone())
+            line_start = i + 1
+            if line.len() == 0 {
+                continue
+            }
+            if line[0..1].clone() == "#" {
+                continue
+            }
+            let eq_idx: i64 = -1
+            for k in 0..line.len() {
+                if line[k..k + 1].clone() == "=" {
+                    eq_idx = k.to_i64()
+                    break
+                }
+            }
+            if eq_idx > 0 {
+                let split_u = eq_idx.to_u64()
+                let key = trim_ws(line[0..split_u].clone())
+                let val = trim_ws(line[split_u + 1..line.len()].clone())
+                if (key == "render_mode" || key == "mode") && is_valid_render_mode_name(val.clone()) {
+                    out.render_mode = parse_render_mode(val)
+                } else if (key == "fps_cap" || key == "fps") && is_valid_fps_cap_name(val.clone()) {
+                    out.fps_cap = parse_fps_cap(val)
+                } else if key == "user_hotkeys" || key == "hotkeys" {
+                    if val == "false" || val == "0" || val == "off" {
+                        out.user_hotkeys_enabled = false
+                    } else if val == "true" || val == "1" || val == "on" {
+                        out.user_hotkeys_enabled = true
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn load_config_file(base: RenderConfig, path: str) -> RenderConfig needs { std.sys.Host } {
+    if path.len() == 0 {
+        return base
+    }
+    let content = std.sys.Fs.read_text(path) catch { _ => return base }
+    parse_config_text(base, content)
+}
+
+pub fn save_config_file(cfg: RenderConfig, path: str) -> bool needs { std.sys.Host } {
+    if path.len() == 0 {
+        return false
+    }
+    let text = serialize_config(cfg)
+    let ok = true
+    std.sys.write_text(path, text) catch { _ => { ok = false } }
+    ok
+}
+
+@derive(Copy, Eq)
+pub struct HotkeyUpdate {
+    pub mode_changed: bool,
+    pub fps_changed: bool,
+}
+
+pub fn apply_user_hotkeys(mut cfg: RenderConfig, inp: vitro_host.host.VitroInput) -> HotkeyUpdate {
+    if !cfg.user_hotkeys_enabled {
+        return HotkeyUpdate { mode_changed: false, fps_changed: false }
+    }
+    let mode_changed = false
+    let fps_changed = false
+
+    let char_mode = (inp.char_count > 0 && (inp.char_0 == 109 || inp.char_0 == 77))
+    let char_fps = (inp.char_count > 0 && (inp.char_0 == 102 || inp.char_0 == 70))
+
+    if inp.key_cycle_render_mode != 0 || char_mode {
+        cfg.render_mode = next_render_mode(cfg.render_mode)
+        mode_changed = true
+    }
+    if inp.key_cycle_fps_cap != 0 || char_fps {
+        cfg.fps_cap = next_fps_cap(cfg.fps_cap)
+        fps_changed = true
+    }
+    HotkeyUpdate {
+        mode_changed: mode_changed,
+        fps_changed: fps_changed,
+    }
+}
+
+pub fn config_status_badge(cfg: RenderConfig) -> str {
+    let rm = render_mode_name(cfg.render_mode)
+    let fc = fps_cap_name(cfg.fps_cap)
+    let eff = effective_fps_cap(cfg.render_mode, cfg.fps_cap)
+    let eff_name = fps_cap_name(eff)
+    if eff != cfg.fps_cap {
+        "Mode: ${rm} | FPS: ${fc} (eff ${eff_name})"
+    } else {
+        "Mode: ${rm} | FPS: ${fc}"
+    }
+}
+
+// ============================================================================
+// Measure Hooks (shared telemetry collector for counters & perf proofs)
+// ============================================================================
+
+pub struct MeasureHook {
+    pub render_mode: i32,
+    pub fps_cap: i32,
+    pub effective_fps_cap: i32,
+    pub frames_total: i64,
+    pub frames_rendered: i64,
+    pub frames_idle_skipped: i64,
+    pub frames_partial: i64,
+    pub frames_full_rebuild: i64,
+    pub blur_passes_total: i64,
+    pub pills_rendered_total: i64,
+    pub blit_ms: f32,
+    pub glass_ms: f32,
+    pub ui_ms: f32,
+    pub glyph_ms: f32,
+    pub cpu_samples_ms: Vec<f32>,
+    pub gpu_submit_samples_ms: Vec<f32>,
+    pub paced_wait_samples_ms: Vec<f32>,
+}
+
+@derive(Copy)
+pub struct MeasureSummary {
+    pub render_mode: i32,
+    pub fps_cap: i32,
+    pub effective_fps_cap: i32,
+    pub target_frame_ms: f32,
+    pub frames_total: i64,
+    pub frames_rendered: i64,
+    pub frames_idle_skipped: i64,
+    pub frames_partial: i64,
+    pub frames_full_rebuild: i64,
+    pub blur_passes_total: i64,
+    pub pills_rendered_total: i64,
+    pub blit_ms: f32,
+    pub glass_ms: f32,
+    pub ui_ms: f32,
+    pub glyph_ms: f32,
+    pub cpu_p50_ms: f32,
+    pub cpu_p95_ms: f32,
+    pub gpu_p50_ms: f32,
+    pub gpu_p95_ms: f32,
+    pub paced_wait_avg_ms: f32,
+}
+
+pub fn compute_percentiles(samples: [f32]) -> (f32, f32) {
+    if samples.len() == 0 {
+        return (0.0, 0.0)
+    }
+    let sorted: Vec<f32> = samples.to_vec()
+    let n = sorted.len()
+    for i in 1..n {
+        let key = sorted[i]
+        let j = i
+        while j > 0 && sorted[j - 1] > key {
+            sorted[j] = sorted[j - 1]
+            j -= 1
+        }
+        sorted[j] = key
+    }
+    let p50 = sorted[n / 2]
+    let p95_idx = (n * 95) / 100
+    let p95 = sorted[if p95_idx < n { p95_idx } else { n - 1 }]
+    (p50, p95)
+}
+
+fn compute_mean(samples: [f32]) -> f32 {
+    if samples.len() == 0 {
+        return 0.0
+    }
+    let sum: f32 = 0.0
+    for i in 0..samples.len() {
+        sum += samples[i]
+    }
+    sum / samples.len().to_f32()
+}
+
+pub fn measure_hook_new(cfg: RenderConfig) -> MeasureHook {
+    let eff = effective_fps_cap(cfg.render_mode, cfg.fps_cap)
+    MeasureHook {
+        render_mode: cfg.render_mode,
+        fps_cap: cfg.fps_cap,
+        effective_fps_cap: eff,
+        frames_total: 0,
+        frames_rendered: 0,
+        frames_idle_skipped: 0,
+        frames_partial: 0,
+        frames_full_rebuild: 0,
+        blur_passes_total: 0,
+        pills_rendered_total: 0,
+        blit_ms: 0.0,
+        glass_ms: 0.0,
+        ui_ms: 0.0,
+        glyph_ms: 0.0,
+        cpu_samples_ms: [],
+        gpu_submit_samples_ms: [],
+        paced_wait_samples_ms: [],
+    }
+}
+
+pub fn measure_record_passes(mut hook: MeasureHook, blit_ms: f32, glass_ms: f32, ui_ms: f32, glyph_ms: f32) {
+    hook.blit_ms = blit_ms
+    hook.glass_ms = glass_ms
+    hook.ui_ms = ui_ms
+    hook.glyph_ms = glyph_ms
+}
+
+pub fn measure_record_frame(mut hook: MeasureHook, stats: vitro_host.host.VitroFrameStats) {
+    hook.frames_total += 1
+    hook.render_mode = stats.render_mode
+    hook.fps_cap = stats.fps_cap
+    hook.effective_fps_cap = stats.effective_fps_cap
+    hook.blur_passes_total += stats.blur_passes.to_i64()
+    hook.pills_rendered_total += stats.pill_count.to_i64()
+
+    if stats.scene_rebuilt < 0 {
+        hook.frames_idle_skipped += 1
+    } else {
+        hook.frames_rendered += 1
+        if stats.scene_rebuilt == 1 {
+            hook.frames_full_rebuild += 1
+        } else if stats.scene_rebuilt == 2 {
+            hook.frames_partial += 1
+        }
+    }
+
+    hook.cpu_samples_ms.push(stats.cpu_ms)
+    hook.gpu_submit_samples_ms.push(stats.gpu_submit_ms)
+    hook.paced_wait_samples_ms.push(stats.paced_wait_ms)
+}
+
+pub fn measure_summarize(hook: MeasureHook) -> MeasureSummary {
+    let (cpu_p50, cpu_p95) = compute_percentiles(hook.cpu_samples_ms.view_of())
+    let (gpu_p50, gpu_p95) = compute_percentiles(hook.gpu_submit_samples_ms.view_of())
+    let paced_avg = compute_mean(hook.paced_wait_samples_ms.view_of())
+    MeasureSummary {
+        render_mode: hook.render_mode,
+        fps_cap: hook.fps_cap,
+        effective_fps_cap: hook.effective_fps_cap,
+        target_frame_ms: target_frame_ms(hook.effective_fps_cap),
+        frames_total: hook.frames_total,
+        frames_rendered: hook.frames_rendered,
+        frames_idle_skipped: hook.frames_idle_skipped,
+        frames_partial: hook.frames_partial,
+        frames_full_rebuild: hook.frames_full_rebuild,
+        blur_passes_total: hook.blur_passes_total,
+        pills_rendered_total: hook.pills_rendered_total,
+        blit_ms: hook.blit_ms,
+        glass_ms: hook.glass_ms,
+        ui_ms: hook.ui_ms,
+        glyph_ms: hook.glyph_ms,
+        cpu_p50_ms: cpu_p50,
+        cpu_p95_ms: cpu_p95,
+        gpu_p50_ms: gpu_p50,
+        gpu_p95_ms: gpu_p95,
+        paced_wait_avg_ms: paced_avg,
+    }
+}
+
+pub fn format_measure_line(
+    tag: str,
+    variant: str,
+    backend_id: i32,
+    nodes: i64,
+    count: i64,
+    s: MeasureSummary,
+) -> str {
+    let bname = vitro_host.host.backend_id_name(backend_id)
+    let rname = render_mode_name(s.render_mode)
+    let fname = fps_cap_name(s.fps_cap)
+    let ename = fps_cap_name(s.effective_fps_cap)
+    "[${tag}] variant=${variant} mode=${rname} fps_cap=${fname} eff_fps=${ename} target_ms=${s.target_frame_ms} backend=${backend_id} (${bname}) nodes=${nodes} count=${count} frames=${s.frames_total} rendered=${s.frames_rendered} idle_skips=${s.frames_idle_skipped} partial=${s.frames_partial} blur_passes=${s.blur_passes_total} pills=${s.pills_rendered_total} blit_ms=${s.blit_ms} glass_ms=${s.glass_ms} ui_ms=${s.ui_ms} glyph_ms=${s.glyph_ms} cpu_p50_ms=${s.cpu_p50_ms} cpu_p95_ms=${s.cpu_p95_ms} gpu_p50_ms=${s.gpu_p50_ms} gpu_p95_ms=${s.gpu_p95_ms} paced_wait_avg_ms=${s.paced_wait_avg_ms}"
+}
+
+pub fn format_measure_json(
+    tag: str,
+    variant: str,
+    backend_id: i32,
+    nodes: i64,
+    count: i64,
+    s: MeasureSummary,
+) -> str {
+    let bname = vitro_host.host.backend_id_name(backend_id)
+    let rname = render_mode_name(s.render_mode)
+    let fname = fps_cap_name(s.fps_cap)
+    let ename = fps_cap_name(s.effective_fps_cap)
+    "{\n  \"tag\": \"${tag}\",\n  \"variant\": \"${variant}\",\n  \"render_mode\": \"${rname}\",\n  \"fps_cap\": \"${fname}\",\n  \"effective_fps_cap\": \"${ename}\",\n  \"target_frame_ms\": ${s.target_frame_ms},\n  \"backend_id\": ${backend_id},\n  \"backend_name\": \"${bname}\",\n  \"nodes\": ${nodes},\n  \"count\": ${count},\n  \"frames_total\": ${s.frames_total},\n  \"frames_rendered\": ${s.frames_rendered},\n  \"frames_idle_skipped\": ${s.frames_idle_skipped},\n  \"frames_partial\": ${s.frames_partial},\n  \"frames_full_rebuild\": ${s.frames_full_rebuild},\n  \"blur_passes_total\": ${s.blur_passes_total},\n  \"pills_rendered_total\": ${s.pills_rendered_total},\n  \"blit_ms\": ${s.blit_ms},\n  \"glass_ms\": ${s.glass_ms},\n  \"ui_ms\": ${s.ui_ms},\n  \"glyph_ms\": ${s.glyph_ms},\n  \"cpu_p50_ms\": ${s.cpu_p50_ms},\n  \"cpu_p95_ms\": ${s.cpu_p95_ms},\n  \"gpu_p50_ms\": ${s.gpu_p50_ms},\n  \"gpu_p95_ms\": ${s.gpu_p95_ms},\n  \"paced_wait_avg_ms\": ${s.paced_wait_avg_ms}\n}\n"
+}
+
+// ============================================================================
+// Unit Tests (Blood VM: `blood test --engine vm`)
+// ============================================================================
+
+test "render_modes_parse_cycle_and_blur_passes" {
+    assert parse_render_mode("solid-fast") == vitro_host.host.RENDER_MODE_SOLID_FAST
+    assert parse_render_mode("glass-full") == vitro_host.host.RENDER_MODE_GLASS_FULL
+    assert parse_render_mode("glass-light") == vitro_host.host.RENDER_MODE_GLASS_LIGHT
+    assert parse_render_mode("saver") == vitro_host.host.RENDER_MODE_SAVER
+
+    assert render_mode_name(vitro_host.host.RENDER_MODE_SOLID_FAST) == "solid-fast"
+    assert render_mode_name(vitro_host.host.RENDER_MODE_GLASS_FULL) == "glass-full"
+    assert render_mode_name(vitro_host.host.RENDER_MODE_GLASS_LIGHT) == "glass-light"
+    assert render_mode_name(vitro_host.host.RENDER_MODE_SAVER) == "saver"
+
+    let m = vitro_host.host.RENDER_MODE_SOLID_FAST
+    m = next_render_mode(m)
+    assert m == vitro_host.host.RENDER_MODE_GLASS_FULL
+    m = next_render_mode(m)
+    assert m == vitro_host.host.RENDER_MODE_GLASS_LIGHT
+    m = next_render_mode(m)
+    assert m == vitro_host.host.RENDER_MODE_SAVER
+    m = next_render_mode(m)
+    assert m == vitro_host.host.RENDER_MODE_SOLID_FAST
+
+    assert expected_blur_passes(vitro_host.host.RENDER_MODE_SOLID_FAST, true) == 0
+    assert expected_blur_passes(vitro_host.host.RENDER_MODE_GLASS_FULL, true) == 4
+    assert expected_blur_passes(vitro_host.host.RENDER_MODE_GLASS_LIGHT, true) == 2
+    assert expected_blur_passes(vitro_host.host.RENDER_MODE_SAVER, true) == 0
+    assert expected_blur_passes(vitro_host.host.RENDER_MODE_GLASS_FULL, false) == 0
+}
+
+test "fps_caps_parse_cycle_and_saver_ceiling" {
+    assert parse_fps_cap("24") == 24
+    assert parse_fps_cap("30") == 30
+    assert parse_fps_cap("60") == 60
+    assert parse_fps_cap("unlimited") == 0
+    assert parse_fps_cap("0") == 0
+
+    assert fps_cap_name(24) == "24"
+    assert fps_cap_name(30) == "30"
+    assert fps_cap_name(60) == "60"
+    assert fps_cap_name(0) == "unlimited"
+
+    let f = 24
+    f = next_fps_cap(f)
+    assert f == 30
+    f = next_fps_cap(f)
+    assert f == 60
+    f = next_fps_cap(f)
+    assert f == 0
+    f = next_fps_cap(f)
+    assert f == 24
+
+    // Saver enforces 24 FPS ceiling when configured cap is 60 or unlimited, while preserving 24 and 30
+    assert effective_fps_cap(vitro_host.host.RENDER_MODE_SAVER, 0) == 24
+    assert effective_fps_cap(vitro_host.host.RENDER_MODE_SAVER, 60) == 24
+    assert effective_fps_cap(vitro_host.host.RENDER_MODE_SAVER, 30) == 30
+    assert effective_fps_cap(vitro_host.host.RENDER_MODE_SAVER, 24) == 24
+    assert effective_fps_cap(vitro_host.host.RENDER_MODE_GLASS_FULL, 0) == 0
+    assert effective_fps_cap(vitro_host.host.RENDER_MODE_SOLID_FAST, 60) == 60
+    assert target_frame_ms(0) == 0.0
+    assert target_frame_ms(24) > 41.0 && target_frame_ms(24) < 42.0
+}
+
+test "config_serialize_and_parse_roundtrip" {
+    let cfg = developer_config(vitro_host.host.RENDER_MODE_GLASS_LIGHT, 30, true)
+    let txt = serialize_config(cfg)
+    let parsed = parse_config_text(default_solid_config(), txt)
+    assert parsed.render_mode == vitro_host.host.RENDER_MODE_GLASS_LIGHT
+    assert parsed.fps_cap == 30
+    assert parsed.user_hotkeys_enabled
+
+    let locked = parse_config_text(default_glass_config(), "# comment\nrender_mode = saver\nfps_cap = unlimited\nuser_hotkeys = false\n")
+    assert locked.render_mode == vitro_host.host.RENDER_MODE_SAVER
+    assert locked.fps_cap == 0
+    assert !locked.user_hotkeys_enabled
+}
+
+test "user_hotkeys_cycle_and_respect_developer_lock" {
+    let cfg = default_solid_config()
+    let inp = vitro_host.host.empty_input()
+    inp.key_cycle_render_mode = 1
+    let u1 = apply_user_hotkeys(mut cfg, inp)
+    assert u1.mode_changed
+    assert !u1.fps_changed
+    assert cfg.render_mode == vitro_host.host.RENDER_MODE_GLASS_FULL
+
+    let inp2 = vitro_host.host.empty_input()
+    inp2.key_cycle_fps_cap = 1
+    let u2 = apply_user_hotkeys(mut cfg, inp2)
+    assert !u2.mode_changed
+    assert u2.fps_changed
+    assert cfg.fps_cap == vitro_host.host.FPS_CAP_UNLIMITED
+
+    // Fallback M / F char hotkeys
+    let inp3 = vitro_host.host.empty_input()
+    inp3.char_count = 1
+    inp3.char_0 = 109 // 'm'
+    let u3 = apply_user_hotkeys(mut cfg, inp3)
+    assert u3.mode_changed
+    assert cfg.render_mode == vitro_host.host.RENDER_MODE_GLASS_LIGHT
+
+    // Developer can lock hotkeys
+    let locked = developer_config(vitro_host.host.RENDER_MODE_SAVER, 24, false)
+    let u4 = apply_user_hotkeys(mut locked, inp)
+    assert !u4.mode_changed
+    assert locked.render_mode == vitro_host.host.RENDER_MODE_SAVER
+}
+
+test "measure_hook_records_and_summarizes" {
+    let cfg = developer_config(vitro_host.host.RENDER_MODE_GLASS_LIGHT, 30, true)
+    let hook = measure_hook_new(cfg)
+    measure_record_passes(mut hook, 0.25, 0.80, 0.15, 0.10)
+
+    let s1 = vitro_host.host.empty_stats()
+    s1.cpu_ms = 2.0
+    s1.gpu_submit_ms = 0.5
+    s1.scene_rebuilt = 1
+    s1.render_mode = vitro_host.host.RENDER_MODE_GLASS_LIGHT
+    s1.fps_cap = 30
+    s1.effective_fps_cap = 30
+    s1.blur_passes = 2
+    s1.pill_count = 5
+    s1.paced_wait_ms = 30.0
+    measure_record_frame(mut hook, s1)
+
+    let s2 = s1
+    s2.cpu_ms = 0.0
+    s2.gpu_submit_ms = 0.0
+    s2.scene_rebuilt = -1
+    s2.blur_passes = 0
+    s2.paced_wait_ms = 0.0
+    measure_record_frame(mut hook, s2)
+
+    let s3 = s1
+    s3.cpu_ms = 1.0
+    s3.gpu_submit_ms = 0.3
+    s3.scene_rebuilt = 2
+    s3.blur_passes = 0
+    s3.paced_wait_ms = 32.0
+    measure_record_frame(mut hook, s3)
+
+    let sum = measure_summarize(hook)
+    assert sum.frames_total == 3
+    assert sum.frames_rendered == 2
+    assert sum.frames_idle_skipped == 1
+    assert sum.frames_partial == 1
+    assert sum.frames_full_rebuild == 1
+    assert sum.blur_passes_total == 2
+    assert sum.pills_rendered_total == 15
+    assert sum.cpu_p50_ms == 1.0
+    assert sum.cpu_p95_ms == 2.0
+    assert sum.glass_ms == 0.80
+}

@@ -11,6 +11,16 @@ extern "C" {
 #define VITRO_MAX_UI_RECTS 768
 #define VITRO_MAX_GLYPHS 4096
 
+#define VITRO_RENDER_MODE_SOLID_FAST  0  /* Zero glass/blur GPU cost, direct solid fast path */
+#define VITRO_RENDER_MODE_GLASS_FULL  1  /* Full Liquid Glass: 4-pass Kawase blur + dispersion + 2-pass lens */
+#define VITRO_RENDER_MODE_GLASS_LIGHT 2  /* Lightweight Glass: 2-pass half-res Kawase blur, no dispersion/2-pass lens */
+#define VITRO_RENDER_MODE_SAVER       3  /* Power saver: zero glass/blur, aggressive idle sleep, 24 FPS ceiling */
+
+#define VITRO_FPS_CAP_UNLIMITED 0
+#define VITRO_FPS_CAP_24        24
+#define VITRO_FPS_CAP_30        30
+#define VITRO_FPS_CAP_60        60
+
 typedef struct VitroInput {
     float mouse_x;
     float mouse_y;
@@ -44,6 +54,8 @@ typedef struct VitroInput {
     int32_t key_redo;
     int32_t key_duplicate;
     int32_t key_save;
+    int32_t key_cycle_render_mode;
+    int32_t key_cycle_fps_cap;
     int32_t char_count;
     int32_t char_0;
     int32_t char_1;
@@ -105,8 +117,14 @@ typedef struct VitroUiRect {
 typedef struct VitroFrameStats {
     float cpu_ms;
     float gpu_submit_ms;
-    int32_t scene_rebuilt;  /* -1=idle skipped (0 GPU), 0=full cached, 1=scene+blur rebuilt, 2=partial damage-region redraw */
-    int32_t backend_id;     /* 1=D3D12, 2=Vulkan, 3=Metal, 0=Other */
+    int32_t scene_rebuilt;      /* -1=idle skipped (0 GPU), 0=full cached, 1=scene+blur rebuilt, 2=partial damage-region redraw */
+    int32_t backend_id;         /* 1=D3D12, 2=Vulkan, 3=Metal, 0=Other */
+    int32_t render_mode;        /* 0=solid-fast, 1=glass-full, 2=glass-light, 3=saver */
+    int32_t fps_cap;            /* 0=unlimited, 24, 30, 60 */
+    int32_t effective_fps_cap;  /* effective cap after saver ceiling */
+    int32_t blur_passes;        /* 0 (solid/saver), 2 (glass-light), 4 (glass-full) */
+    int32_t pill_count;         /* active glass pills rendered (0 in solid-fast/saver) */
+    float paced_wait_ms;        /* frame-pacing sleep duration in ms */
 } VitroFrameStats;
 
 #define VITRO_BACKEND_AUTO   0  /* Default: D3D12-first on Windows (Vulkan fallback), Vulkan on Linux */
@@ -115,6 +133,11 @@ typedef struct VitroFrameStats {
 
 /* mode: 0 = auto (D3D12-first on Windows with Vulkan fallback; Vulkan on Linux), 1 = d3d12, 2 = vulkan */
 void vitro_host_set_backend(int32_t mode);
+void vitro_host_set_render_mode(int32_t mode);
+int32_t vitro_host_get_render_mode(void);
+void vitro_host_set_fps_cap(int32_t fps_cap);
+int32_t vitro_host_get_fps_cap(void);
+int32_t vitro_host_get_effective_fps_cap(void);
 void vitro_host_set_wallpaper(int32_t wallpaper_id);
 int32_t vitro_host_load_wallpaper_image(const char* path);
 void vitro_host_set_wallpaper_fade(float fade_t);
