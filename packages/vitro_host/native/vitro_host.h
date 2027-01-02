@@ -11,10 +11,17 @@ extern "C" {
 #define VITRO_MAX_UI_RECTS 768
 #define VITRO_MAX_GLYPHS 4096
 
-#define VITRO_RENDER_MODE_SOLID_FAST  0  /* Zero glass/blur GPU cost, direct solid fast path */
-#define VITRO_RENDER_MODE_GLASS_FULL  1  /* Full Liquid Glass: 4-pass Kawase blur + dispersion + 2-pass lens */
-#define VITRO_RENDER_MODE_GLASS_LIGHT 2  /* Lightweight Glass: 2-pass half-res Kawase blur, no dispersion/2-pass lens */
-#define VITRO_RENDER_MODE_SAVER       3  /* Power saver: zero glass/blur, aggressive idle sleep, 24 FPS ceiling */
+/* Honest 2-mode render architecture (Brief 100):
+ * Only two visually distinct modes exist:
+ *   0 = solid (direct-to-swapchain opaque UI, zero glass/blur cost, 0% idle GPU)
+ *   1 = glass (Liquid Glass UI using the fastest 2-pass half-res Kawase blur)
+ * Legacy aliases (SOLID_FAST, GLASS_FULL, GLASS_LIGHT, SAVER) map cleanly to 0/1. */
+#define VITRO_RENDER_MODE_SOLID       0  /* Direct-to-swapchain solid UI, 0 blur passes */
+#define VITRO_RENDER_MODE_GLASS       1  /* Liquid Glass UI, 2-pass half-res Kawase blur */
+#define VITRO_RENDER_MODE_SOLID_FAST  0  /* Legacy alias -> SOLID */
+#define VITRO_RENDER_MODE_GLASS_FULL  1  /* Legacy alias -> GLASS */
+#define VITRO_RENDER_MODE_GLASS_LIGHT 1  /* Legacy alias -> GLASS */
+#define VITRO_RENDER_MODE_SAVER       0  /* Legacy alias -> SOLID */
 
 #define VITRO_FPS_CAP_UNLIMITED 0
 #define VITRO_FPS_CAP_24        24
@@ -119,19 +126,19 @@ typedef struct VitroFrameStats {
     float gpu_submit_ms;
     int32_t scene_rebuilt;      /* -1=idle skipped (0 GPU), 0=full cached, 1=scene+blur rebuilt, 2=partial damage-region redraw */
     int32_t backend_id;         /* 1=D3D12, 2=Vulkan, 3=Metal, 0=Other */
-    int32_t render_mode;        /* 0=solid-fast, 1=glass-full, 2=glass-light, 3=saver */
+    int32_t render_mode;        /* 0=solid, 1=glass */
     int32_t fps_cap;            /* 0=unlimited, 24, 30, 60 */
-    int32_t effective_fps_cap;  /* effective cap after saver ceiling */
-    int32_t blur_passes;        /* 0 (solid/saver), 2 (glass-light), 4 (glass-full) */
-    int32_t pill_count;         /* active glass pills rendered (0 in solid-fast/saver) */
+    int32_t effective_fps_cap;  /* active enforced FPS cap (0=unlimited, 24, 30, 60) */
+    int32_t blur_passes;        /* 0 (solid), 2 (glass 2-pass half-res Kawase) */
+    int32_t pill_count;         /* active glass pills rendered (0 in solid) */
     float paced_wait_ms;        /* frame-pacing sleep duration in ms */
 } VitroFrameStats;
 
-#define VITRO_BACKEND_AUTO   0  /* Default: Vulkan-first (D3D12 fallback on Windows), Vulkan on Linux */
+#define VITRO_BACKEND_AUTO   0  /* Default: D3D12-first on Windows (Vulkan fallback), Vulkan on Linux */
 #define VITRO_BACKEND_D3D12  1  /* Explicit DirectX 12 (Windows) */
 #define VITRO_BACKEND_VULKAN 2  /* Explicit Vulkan */
 
-/* mode: 0 = auto (Vulkan-first with D3D12 fallback on Windows; Vulkan on Linux), 1 = d3d12, 2 = vulkan */
+/* mode: 0 = auto (D3D12-first on Windows, Vulkan on Linux), 1 = d3d12, 2 = vulkan */
 void vitro_host_set_backend(int32_t mode);
 void vitro_host_set_render_mode(int32_t mode);
 int32_t vitro_host_get_render_mode(void);

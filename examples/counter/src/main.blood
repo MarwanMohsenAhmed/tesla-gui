@@ -1,13 +1,13 @@
 namespace vitro_counter.main
 
-// Vitro Counter — Standalone Solid Framework Performance Proof
-// Built from scratch on vitro_host + vitro_basic + vitro_solid.
-// Compiles ZERO lines of vitro_basic_glass.
-// Submits ZERO Glass pills (pill_count == 0, glass_ms == 0.0) and avoids
-// self-invalidating live telemetry in the UI so idle frames sleep at 0% GPU.
-// Brief 97: Supports render modes (solid-fast, glass-full, glass-light, saver),
-// FPS caps (24/30/60/unlimited) via developer API, config file, CLI, and hotkeys
-// (F6 / Ctrl+M / M for mode, F7 / Ctrl+F / F for FPS cap), plus MeasureHook telemetry.
+// Vitro Counter — Unified Solid / Liquid Glass Counter (Neon brief 100)
+// Single counter binary that switches cleanly between Solid and Liquid Glass
+// from `vitro_render.cfg` (no rebuild required), CLI (`--mode solid|glass`),
+// or live hotkeys (`M` / `F6` for mode, `F` / `F7` for FPS cap: 24/30/60/unlimited).
+//
+// - mode=solid: draws pure vitro_solid (push_rect + draw_text, pill_count == 0,
+//   blur_passes == 0, direct-to-swapchain fast path, 0% idle GPU).
+// - mode=glass: draws vitro_basic_glass (Liquid Glass pills + 2-pass half-res Kawase blur).
 
 pub const ACTION_NONE: i32 = 0
 pub const ACTION_DEC: i32 = 1
@@ -19,11 +19,17 @@ pub struct CounterApp {
     pub step: i64,
     pub light_theme: bool,
     pub render_cfg: vitro_host.render_config.RenderConfig,
-    pub card: vitro_solid.solid_surface.SolidSurfaceState,
-    pub btn_dec: vitro_solid.solid_button.SolidButtonState,
-    pub btn_inc: vitro_solid.solid_button.SolidButtonState,
-    pub btn_reset: vitro_solid.solid_button.SolidButtonState,
-    pub toggle_step10: vitro_solid.solid_toggle.SolidToggleState,
+    pub surface_mode: vitro_ui.mode.SurfaceMode,
+    pub solid_card: vitro_solid.solid_surface.SolidSurfaceState,
+    pub solid_btn_dec: vitro_solid.solid_button.SolidButtonState,
+    pub solid_btn_inc: vitro_solid.solid_button.SolidButtonState,
+    pub solid_btn_reset: vitro_solid.solid_button.SolidButtonState,
+    pub solid_toggle_step10: vitro_solid.solid_toggle.SolidToggleState,
+    pub glass_card: vitro_basic_glass.surface.GlassSurfaceState,
+    pub glass_btn_dec: vitro_basic_glass.button.GlassButtonState,
+    pub glass_btn_inc: vitro_basic_glass.button.GlassButtonState,
+    pub glass_btn_reset: vitro_basic_glass.button.GlassButtonState,
+    pub glass_toggle_step10: vitro_basic_glass.toggle.GlassToggleState,
 }
 
 @derive(Copy)
@@ -53,11 +59,23 @@ pub fn compute_percentiles(samples: [f32]) -> (f32, f32) {
     vitro_host.render_config.compute_percentiles(samples)
 }
 
-fn counter_env(light_theme: bool) -> vitro_solid.solid_material.SolidAppearanceEnv {
+pub fn is_glass_mode(app: CounterApp) -> bool {
+    vitro_ui.mode.is_glass(app.surface_mode)
+}
+
+fn counter_solid_env(light_theme: bool) -> vitro_solid.solid_material.SolidAppearanceEnv {
     if light_theme {
         vitro_solid.solid_material.light_solid_env()
     } else {
         vitro_solid.solid_material.dark_solid_env()
+    }
+}
+
+fn counter_glass_env(light_theme: bool) -> vitro_basic_glass.material.GlassAppearanceEnv {
+    if light_theme {
+        vitro_basic_glass.material.light_glass_env()
+    } else {
+        vitro_basic_glass.material.dark_glass_env()
     }
 }
 
@@ -69,7 +87,7 @@ fn card_layout(win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
     (cx, cy, cw, ch)
 }
 
-fn sync_button_pos(mut btn: vitro_solid.solid_button.SolidButtonState, cx: f32, cy: f32) {
+fn sync_solid_button_pos(mut btn: vitro_solid.solid_button.SolidButtonState, cx: f32, cy: f32) {
     btn.core.cx = cx
     btn.core.cy = cy
     btn.core.pos_spring.x.value = cx
@@ -78,6 +96,30 @@ fn sync_button_pos(mut btn: vitro_solid.solid_button.SolidButtonState, cx: f32, 
     btn.core.pos_spring.y.value = cy
     btn.core.pos_spring.y.target = cy
     btn.core.pos_spring.y.velocity = 0.0
+}
+
+fn sync_glass_button_pos(mut btn: vitro_basic_glass.button.GlassButtonState, cx: f32, cy: f32) {
+    btn.core.cx = cx
+    btn.core.cy = cy
+    btn.core.pos_spring.x.value = cx
+    btn.core.pos_spring.x.target = cx
+    btn.core.pos_spring.x.velocity = 0.0
+    btn.core.pos_spring.y.value = cy
+    btn.core.pos_spring.y.target = cy
+    btn.core.pos_spring.y.velocity = 0.0
+}
+
+pub fn sync_counter_surface_mode(mut app: CounterApp) {
+    let next_sm = vitro_ui.mode.surface_mode_for_render_mode(app.render_cfg.render_mode)
+    if next_sm.value != app.surface_mode.value {
+        // Keep step x10 toggle value synchronized across Solid and Glass twins
+        if vitro_ui.mode.is_glass(next_sm) {
+            app.glass_toggle_step10.core.value = app.solid_toggle_step10.core.value
+        } else {
+            app.solid_toggle_step10.core.value = app.glass_toggle_step10.core.value
+        }
+        app.surface_mode = next_sm
+    }
 }
 
 pub fn counter_app_new_with_config(
@@ -90,10 +132,10 @@ pub fn counter_app_new_with_config(
     let mid_x = x + w * 0.5
     let btn_y = y + 188.0
 
-    let card = vitro_solid.solid_surface.solid_surface_new(
+    let solid_card = vitro_solid.solid_surface.solid_surface_new(
         "counter_card",
         "Vitro Counter",
-        "Solid Pipeline Perf Proof",
+        "Solid Pipeline",
         x,
         y,
         w,
@@ -102,8 +144,7 @@ pub fn counter_app_new_with_config(
         vitro_solid.solid_material.SOLID_SURFACE_ELEVATED,
         false,
     )
-
-    let btn_dec = vitro_solid.solid_button.solid_button_new(
+    let solid_btn_dec = vitro_solid.solid_button.solid_button_new(
         "btn_dec",
         "-",
         0,
@@ -117,8 +158,7 @@ pub fn counter_app_new_with_config(
         false,
         false,
     )
-
-    let btn_inc = vitro_solid.solid_button.solid_button_new(
+    let solid_btn_inc = vitro_solid.solid_button.solid_button_new(
         "btn_inc",
         "+",
         0,
@@ -132,8 +172,7 @@ pub fn counter_app_new_with_config(
         false,
         false,
     )
-
-    let btn_reset = vitro_solid.solid_button.solid_button_new(
+    let solid_btn_reset = vitro_solid.solid_button.solid_button_new(
         "btn_reset",
         "Reset",
         0,
@@ -147,8 +186,7 @@ pub fn counter_app_new_with_config(
         false,
         false,
     )
-
-    let toggle_step10 = vitro_solid.solid_toggle.solid_toggle_new(
+    let solid_toggle_step10 = vitro_solid.solid_toggle.solid_toggle_new(
         "toggle_step10",
         "Step x10",
         x + w - 82.0,
@@ -158,16 +196,94 @@ pub fn counter_app_new_with_config(
         false,
     )
 
+    let glass_card = vitro_basic_glass.surface.surface_new(
+        "counter_card",
+        "Vitro Counter",
+        "Liquid Glass Pipeline",
+        x,
+        y,
+        w,
+        h,
+        18.0,
+        vitro_basic_glass.surface.SURFACE_REGULAR,
+        false,
+    )
+    let glass_btn_dec = vitro_basic_glass.button.button_new(
+        "btn_dec",
+        "-",
+        0,
+        mid_x - 116.0,
+        btn_y,
+        96.0,
+        0,
+        2,
+        1,
+        false,
+        false,
+        0,
+        0.0,
+    )
+    let glass_btn_inc = vitro_basic_glass.button.button_new(
+        "btn_inc",
+        "+",
+        0,
+        mid_x,
+        btn_y,
+        96.0,
+        2,
+        2,
+        1,
+        false,
+        false,
+        0,
+        0.0,
+    )
+    let glass_btn_reset = vitro_basic_glass.button.button_new(
+        "btn_reset",
+        "Reset",
+        0,
+        mid_x + 116.0,
+        btn_y,
+        96.0,
+        3,
+        2,
+        1,
+        false,
+        false,
+        0,
+        0.0,
+    )
+    let glass_toggle_step10 = vitro_basic_glass.toggle.toggle_new(
+        "toggle_step10",
+        "Step x10",
+        x + w - 82.0,
+        y + 242.0,
+        false,
+        0,
+        false,
+    )
+
+    let norm_cfg = render_cfg
+    norm_cfg.render_mode = vitro_host.render_config.normalize_render_mode(render_cfg.render_mode)
+    norm_cfg.fps_cap = vitro_host.render_config.normalize_fps_cap(render_cfg.fps_cap)
+    let sm = vitro_ui.mode.surface_mode_for_render_mode(norm_cfg.render_mode)
+
     CounterApp {
         count: 0,
         step: 1,
         light_theme: light_theme,
-        render_cfg: render_cfg,
-        card: card,
-        btn_dec: btn_dec,
-        btn_inc: btn_inc,
-        btn_reset: btn_reset,
-        toggle_step10: toggle_step10,
+        render_cfg: norm_cfg,
+        surface_mode: sm,
+        solid_card: solid_card,
+        solid_btn_dec: solid_btn_dec,
+        solid_btn_inc: solid_btn_inc,
+        solid_btn_reset: solid_btn_reset,
+        solid_toggle_step10: solid_toggle_step10,
+        glass_card: glass_card,
+        glass_btn_dec: glass_btn_dec,
+        glass_btn_inc: glass_btn_inc,
+        glass_btn_reset: glass_btn_reset,
+        glass_toggle_step10: glass_toggle_step10,
     }
 }
 
@@ -180,17 +296,25 @@ pub fn relayout_counter(mut app: CounterApp, win_w: f32, win_h: f32) {
     let mid_x = x + w * 0.5
     let btn_y = y + 188.0
 
-    app.card.core.x = x
-    app.card.core.y = y
-    app.card.core.width = w
-    app.card.core.height = h
+    app.solid_card.core.x = x
+    app.solid_card.core.y = y
+    app.solid_card.core.width = w
+    app.solid_card.core.height = h
+    sync_solid_button_pos(mut app.solid_btn_dec, mid_x - 116.0, btn_y)
+    sync_solid_button_pos(mut app.solid_btn_inc, mid_x, btn_y)
+    sync_solid_button_pos(mut app.solid_btn_reset, mid_x + 116.0, btn_y)
+    app.solid_toggle_step10.core.x = x + w - 82.0
+    app.solid_toggle_step10.core.y = y + 242.0
 
-    sync_button_pos(mut app.btn_dec, mid_x - 116.0, btn_y)
-    sync_button_pos(mut app.btn_inc, mid_x, btn_y)
-    sync_button_pos(mut app.btn_reset, mid_x + 116.0, btn_y)
-
-    app.toggle_step10.core.x = x + w - 82.0
-    app.toggle_step10.core.y = y + 242.0
+    app.glass_card.core.x = x
+    app.glass_card.core.y = y
+    app.glass_card.core.width = w
+    app.glass_card.core.height = h
+    sync_glass_button_pos(mut app.glass_btn_dec, mid_x - 116.0, btn_y)
+    sync_glass_button_pos(mut app.glass_btn_inc, mid_x, btn_y)
+    sync_glass_button_pos(mut app.glass_btn_reset, mid_x + 116.0, btn_y)
+    app.glass_toggle_step10.core.x = x + w - 82.0
+    app.glass_toggle_step10.core.y = y + 242.0
 }
 
 fn step_and_draw_counter(
@@ -203,11 +327,14 @@ fn step_and_draw_counter(
     let win_h = inp.window_height.to_f32()
     let theme_changed = false
 
-    // User render mode + FPS cap hotkeys (F6/Ctrl+M/M and F7/Ctrl+F/F)
+    // User render mode + FPS cap hotkeys (F6/Ctrl+M/M toggles solid<->glass, F7/Ctrl+F/F cycles fps)
     let hk = vitro_host.render_config.apply_user_hotkeys(mut app.render_cfg, inp)
+    if hk.mode_changed {
+        sync_counter_surface_mode(mut app)
+    }
 
     // Keyboard shortcuts: + / Up / Right / Space increment, - / Down / Left decrement,
-    // R / 0 reset, T toggles Dark/Light Sequoia theme.
+    // R / 0 reset, T toggles Dark/Light theme.
     let key_action = ACTION_NONE
     if inp.key_up != 0 || inp.key_right != 0 || inp.key_activate != 0 {
         key_action = ACTION_INC
@@ -229,23 +356,55 @@ fn step_and_draw_counter(
         }
     }
 
-    let env = counter_env(app.light_theme)
-    let _ = vitro_solid.solid_surface.update_solid_surface_with_env(mut app.card, inp, false, mcfg, env)
+    let use_glass = is_glass_mode(app)
+    let dec_clicked = false
+    let inc_clicked = false
+    let rst_clicked = false
 
-    let (dec_clicked, _) = vitro_solid.solid_button.update_solid_button_twin(mut app.btn_dec, inp, false, 0.0, 0.0, mcfg, env)
-    let (inc_clicked, _) = vitro_solid.solid_button.update_solid_button_twin(mut app.btn_inc, inp, dec_clicked, 0.0, 0.0, mcfg, env)
-    let (rst_clicked, _) = vitro_solid.solid_button.update_solid_button_twin(mut app.btn_reset, inp, dec_clicked || inc_clicked, 0.0, 0.0, mcfg, env)
+    if use_glass {
+        let env = counter_glass_env(app.light_theme)
+        let _ = vitro_basic_glass.surface.update_surface_with_env(mut app.glass_card, inp, false, mcfg, env)
+        let (dc, _) = vitro_basic_glass.button.update_button_twin(mut app.glass_btn_dec, inp, false, 0.0, 0.0, mcfg, env)
+        let (ic, _) = vitro_basic_glass.button.update_button_twin(mut app.glass_btn_inc, inp, dc, 0.0, 0.0, mcfg, env)
+        let (rc, _) = vitro_basic_glass.button.update_button_twin(mut app.glass_btn_reset, inp, dc || ic, 0.0, 0.0, mcfg, env)
+        dec_clicked = dc
+        inc_clicked = ic
+        rst_clicked = rc
 
-    vitro_solid.solid_toggle.solid_toggle_set_appearance_env(mut app.toggle_step10, env)
-    let (toggle_changed, _) = vitro_solid.solid_toggle.update_solid_toggle(
-        mut app.toggle_step10,
-        inp,
-        dec_clicked || inc_clicked || rst_clicked,
-        0.0,
-        mcfg,
-    )
-    if toggle_changed {
-        app.step = step_for_mode(app.toggle_step10.core.value)
+        vitro_basic_glass.toggle.toggle_set_appearance_env(mut app.glass_toggle_step10, env)
+        let (toggle_changed, _) = vitro_basic_glass.toggle.update_toggle(
+            mut app.glass_toggle_step10,
+            inp,
+            dec_clicked || inc_clicked || rst_clicked,
+            0.0,
+            mcfg,
+        )
+        if toggle_changed {
+            app.solid_toggle_step10.core.value = app.glass_toggle_step10.core.value
+            app.step = step_for_mode(app.glass_toggle_step10.core.value)
+        }
+    } else {
+        let env = counter_solid_env(app.light_theme)
+        let _ = vitro_solid.solid_surface.update_solid_surface_with_env(mut app.solid_card, inp, false, mcfg, env)
+        let (dc, _) = vitro_solid.solid_button.update_solid_button_twin(mut app.solid_btn_dec, inp, false, 0.0, 0.0, mcfg, env)
+        let (ic, _) = vitro_solid.solid_button.update_solid_button_twin(mut app.solid_btn_inc, inp, dc, 0.0, 0.0, mcfg, env)
+        let (rc, _) = vitro_solid.solid_button.update_solid_button_twin(mut app.solid_btn_reset, inp, dc || ic, 0.0, 0.0, mcfg, env)
+        dec_clicked = dc
+        inc_clicked = ic
+        rst_clicked = rc
+
+        vitro_solid.solid_toggle.solid_toggle_set_appearance_env(mut app.solid_toggle_step10, env)
+        let (toggle_changed, _) = vitro_solid.solid_toggle.update_solid_toggle(
+            mut app.solid_toggle_step10,
+            inp,
+            dec_clicked || inc_clicked || rst_clicked,
+            0.0,
+            mcfg,
+        )
+        if toggle_changed {
+            app.glass_toggle_step10.core.value = app.solid_toggle_step10.core.value
+            app.step = step_for_mode(app.solid_toggle_step10.core.value)
+        }
     }
 
     if dec_clicked {
@@ -261,35 +420,44 @@ fn step_and_draw_counter(
         app.count = apply_counter_action(app.count, app.step, key_action)
     }
 
-    // Draw pure Solid UI (VitroHost.push_rect + draw_text only; ZERO push_pill calls)
     vitro_host.host.VitroHost.clear_ui()
     reg.nodes.clear()
-
-    vitro_solid.solid_surface.draw_solid_surface_with_env(app.card, mcfg, mut reg, env)
 
     let ink_r: f32 = if app.light_theme { 0.08 } else { 0.96 }
     let ink_g: f32 = if app.light_theme { 0.09 } else { 0.97 }
     let ink_b: f32 = if app.light_theme { 0.11 } else { 0.99 }
     let sub_a: f32 = if app.light_theme { 0.58 } else { 0.62 }
 
-    let x = app.card.core.x
-    let y = app.card.core.y
-    let w = app.card.core.width
+    let x = app.solid_card.core.x
+    let y = app.solid_card.core.y
+    let w = app.solid_card.core.width
+
+    if use_glass {
+        let env = counter_glass_env(app.light_theme)
+        let gcfg = vitro_basic_glass.material.default_glass_config()
+        vitro_basic_glass.surface.draw_surface_with_env(app.glass_card, mcfg, mut reg, env)
+        vitro_basic_glass.button.draw_button_twin(app.glass_btn_dec, gcfg, mcfg, mut reg, win_w, env, inp.mouse_x, inp.mouse_y, false, 0.14, 0.52, 1.00, true)
+        vitro_basic_glass.button.draw_button_twin(app.glass_btn_inc, gcfg, mcfg, mut reg, win_w, env, inp.mouse_x, inp.mouse_y, false, 0.14, 0.52, 1.00, true)
+        vitro_basic_glass.button.draw_button_twin(app.glass_btn_reset, gcfg, mcfg, mut reg, win_w, env, inp.mouse_x, inp.mouse_y, false, 0.14, 0.52, 1.00, true)
+        vitro_basic_glass.toggle.draw_toggle(app.glass_toggle_step10, gcfg, mcfg, mut reg, x + 28.0)
+    } else {
+        let env = counter_solid_env(app.light_theme)
+        vitro_solid.solid_surface.draw_solid_surface_with_env(app.solid_card, mcfg, mut reg, env)
+        vitro_solid.solid_button.draw_solid_button_twin(app.solid_btn_dec, mcfg, mut reg, win_w, env)
+        vitro_solid.solid_button.draw_solid_button_twin(app.solid_btn_inc, mcfg, mut reg, win_w, env)
+        vitro_solid.solid_button.draw_solid_button_twin(app.solid_btn_reset, mcfg, mut reg, win_w, env)
+        vitro_solid.solid_toggle.draw_solid_toggle_with_env(app.solid_toggle_step10, mcfg, mut reg, x + 28.0, env)
+    }
 
     // Large numeric counter readout
     let count_str = "${app.count}"
     vitro_basic.text.draw_label_centered(x, y + 76.0, w, 64.0, 0, 3.0, count_str, ink_r, ink_g, ink_b, 1.0)
 
-    // Step indicator + static render mode / FPS badge (mutates only when user changes settings)
+    // Step indicator
     let step_label = "Step: ${app.step}"
     vitro_basic.text.draw_label_centered(x, y + 136.0, w, 24.0, 0, 0.90, step_label, ink_r, ink_g, ink_b, sub_a)
 
-    // Controls
-    vitro_solid.solid_button.draw_solid_button_twin(app.btn_dec, mcfg, mut reg, win_w, env)
-    vitro_solid.solid_button.draw_solid_button_twin(app.btn_inc, mcfg, mut reg, win_w, env)
-    vitro_solid.solid_button.draw_solid_button_twin(app.btn_reset, mcfg, mut reg, win_w, env)
-    vitro_solid.solid_toggle.draw_solid_toggle_with_env(app.toggle_step10, mcfg, mut reg, x + 28.0, env)
-
+    // Static render mode / FPS badge (mutates only when user changes settings)
     let mode_badge = vitro_host.render_config.config_status_badge(app.render_cfg)
     vitro_basic.text.draw_label_centered(x, y + 278.0, w, 22.0, 0, 0.78, mode_badge, ink_r, ink_g, ink_b, sub_a)
 
@@ -301,7 +469,7 @@ fn step_and_draw_counter(
         24.0,
         0,
         0.82,
-        "Keys: +/- adjust | R reset | T theme | M/F6 mode | F/F7 fps | S shot | Esc quit",
+        "Keys: +/- adjust | R reset | T theme | M/F6 solid-glass | F/F7 fps | S shot | Esc quit",
         ink_r,
         ink_g,
         ink_b,
@@ -324,6 +492,7 @@ fn run_single_headless_measure(
 ) -> u8 needs { vitro_host.host.VitroHost, std.sys.Host } fails { std.sys.IoError } {
     let w: i32 = 1280
     let h: i32 = 720
+    let variant = vitro_host.render_config.render_mode_name(render_cfg.render_mode)
 
     vitro_host.render_config.apply_to_host(render_cfg)
     vitro_host.host.VitroHost.set_wallpaper(if light_theme { 2 } else { 3 })
@@ -344,7 +513,7 @@ fn run_single_headless_measure(
     vitro_host.host.VitroHost.render_frame(1, mut stats)
     vitro_host.render_config.measure_record_frame(mut hook, stats)
 
-    // Profile passes right after full frame to prove glass_ms == 0.0
+    // Profile passes right after full frame
     let blit_ms: f32 = 0.0
     let glass_ms: f32 = 0.0
     let ui_ms: f32 = 0.0
@@ -372,8 +541,8 @@ fn run_single_headless_measure(
     click_inp.window_width = w
     click_inp.window_height = h
     click_inp.dt_sec = 0.01667
-    click_inp.mouse_x = app.btn_inc.core.cx
-    click_inp.mouse_y = app.btn_inc.core.cy
+    click_inp.mouse_x = app.solid_btn_inc.core.cx
+    click_inp.mouse_y = app.solid_btn_inc.core.cy
 
     for i in 0..n_frames {
         if i % 2 == 0 {
@@ -400,12 +569,12 @@ fn run_single_headless_measure(
         let fname = vitro_host.render_config.fps_cap_name(render_cfg.fps_cap)
         let json_path = "${out_dir}/measure_counter_${rname}_${fname}.json"
         let json_body = vitro_host.render_config.format_measure_json(
-            "vitro_counter", "solid", stats.backend_id, reg.nodes.len().to_i64(), app.count, summary,
+            "vitro_counter", variant.clone(), stats.backend_id, reg.nodes.len().to_i64(), app.count, summary,
         )
         std.sys.write_text(json_path, json_body)?
 
         if save_shot {
-            let shot_path = "${out_dir}/counter_solid.png"
+            let shot_path = "${out_dir}/counter_${rname}.png"
             let src = vitro_host.host.save_screenshot(shot_path.clone())
             if src != 0 {
                 std.sys.Stdio.eprintln("[vitro_counter] PNG save failed: ${src}")
@@ -421,7 +590,7 @@ fn run_single_headless_measure(
     }
 
     let measure_line = vitro_host.render_config.format_measure_line(
-        "vitro_counter", "solid", stats.backend_id, reg.nodes.len().to_i64(), app.count, summary,
+        "vitro_counter", variant, stats.backend_id, reg.nodes.len().to_i64(), app.count, summary,
     )
     std.sys.Stdio.eprintln(
         "${measure_line} idle_p50_ms=${idle_p50} idle_p95_ms=${idle_p95} idle_ratio=${idle_skips}/${n_frames} click_p50_ms=${click_p50} click_p95_ms=${click_p95} partial_hits=${partial_hits}/${n_frames}",
@@ -448,10 +617,8 @@ fn run_headless_perf_proof(
     let exit_code: u8 = 0
     if measure_all {
         let modes: Vec<i32> = [
-            vitro_host.host.RENDER_MODE_SOLID_FAST,
-            vitro_host.host.RENDER_MODE_GLASS_FULL,
-            vitro_host.host.RENDER_MODE_GLASS_LIGHT,
-            vitro_host.host.RENDER_MODE_SAVER,
+            vitro_host.host.RENDER_MODE_SOLID,
+            vitro_host.host.RENDER_MODE_GLASS,
         ]
         let caps: Vec<i32> = [
             vitro_host.host.FPS_CAP_24,
@@ -462,7 +629,7 @@ fn run_headless_perf_proof(
         for mi in 0..modes.len() {
             for ci in 0..caps.len() {
                 let c = vitro_host.render_config.developer_config(modes[mi], caps[ci], render_cfg.user_hotkeys_enabled)
-                let save_shot = (mi == 0 && ci == 2)
+                let save_shot = (ci == 2)
                 let code = run_single_headless_measure(out_dir.clone(), bench_frames, light_theme, c, save_shot)?
                 if code != 0 {
                     exit_code = code
@@ -523,8 +690,9 @@ fn run_interactive(
         if ev.mode_changed || ev.fps_changed {
             if hook.frames_total > 0 {
                 let seg = vitro_host.render_config.measure_summarize(hook)
+                let vname = vitro_host.render_config.render_mode_name(seg.render_mode)
                 std.sys.Stdio.eprintln(vitro_host.render_config.format_measure_line(
-                    "vitro_counter", "solid", stats.backend_id, reg.nodes.len().to_i64(), app.count, seg,
+                    "vitro_counter", vname, stats.backend_id, reg.nodes.len().to_i64(), app.count, seg,
                 ))
             }
             vitro_host.render_config.apply_to_host(app.render_cfg)
@@ -541,15 +709,17 @@ fn run_interactive(
 
         if inp.key_screenshot != 0 {
             shot_idx += 1
-            let path = "counter_shot_${shot_idx}.png"
+            let rname = vitro_host.render_config.render_mode_name(app.render_cfg.render_mode)
+            let path = "counter_${rname}_shot_${shot_idx}.png"
             let _ = vitro_host.host.save_screenshot(path)
         }
     }
 
     if hook.frames_total > 0 {
         let final_sum = vitro_host.render_config.measure_summarize(hook)
+        let vname = vitro_host.render_config.render_mode_name(final_sum.render_mode)
         std.sys.Stdio.eprintln(vitro_host.render_config.format_measure_line(
-            "vitro_counter", "solid", stats.backend_id, reg.nodes.len().to_i64(), app.count, final_sum,
+            "vitro_counter", vname, stats.backend_id, reg.nodes.len().to_i64(), app.count, final_sum,
         ))
     }
 
@@ -564,7 +734,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             let headless = false
             let measure_all = false
             let out_dir = ""
-            let config_path = vitro_host.render_config.DEFAULT_CONFIG_FILENAME
+            let requested_config = vitro_host.render_config.DEFAULT_CONFIG_FILENAME
             let backend_mode: i32 = vitro_host.host.BACKEND_AUTO
             let bench_frames: i64 = 30
             let light_theme = false
@@ -575,7 +745,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 if args[i] == "--headless" { headless = true }
                 if args[i] == "--measure-all" { measure_all = true }
                 if args[i] == "--out" && i + 1 < args.len() { out_dir = args[i + 1] }
-                if args[i] == "--config" && i + 1 < args.len() { config_path = args[i + 1] }
+                if args[i] == "--config" && i + 1 < args.len() { requested_config = args[i + 1] }
                 if args[i] == "--fast" { bench_frames = 5 }
                 if args[i] == "--light" { light_theme = true }
                 if (args[i] == "--mode" || args[i] == "--render-mode") && i + 1 < args.len() {
@@ -589,6 +759,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 }
             }
 
+            let config_path = vitro_host.render_config.resolve_config_path(requested_config)
             let base_cfg = vitro_host.render_config.default_solid_config()
             let render_cfg = vitro_host.render_config.load_config_file(base_cfg, config_path.clone())
             if cli_mode.len() > 0 && vitro_host.render_config.is_valid_render_mode_name(cli_mode.clone()) {
@@ -598,7 +769,13 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 render_cfg.fps_cap = vitro_host.render_config.parse_fps_cap(cli_fps)
             }
 
-            vitro_host.host.VitroHost.set_backend(if backend_mode != vitro_host.host.BACKEND_AUTO { backend_mode } else { render_cfg.backend_mode })
+            let chosen_backend = if backend_mode != vitro_host.host.BACKEND_AUTO { backend_mode } else { render_cfg.backend_mode }
+            let mname = vitro_host.render_config.render_mode_name(render_cfg.render_mode)
+            let fname = vitro_host.render_config.fps_cap_name(render_cfg.fps_cap)
+            let bname = vitro_host.host.backend_mode_name(chosen_backend)
+            std.sys.Stdio.eprintln("[vitro_counter] config=${config_path} mode=${mname} fps=${fname} backend=${bname}")
+
+            vitro_host.host.VitroHost.set_backend(chosen_backend)
             if headless {
                 return run_headless_perf_proof(out_dir, bench_frames, light_theme, render_cfg, measure_all)?
             }
@@ -621,21 +798,37 @@ test "counter_step_and_actions" {
     assert apply_counter_action(7, 1, ACTION_NONE) == 7
 }
 
-test "counter_app_init_and_relayout" {
+test "counter_app_init_relayout_and_solid_glass_switch" {
     let app = counter_app_new(1280.0, 720.0, false)
     assert app.count == 0
     assert app.step == 1
     assert !app.light_theme
-    assert app.render_cfg.render_mode == vitro_host.host.RENDER_MODE_SOLID_FAST
+    assert !is_glass_mode(app)
+    assert app.render_cfg.render_mode == vitro_host.host.RENDER_MODE_SOLID
     assert app.render_cfg.fps_cap == vitro_host.host.FPS_CAP_60
-    assert app.card.core.width == 420.0
-    assert app.card.core.height == 312.0
-    assert app.btn_inc.core.cx == 640.0
+    assert app.solid_card.core.width == 420.0
+    assert app.solid_card.core.height == 312.0
+    assert app.solid_btn_inc.core.cx == 640.0
+    assert app.glass_btn_inc.core.cx == 640.0
 
     relayout_counter(mut app, 800.0, 520.0)
-    assert app.btn_inc.core.cx == 400.0
-    assert app.btn_dec.core.cx == 284.0
-    assert app.btn_reset.core.cx == 516.0
+    assert app.solid_btn_inc.core.cx == 400.0
+    assert app.solid_btn_dec.core.cx == 284.0
+    assert app.solid_btn_reset.core.cx == 516.0
+    assert app.glass_btn_inc.core.cx == 400.0
+    assert app.glass_btn_dec.core.cx == 284.0
+    assert app.glass_btn_reset.core.cx == 516.0
+
+    // Switching from config text: mode=glass
+    let glass_cfg = vitro_host.render_config.parse_config_text(
+        vitro_host.render_config.default_solid_config(),
+        "backend=d3d12\nmode=glass\nfps=30\n",
+    )
+    let gapp = counter_app_new_with_config(1280.0, 720.0, false, glass_cfg)
+    assert is_glass_mode(gapp)
+    assert gapp.render_cfg.render_mode == vitro_host.host.RENDER_MODE_GLASS
+    assert gapp.render_cfg.fps_cap == 30
+    assert gapp.render_cfg.backend_mode == vitro_host.host.BACKEND_D3D12
 }
 
 test "counter_percentiles" {
@@ -658,33 +851,36 @@ test "counter_backend_mode_parsing" {
 
 test "counter_render_mode_hotkeys_and_measure_hook" {
     let cfg = vitro_host.render_config.developer_config(
-        vitro_host.host.RENDER_MODE_SOLID_FAST,
+        vitro_host.host.RENDER_MODE_SOLID,
         vitro_host.host.FPS_CAP_30,
         true,
     )
     let app = counter_app_new_with_config(1280.0, 720.0, false, cfg)
-    assert app.render_cfg.render_mode == vitro_host.host.RENDER_MODE_SOLID_FAST
+    assert !is_glass_mode(app)
+    assert app.render_cfg.render_mode == vitro_host.host.RENDER_MODE_SOLID
     assert app.render_cfg.fps_cap == 30
 
     let inp = vitro_host.host.empty_input()
     inp.key_cycle_render_mode = 1
     inp.key_cycle_fps_cap = 1
     let hk = vitro_host.render_config.apply_user_hotkeys(mut app.render_cfg, inp)
+    sync_counter_surface_mode(mut app)
     assert hk.mode_changed && hk.fps_changed
-    assert app.render_cfg.render_mode == vitro_host.host.RENDER_MODE_GLASS_FULL
+    assert is_glass_mode(app)
+    assert app.render_cfg.render_mode == vitro_host.host.RENDER_MODE_GLASS
     assert app.render_cfg.fps_cap == 60
 
     let hook = vitro_host.render_config.measure_hook_new(app.render_cfg)
     let st = vitro_host.host.empty_stats()
-    st.render_mode = vitro_host.host.RENDER_MODE_SOLID_FAST
+    st.render_mode = vitro_host.host.RENDER_MODE_GLASS
     st.fps_cap = 60
     st.effective_fps_cap = 60
     st.cpu_ms = 0.45
-    st.blur_passes = 0
-    st.pill_count = 0
+    st.blur_passes = 2
+    st.pill_count = 6
     vitro_host.render_config.measure_record_frame(mut hook, st)
     let sum = vitro_host.render_config.measure_summarize(hook)
     assert sum.frames_total == 1
-    assert sum.blur_passes_total == 0
-    assert sum.pills_rendered_total == 0
+    assert sum.blur_passes_total == 2
+    assert sum.pills_rendered_total == 6
 }

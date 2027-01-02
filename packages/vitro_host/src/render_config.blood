@@ -1,65 +1,55 @@
 namespace vitro_host.render_config
 
-// Render modes + FPS caps (Neon brief 97)
-// Render modes: solid-fast (0), glass-full (1), glass-light (2), saver (3)
+// Render modes + FPS caps (Neon brief 100 — honest 2-mode + runtime config)
+// Render modes: solid (0), glass (1)
+//   - Legacy aliases (solid-fast, saver -> solid; glass-full, glass-light -> glass)
+//     are accepted on read for backward compatibility.
 // FPS caps: 24, 30, 60, unlimited (0)
-// Selectable by developer (RenderConfig API + CLI) and user (hotkeys + config file).
-// Includes reusable MeasureHook telemetry collector for counter benchmarks & runtime loops.
+// Runtime config (vitro_render.cfg) is read at launch (no rebuild required),
+// resolved across CWD, executable directory, and parent workspace directories.
 
 pub const DEFAULT_CONFIG_FILENAME: str = "vitro_render.cfg"
 
 pub fn normalize_render_mode(mode: i32) -> i32 {
-    if mode < vitro_host.host.RENDER_MODE_SOLID_FAST || mode > vitro_host.host.RENDER_MODE_SAVER {
-        vitro_host.host.RENDER_MODE_GLASS_FULL
+    if mode == 1 || mode == 2 {
+        vitro_host.host.RENDER_MODE_GLASS
     } else {
-        mode
+        vitro_host.host.RENDER_MODE_SOLID
     }
 }
 
 pub fn parse_render_mode(name: str) -> i32 {
-    if name == "solid-fast" || name == "solid_fast" || name == "solid" || name == "SOLID-FAST" || name == "SOLID" || name == "0" {
-        vitro_host.host.RENDER_MODE_SOLID_FAST
-    } else if name == "glass-full" || name == "glass_full" || name == "glass" || name == "GLASS-FULL" || name == "GLASS" || name == "1" {
-        vitro_host.host.RENDER_MODE_GLASS_FULL
-    } else if name == "glass-light" || name == "glass_light" || name == "light" || name == "GLASS-LIGHT" || name == "2" {
-        vitro_host.host.RENDER_MODE_GLASS_LIGHT
-    } else if name == "saver" || name == "power-saver" || name == "power_saver" || name == "battery" || name == "SAVER" || name == "3" {
-        vitro_host.host.RENDER_MODE_SAVER
+    if name == "glass" || name == "GLASS" || name == "glass-full" || name == "glass_full" || name == "GLASS-FULL" ||
+       name == "glass-light" || name == "glass_light" || name == "light" || name == "GLASS-LIGHT" ||
+       name == "1" || name == "2" {
+        vitro_host.host.RENDER_MODE_GLASS
     } else {
-        vitro_host.host.RENDER_MODE_SOLID_FAST
+        vitro_host.host.RENDER_MODE_SOLID
     }
 }
 
 pub fn is_valid_render_mode_name(name: str) -> bool {
-    name == "solid-fast" || name == "solid_fast" || name == "solid" || name == "SOLID-FAST" || name == "SOLID" || name == "0" ||
-    name == "glass-full" || name == "glass_full" || name == "glass" || name == "GLASS-FULL" || name == "GLASS" || name == "1" ||
-    name == "glass-light" || name == "glass_light" || name == "light" || name == "GLASS-LIGHT" || name == "2" ||
-    name == "saver" || name == "power-saver" || name == "power_saver" || name == "battery" || name == "SAVER" || name == "3"
+    name == "solid" || name == "SOLID" || name == "solid-fast" || name == "solid_fast" || name == "SOLID-FAST" ||
+    name == "saver" || name == "power-saver" || name == "power_saver" || name == "battery" || name == "SAVER" ||
+    name == "0" || name == "3" ||
+    name == "glass" || name == "GLASS" || name == "glass-full" || name == "glass_full" || name == "GLASS-FULL" ||
+    name == "glass-light" || name == "glass_light" || name == "light" || name == "GLASS-LIGHT" ||
+    name == "1" || name == "2"
 }
 
 pub fn render_mode_name(mode: i32) -> str {
-    if mode == vitro_host.host.RENDER_MODE_SOLID_FAST {
-        "solid-fast"
-    } else if mode == vitro_host.host.RENDER_MODE_GLASS_FULL {
-        "glass-full"
-    } else if mode == vitro_host.host.RENDER_MODE_GLASS_LIGHT {
-        "glass-light"
-    } else if mode == vitro_host.host.RENDER_MODE_SAVER {
-        "saver"
+    if normalize_render_mode(mode) == vitro_host.host.RENDER_MODE_GLASS {
+        "glass"
     } else {
-        "solid-fast"
+        "solid"
     }
 }
 
 pub fn next_render_mode(mode: i32) -> i32 {
-    if mode == vitro_host.host.RENDER_MODE_SOLID_FAST {
-        vitro_host.host.RENDER_MODE_GLASS_FULL
-    } else if mode == vitro_host.host.RENDER_MODE_GLASS_FULL {
-        vitro_host.host.RENDER_MODE_GLASS_LIGHT
-    } else if mode == vitro_host.host.RENDER_MODE_GLASS_LIGHT {
-        vitro_host.host.RENDER_MODE_SAVER
+    if normalize_render_mode(mode) == vitro_host.host.RENDER_MODE_SOLID {
+        vitro_host.host.RENDER_MODE_GLASS
     } else {
-        vitro_host.host.RENDER_MODE_SOLID_FAST
+        vitro_host.host.RENDER_MODE_SOLID
     }
 }
 
@@ -113,13 +103,8 @@ pub fn next_fps_cap(fps: i32) -> i32 {
 }
 
 pub fn effective_fps_cap(render_mode: i32, fps_cap: i32) -> i32 {
-    let cap = normalize_fps_cap(fps_cap)
-    if render_mode == vitro_host.host.RENDER_MODE_SAVER {
-        if cap == vitro_host.host.FPS_CAP_UNLIMITED || cap > vitro_host.host.FPS_CAP_30 {
-            return vitro_host.host.FPS_CAP_24
-        }
-    }
-    cap
+    let _ = render_mode
+    normalize_fps_cap(fps_cap)
 }
 
 pub fn target_frame_ms(eff_fps: i32) -> f32 {
@@ -134,9 +119,7 @@ pub fn expected_blur_passes(render_mode: i32, has_glass_pills: bool) -> i32 {
     if !has_glass_pills {
         return 0
     }
-    if render_mode == vitro_host.host.RENDER_MODE_GLASS_FULL {
-        4
-    } else if render_mode == vitro_host.host.RENDER_MODE_GLASS_LIGHT {
+    if normalize_render_mode(render_mode) == vitro_host.host.RENDER_MODE_GLASS {
         2
     } else {
         0
@@ -153,7 +136,7 @@ pub struct RenderConfig {
 
 pub fn default_solid_config() -> RenderConfig {
     RenderConfig {
-        render_mode: vitro_host.host.RENDER_MODE_SOLID_FAST,
+        render_mode: vitro_host.host.RENDER_MODE_SOLID,
         backend_mode: vitro_host.host.BACKEND_AUTO,
         fps_cap: vitro_host.host.FPS_CAP_60,
         user_hotkeys_enabled: true,
@@ -162,7 +145,7 @@ pub fn default_solid_config() -> RenderConfig {
 
 pub fn default_glass_config() -> RenderConfig {
     RenderConfig {
-        render_mode: vitro_host.host.RENDER_MODE_GLASS_FULL,
+        render_mode: vitro_host.host.RENDER_MODE_GLASS,
         backend_mode: vitro_host.host.BACKEND_AUTO,
         fps_cap: vitro_host.host.FPS_CAP_60,
         user_hotkeys_enabled: true,
@@ -184,10 +167,11 @@ pub fn apply_to_host(cfg: RenderConfig) needs { vitro_host.host.VitroHost } {
 }
 
 pub fn serialize_config(cfg: RenderConfig) -> str {
+    let bk = vitro_host.host.backend_mode_name(cfg.backend_mode)
     let rm = render_mode_name(cfg.render_mode)
     let fc = fps_cap_name(cfg.fps_cap)
     let hk = if cfg.user_hotkeys_enabled { "true" } else { "false" }
-    "# Vitro Render Configuration\nrender_mode=${rm}\nfps_cap=${fc}\nuser_hotkeys=${hk}\n"
+    "# Vitro counter settings - NO rebuild needed.\n# Edit values below and restart the counter (M/F6 switches mode live, F/F7 switches fps live).\n# backend: auto | d3d12 | vulkan\nbackend=${bk}\n# mode: solid | glass\nmode=${rm}\n# fps: 24 | 30 | 60 | unlimited\nfps=${fc}\nuser_hotkeys=${hk}\n"
 }
 
 fn trim_ws(s: str) -> str {
@@ -260,6 +244,29 @@ pub fn parse_config_text(base: RenderConfig, text: str) -> RenderConfig {
     out
 }
 
+// Resolve vitro_render.cfg at runtime so editing it NEVER requires rebuilding
+// and launching the binary from any working directory still finds it.
+pub fn resolve_config_path(requested_path: str) -> str needs { vitro_host.host.VitroHost } {
+    if requested_path.len() > 0 && requested_path != DEFAULT_CONFIG_FILENAME {
+        return requested_path.clone()
+    }
+    if vitro_host.host.host_file_exists(DEFAULT_CONFIG_FILENAME) {
+        return DEFAULT_CONFIG_FILENAME
+    }
+    let exe_dir = vitro_host.host.get_exe_dir()
+    if exe_dir.len() > 0 && exe_dir != "." {
+        let p0 = "${exe_dir}/${DEFAULT_CONFIG_FILENAME}"
+        if vitro_host.host.host_file_exists(p0.clone()) { return p0 }
+        let p1 = "${exe_dir}/../${DEFAULT_CONFIG_FILENAME}"
+        if vitro_host.host.host_file_exists(p1.clone()) { return p1 }
+        let p2 = "${exe_dir}/../../${DEFAULT_CONFIG_FILENAME}"
+        if vitro_host.host.host_file_exists(p2.clone()) { return p2 }
+        let p3 = "${exe_dir}/../../../${DEFAULT_CONFIG_FILENAME}"
+        if vitro_host.host.host_file_exists(p3.clone()) { return p3 }
+    }
+    DEFAULT_CONFIG_FILENAME
+}
+
 pub fn load_config_file(base: RenderConfig, path: str) -> RenderConfig needs { std.sys.Host } {
     if path.len() == 0 {
         return base
@@ -311,13 +318,7 @@ pub fn apply_user_hotkeys(mut cfg: RenderConfig, inp: vitro_host.host.VitroInput
 pub fn config_status_badge(cfg: RenderConfig) -> str {
     let rm = render_mode_name(cfg.render_mode)
     let fc = fps_cap_name(cfg.fps_cap)
-    let eff = effective_fps_cap(cfg.render_mode, cfg.fps_cap)
-    let eff_name = fps_cap_name(eff)
-    if eff != cfg.fps_cap {
-        "Mode: ${rm} | FPS: ${fc} (eff ${eff_name})"
-    } else {
-        "Mode: ${rm} | FPS: ${fc}"
-    }
+    "Mode: ${rm} | FPS: ${fc}"
 }
 
 // ============================================================================
@@ -405,9 +406,9 @@ fn compute_mean(samples: [f32]) -> f32 {
 pub fn measure_hook_new(cfg: RenderConfig) -> MeasureHook {
     let eff = effective_fps_cap(cfg.render_mode, cfg.fps_cap)
     MeasureHook {
-        render_mode: cfg.render_mode,
+        render_mode: normalize_render_mode(cfg.render_mode),
         backend_mode: cfg.backend_mode,
-        fps_cap: cfg.fps_cap,
+        fps_cap: normalize_fps_cap(cfg.fps_cap),
         effective_fps_cap: eff,
         frames_total: 0,
         frames_rendered: 0,
@@ -435,7 +436,7 @@ pub fn measure_record_passes(mut hook: MeasureHook, blit_ms: f32, glass_ms: f32,
 
 pub fn measure_record_frame(mut hook: MeasureHook, stats: vitro_host.host.VitroFrameStats) {
     hook.frames_total += 1
-    hook.render_mode = stats.render_mode
+    hook.render_mode = normalize_render_mode(stats.render_mode)
     hook.fps_cap = stats.fps_cap
     hook.effective_fps_cap = stats.effective_fps_cap
     hook.blur_passes_total += stats.blur_passes.to_i64()
@@ -521,34 +522,29 @@ pub fn format_measure_json(
 // ============================================================================
 
 test "render_modes_parse_cycle_and_blur_passes" {
-    assert parse_render_mode("solid-fast") == vitro_host.host.RENDER_MODE_SOLID_FAST
-    assert parse_render_mode("glass-full") == vitro_host.host.RENDER_MODE_GLASS_FULL
-    assert parse_render_mode("glass-light") == vitro_host.host.RENDER_MODE_GLASS_LIGHT
-    assert parse_render_mode("saver") == vitro_host.host.RENDER_MODE_SAVER
+    assert parse_render_mode("solid") == vitro_host.host.RENDER_MODE_SOLID
+    assert parse_render_mode("glass") == vitro_host.host.RENDER_MODE_GLASS
+    // Legacy aliases map cleanly to the two honest modes
+    assert parse_render_mode("solid-fast") == vitro_host.host.RENDER_MODE_SOLID
+    assert parse_render_mode("saver") == vitro_host.host.RENDER_MODE_SOLID
+    assert parse_render_mode("glass-full") == vitro_host.host.RENDER_MODE_GLASS
+    assert parse_render_mode("glass-light") == vitro_host.host.RENDER_MODE_GLASS
 
-    assert render_mode_name(vitro_host.host.RENDER_MODE_SOLID_FAST) == "solid-fast"
-    assert render_mode_name(vitro_host.host.RENDER_MODE_GLASS_FULL) == "glass-full"
-    assert render_mode_name(vitro_host.host.RENDER_MODE_GLASS_LIGHT) == "glass-light"
-    assert render_mode_name(vitro_host.host.RENDER_MODE_SAVER) == "saver"
+    assert render_mode_name(vitro_host.host.RENDER_MODE_SOLID) == "solid"
+    assert render_mode_name(vitro_host.host.RENDER_MODE_GLASS) == "glass"
 
-    let m = vitro_host.host.RENDER_MODE_SOLID_FAST
+    let m = vitro_host.host.RENDER_MODE_SOLID
     m = next_render_mode(m)
-    assert m == vitro_host.host.RENDER_MODE_GLASS_FULL
+    assert m == vitro_host.host.RENDER_MODE_GLASS
     m = next_render_mode(m)
-    assert m == vitro_host.host.RENDER_MODE_GLASS_LIGHT
-    m = next_render_mode(m)
-    assert m == vitro_host.host.RENDER_MODE_SAVER
-    m = next_render_mode(m)
-    assert m == vitro_host.host.RENDER_MODE_SOLID_FAST
+    assert m == vitro_host.host.RENDER_MODE_SOLID
 
-    assert expected_blur_passes(vitro_host.host.RENDER_MODE_SOLID_FAST, true) == 0
-    assert expected_blur_passes(vitro_host.host.RENDER_MODE_GLASS_FULL, true) == 4
-    assert expected_blur_passes(vitro_host.host.RENDER_MODE_GLASS_LIGHT, true) == 2
-    assert expected_blur_passes(vitro_host.host.RENDER_MODE_SAVER, true) == 0
-    assert expected_blur_passes(vitro_host.host.RENDER_MODE_GLASS_FULL, false) == 0
+    assert expected_blur_passes(vitro_host.host.RENDER_MODE_SOLID, true) == 0
+    assert expected_blur_passes(vitro_host.host.RENDER_MODE_GLASS, true) == 2
+    assert expected_blur_passes(vitro_host.host.RENDER_MODE_GLASS, false) == 0
 }
 
-test "fps_caps_parse_cycle_and_saver_ceiling" {
+test "fps_caps_parse_cycle_and_honest_effective_cap" {
     assert parse_fps_cap("24") == 24
     assert parse_fps_cap("30") == 30
     assert parse_fps_cap("60") == 60
@@ -570,27 +566,27 @@ test "fps_caps_parse_cycle_and_saver_ceiling" {
     f = next_fps_cap(f)
     assert f == 24
 
-    // Saver enforces 24 FPS ceiling when configured cap is 60 or unlimited, while preserving 24 and 30
-    assert effective_fps_cap(vitro_host.host.RENDER_MODE_SAVER, 0) == 24
-    assert effective_fps_cap(vitro_host.host.RENDER_MODE_SAVER, 60) == 24
-    assert effective_fps_cap(vitro_host.host.RENDER_MODE_SAVER, 30) == 30
-    assert effective_fps_cap(vitro_host.host.RENDER_MODE_SAVER, 24) == 24
-    assert effective_fps_cap(vitro_host.host.RENDER_MODE_GLASS_FULL, 0) == 0
-    assert effective_fps_cap(vitro_host.host.RENDER_MODE_SOLID_FAST, 60) == 60
+    assert effective_fps_cap(vitro_host.host.RENDER_MODE_SOLID, 24) == 24
+    assert effective_fps_cap(vitro_host.host.RENDER_MODE_SOLID, 60) == 60
+    assert effective_fps_cap(vitro_host.host.RENDER_MODE_GLASS, 30) == 30
+    assert effective_fps_cap(vitro_host.host.RENDER_MODE_GLASS, 0) == 0
     assert target_frame_ms(0) == 0.0
     assert target_frame_ms(24) > 41.0 && target_frame_ms(24) < 42.0
 }
 
 test "config_serialize_and_parse_roundtrip" {
-    let cfg = developer_config(vitro_host.host.RENDER_MODE_GLASS_LIGHT, 30, true)
+    let cfg = developer_config(vitro_host.host.RENDER_MODE_GLASS, 30, true)
+    cfg.backend_mode = vitro_host.host.BACKEND_D3D12
     let txt = serialize_config(cfg)
     let parsed = parse_config_text(default_solid_config(), txt)
-    assert parsed.render_mode == vitro_host.host.RENDER_MODE_GLASS_LIGHT
+    assert parsed.render_mode == vitro_host.host.RENDER_MODE_GLASS
+    assert parsed.backend_mode == vitro_host.host.BACKEND_D3D12
     assert parsed.fps_cap == 30
     assert parsed.user_hotkeys_enabled
 
-    let locked = parse_config_text(default_glass_config(), "# comment\nrender_mode = saver\nfps_cap = unlimited\nuser_hotkeys = false\n")
-    assert locked.render_mode == vitro_host.host.RENDER_MODE_SAVER
+    let locked = parse_config_text(default_glass_config(), "# comment\nbackend = vulkan\nmode = solid\nfps = unlimited\nuser_hotkeys = false\n")
+    assert locked.render_mode == vitro_host.host.RENDER_MODE_SOLID
+    assert locked.backend_mode == vitro_host.host.BACKEND_VULKAN
     assert locked.fps_cap == 0
     assert !locked.user_hotkeys_enabled
 }
@@ -602,7 +598,7 @@ test "user_hotkeys_cycle_and_respect_developer_lock" {
     let u1 = apply_user_hotkeys(mut cfg, inp)
     assert u1.mode_changed
     assert !u1.fps_changed
-    assert cfg.render_mode == vitro_host.host.RENDER_MODE_GLASS_FULL
+    assert cfg.render_mode == vitro_host.host.RENDER_MODE_GLASS
 
     let inp2 = vitro_host.host.empty_input()
     inp2.key_cycle_fps_cap = 1
@@ -611,23 +607,23 @@ test "user_hotkeys_cycle_and_respect_developer_lock" {
     assert u2.fps_changed
     assert cfg.fps_cap == vitro_host.host.FPS_CAP_UNLIMITED
 
-    // Fallback M / F char hotkeys
+    // Fallback M / F char hotkeys toggle back to solid
     let inp3 = vitro_host.host.empty_input()
     inp3.char_count = 1
     inp3.char_0 = 109 // 'm'
     let u3 = apply_user_hotkeys(mut cfg, inp3)
     assert u3.mode_changed
-    assert cfg.render_mode == vitro_host.host.RENDER_MODE_GLASS_LIGHT
+    assert cfg.render_mode == vitro_host.host.RENDER_MODE_SOLID
 
     // Developer can lock hotkeys
-    let locked = developer_config(vitro_host.host.RENDER_MODE_SAVER, 24, false)
+    let locked = developer_config(vitro_host.host.RENDER_MODE_SOLID, 24, false)
     let u4 = apply_user_hotkeys(mut locked, inp)
     assert !u4.mode_changed
-    assert locked.render_mode == vitro_host.host.RENDER_MODE_SAVER
+    assert locked.render_mode == vitro_host.host.RENDER_MODE_SOLID
 }
 
 test "measure_hook_records_and_summarizes" {
-    let cfg = developer_config(vitro_host.host.RENDER_MODE_GLASS_LIGHT, 30, true)
+    let cfg = developer_config(vitro_host.host.RENDER_MODE_GLASS, 30, true)
     let hook = measure_hook_new(cfg)
     measure_record_passes(mut hook, 0.25, 0.80, 0.15, 0.10)
 
@@ -635,7 +631,7 @@ test "measure_hook_records_and_summarizes" {
     s1.cpu_ms = 2.0
     s1.gpu_submit_ms = 0.5
     s1.scene_rebuilt = 1
-    s1.render_mode = vitro_host.host.RENDER_MODE_GLASS_LIGHT
+    s1.render_mode = vitro_host.host.RENDER_MODE_GLASS
     s1.fps_cap = 30
     s1.effective_fps_cap = 30
     s1.blur_passes = 2

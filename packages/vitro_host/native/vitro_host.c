@@ -1,4 +1,5 @@
 #include "vitro_host.h"
+#include "vitro_pacer.h"
 #include "shaders.h"
 #include "font_atlas.h"
 
@@ -231,6 +232,10 @@ typedef struct VitroState {
     int32_t width, height, headless, backend_id;
     double last_frame_time;
     double last_present_time;
+    VitroFramePacer pacer;
+    int has_present_immediate;
+    int has_present_mailbox;
+    WGPUPresentMode current_present_mode;
     WGPUInstance instance;
     WGPUAdapter adapter;
     WGPUDevice device;
@@ -292,16 +297,26 @@ typedef struct VitroState {
 
 static VitroState G;
 static int32_t g_requested_backend = 0;
-static int32_t g_render_mode = VITRO_RENDER_MODE_GLASS_FULL;
+static int32_t g_render_mode = VITRO_RENDER_MODE_SOLID;
 static int32_t g_render_mode_explicit = 0;
 static int32_t g_fps_cap = VITRO_FPS_CAP_60;
 static int32_t g_fps_cap_explicit = 0;
 
+static void configure_surface(void);
+
+static WGPUPresentMode select_wgpu_present_mode(int32_t eff_fps) {
+    int32_t sel = vitro_pacer_select_present_mode(eff_fps, G.has_present_immediate, G.has_present_mailbox);
+    if (sel == VITRO_PRESENT_IMMEDIATE) return WGPUPresentMode_Immediate;
+    if (sel == VITRO_PRESENT_MAILBOX) return WGPUPresentMode_Mailbox;
+    return WGPUPresentMode_Fifo;
+}
+
 static int32_t normalize_render_mode_c(int32_t mode) {
-    if (mode < VITRO_RENDER_MODE_SOLID_FAST || mode > VITRO_RENDER_MODE_SAVER) {
-        return VITRO_RENDER_MODE_GLASS_FULL;
+    /* Honest 2-mode normalization: 1 or legacy 2 -> glass (1); 0 or legacy 3 -> solid (0). */
+    if (mode == 1 || mode == 2) {
+        return VITRO_RENDER_MODE_GLASS;
     }
-    return mode;
+    return VITRO_RENDER_MODE_SOLID;
 }
 
 static int32_t normalize_fps_cap_c(int32_t fps_cap) {
@@ -312,13 +327,8 @@ static int32_t normalize_fps_cap_c(int32_t fps_cap) {
 }
 
 static int32_t compute_effective_fps_cap_c(int32_t mode, int32_t fps_cap) {
-    int32_t cap = normalize_fps_cap_c(fps_cap);
-    if (mode == VITRO_RENDER_MODE_SAVER) {
-        if (cap == VITRO_FPS_CAP_UNLIMITED || cap > VITRO_FPS_CAP_30) {
-            return VITRO_FPS_CAP_24;
-        }
-    }
-    return cap;
+    (void)mode;
+    return normalize_fps_cap_c(fps_cap);
 }
 
 void vitro_host_set_backend(int32_t mode) {
@@ -342,8 +352,20 @@ int32_t vitro_host_get_render_mode(void) {
 }
 
 void vitro_host_set_fps_cap(int32_t fps_cap) {
+    int32_t next_cap = normalize_fps_cap_c(fps_cap);
     g_fps_cap_explicit = 1;
-    g_fps_cap = normalize_fps_cap_c(fps_cap);
+    if (g_fps_cap != next_cap) {
+        g_fps_cap = next_cap;
+        vitro_pacer_reset(&G.pacer);
+#ifdef _WIN32
+        if (!G.headless && G.surface && G.device) {
+            WGPUPresentMode desired = select_wgpu_present_mode(compute_effective_fps_cap_c(g_render_mode, g_fps_cap));
+            if (desired != G.current_present_mode) {
+                configure_surface();
+            }
+        }
+#endif
+    }
 }
 
 int32_t vitro_host_get_fps_cap(void) {
@@ -780,9 +802,11 @@ static void configure_surface(void) {
         sc.usage = WGPUTextureUsage_RenderAttachment;
         sc.width = (uint32_t)G.width;
         sc.height = (uint32_t)G.height;
-        sc.presentMode = WGPUPresentMode_Fifo;
+        WGPUPresentMode pm = select_wgpu_present_mode(compute_effective_fps_cap_c(g_render_mode, g_fps_cap));
+        sc.presentMode = pm;
         sc.alphaMode = WGPUCompositeAlphaMode_Auto;
         wgpuSurfaceConfigure(G.surface, &sc);
+        G.current_present_mode = pm;
     }
 #endif
 }
@@ -1044,9 +1068,7 @@ static int try_init_wgpu_backend(int use_dx12) {
 
     WGPURequestAdapterOptions aopt = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
     aopt.compatibleSurface = G.surface;
-    aopt.powerPreference = (g_render_mode == VITRO_RENDER_MODE_SAVER)
-        ? WGPUPowerPreference_LowPower
-        : WGPUPowerPreference_HighPerformance;
+    aopt.powerPreference = WGPUPowerPreference_HighPerformance;
     aopt.backendType = use_dx12 ? WGPUBackendType_D3D12 : WGPUBackendType_Vulkan;
 
     AdapterReq areq = {0};
@@ -1067,6 +1089,7 @@ static int try_init_wgpu_backend(int use_dx12) {
 int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     double t_init0 = now_sec();
     memset(&G, 0, sizeof(G));
+    vitro_pacer_init(&G.pacer);
 #ifdef _WIN32
     SetProcessDPIAware();
 #endif
@@ -1088,14 +1111,10 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     if (!g_render_mode_explicit) {
         const char* env_rm = getenv("VITRO_RENDER_MODE");
         if (env_rm && env_rm[0]) {
-            if (strcmp(env_rm, "solid-fast") == 0 || strcmp(env_rm, "solid_fast") == 0 || strcmp(env_rm, "solid") == 0 || strcmp(env_rm, "0") == 0) {
-                g_render_mode = VITRO_RENDER_MODE_SOLID_FAST;
-            } else if (strcmp(env_rm, "glass-full") == 0 || strcmp(env_rm, "glass_full") == 0 || strcmp(env_rm, "glass") == 0 || strcmp(env_rm, "1") == 0) {
-                g_render_mode = VITRO_RENDER_MODE_GLASS_FULL;
-            } else if (strcmp(env_rm, "glass-light") == 0 || strcmp(env_rm, "glass_light") == 0 || strcmp(env_rm, "light") == 0 || strcmp(env_rm, "2") == 0) {
-                g_render_mode = VITRO_RENDER_MODE_GLASS_LIGHT;
-            } else if (strcmp(env_rm, "saver") == 0 || strcmp(env_rm, "power-saver") == 0 || strcmp(env_rm, "battery") == 0 || strcmp(env_rm, "3") == 0) {
-                g_render_mode = VITRO_RENDER_MODE_SAVER;
+            if (strcmp(env_rm, "solid") == 0 || strcmp(env_rm, "solid-fast") == 0 || strcmp(env_rm, "solid_fast") == 0 || strcmp(env_rm, "saver") == 0 || strcmp(env_rm, "0") == 0 || strcmp(env_rm, "3") == 0) {
+                g_render_mode = VITRO_RENDER_MODE_SOLID;
+            } else if (strcmp(env_rm, "glass") == 0 || strcmp(env_rm, "glass-full") == 0 || strcmp(env_rm, "glass_full") == 0 || strcmp(env_rm, "glass-light") == 0 || strcmp(env_rm, "glass_light") == 0 || strcmp(env_rm, "light") == 0 || strcmp(env_rm, "1") == 0 || strcmp(env_rm, "2") == 0) {
+                g_render_mode = VITRO_RENDER_MODE_GLASS;
             }
         }
     }
@@ -1128,19 +1147,21 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
         }
     }
 
-    /* Default backend: Vulkan-first (single-backend instance avoids loading DX12/DXGI when Vulkan succeeds),
-     * with automatic D3D12 fallback on Windows if no Vulkan adapter is available. */
+    /* Default backend: D3D12-first on Windows (lower motion GPU overhead: ~9% vs Vulkan ~13%),
+     * with automatic Vulkan fallback; Vulkan on Linux. */
     int brc = -3;
     if (req_mode == VITRO_BACKEND_D3D12) {
         brc = try_init_wgpu_backend(1);
     } else if (req_mode == VITRO_BACKEND_VULKAN) {
         brc = try_init_wgpu_backend(0);
     } else {
-        brc = try_init_wgpu_backend(0);
 #ifdef _WIN32
+        brc = try_init_wgpu_backend(1);
         if (brc != 0) {
-            brc = try_init_wgpu_backend(1);
+            brc = try_init_wgpu_backend(0);
         }
+#else
+        brc = try_init_wgpu_backend(0);
 #endif
     }
     if (brc != 0) {
@@ -1189,6 +1210,12 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
                 }
             }
             G.surface_format = chosen;
+        }
+        G.has_present_immediate = 0;
+        G.has_present_mailbox = 0;
+        for (size_t pi = 0; pi < caps.presentModeCount; pi++) {
+            if (caps.presentModes[pi] == WGPUPresentMode_Immediate) G.has_present_immediate = 1;
+            if (caps.presentModes[pi] == WGPUPresentMode_Mailbox)   G.has_present_mailbox = 1;
         }
         wgpuSurfaceCapabilitiesFreeMembers(caps);
     }
@@ -1364,6 +1391,7 @@ void vitro_host_shutdown(void) {
         G.hwnd = NULL;
     }
 #endif
+    vitro_pacer_shutdown(&G.pacer);
     memset(&G, 0, sizeof(G));
 }
 
@@ -2229,13 +2257,10 @@ static void run_composite_pass_ex(
         }
     }
 
+    /* Best-performing glass path: single-pass composite (no 2-pass ui_snap copy) */
     int use_lens_2pass = 0;
-    if (any_lens_active && can_glass_lens && g_render_mode != VITRO_RENDER_MODE_GLASS_LIGHT) {
-        ensure_ui_snap_target();
-        if (G.ui_snap_tex && G.ui_snap_view && G.ui_snap_blit_bg && G.lens_bg) {
-            use_lens_2pass = 1;
-        }
-    }
+    (void)any_lens_active;
+    (void)can_glass_lens;
 
     uint32_t snap_x = use_scissor ? sx : 0u;
     uint32_t snap_y = use_scissor ? sy : 0u;
@@ -2387,39 +2412,20 @@ static uint64_t compute_frame_damage_hash(void) {
     return h;
 }
 
-static double pace_frame_for_fps_cap(int32_t eff_fps, double work_end) {
-    if (G.headless || eff_fps <= 0 || G.last_present_time <= 0.0) {
-        return 0.0;
-    }
-    double target_sec = 1.0 / (double)eff_fps;
-    double deadline = G.last_present_time + target_sec;
-    double rem = deadline - work_end;
-    if (rem <= 0.0005) {
-        return 0.0;
-    }
+static int check_urgent_quit_pending(void) {
 #ifdef _WIN32
-    if (rem > 0.002) {
-        DWORD wait_ms = (DWORD)((rem - 0.001) * 1000.0);
-        if (wait_ms > 0) {
-            MsgWaitForMultipleObjects(0, NULL, FALSE, wait_ms, QS_ALLINPUT);
-        }
-    }
-    while (now_sec() < deadline) {
-        MSG msg;
-        if (PeekMessageA(&msg, NULL, 0, 0, PM_NOREMOVE)) {
-            break;
-        }
-        Sleep(0);
-    }
-#else
-    struct timespec req;
-    req.tv_sec = (time_t)rem;
-    req.tv_nsec = (long)((rem - (double)req.tv_sec) * 1e9);
-    if (req.tv_nsec < 0) req.tv_nsec = 0;
-    nanosleep(&req, NULL);
+    MSG msg;
+    if (PeekMessageA(&msg, NULL, WM_QUIT, WM_QUIT, PM_NOREMOVE)) return 1;
+    if (G.hwnd && PeekMessageA(&msg, G.hwnd, WM_CLOSE, WM_CLOSE, PM_NOREMOVE)) return 1;
 #endif
-    double after = now_sec();
-    return (after > work_end) ? ((after - work_end) * 1000.0) : 0.0;
+    return 0;
+}
+
+static double pace_frame_for_fps_cap(int32_t eff_fps, double work_end) {
+    if (G.headless) {
+        return 0.0;
+    }
+    return vitro_pacer_pace(&G.pacer, eff_fps, work_end, check_urgent_quit_pending);
 }
 
 void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
@@ -2432,12 +2438,13 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
     const int32_t active_mode = g_render_mode;
     const int32_t active_fps_cap = g_fps_cap;
     const int32_t eff_fps_cap = compute_effective_fps_cap_c(active_mode, active_fps_cap);
-    const int force_no_glass = (active_mode == VITRO_RENDER_MODE_SOLID_FAST || active_mode == VITRO_RENDER_MODE_SAVER);
+    const int force_no_glass = (active_mode == VITRO_RENDER_MODE_SOLID);
 
     if (force_no_glass) {
         G.glass_cpu.pill_count = 0;
         G.glass_cpu.group_cluster_count = 0;
-    } else if (active_mode == VITRO_RENDER_MODE_GLASS_LIGHT) {
+    } else {
+        /* Best-performing glass path: zero chromatic dispersion extra taps */
         for (uint32_t i = 0; i < G.glass_cpu.pill_count; i++) {
             G.glass_cpu.pills[i].dispersion = 0.0f;
         }
@@ -2445,14 +2452,14 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
 
     const int is_solid_frame = (G.glass_cpu.pill_count == 0);
     const int32_t active_pill_count = (int32_t)G.glass_cpu.pill_count;
-    const uint32_t settled_target = (is_solid_frame || active_mode == VITRO_RENDER_MODE_SAVER) ? 1u : 3u;
+    const uint32_t settled_target = is_solid_frame ? 1u : 3u;
     int32_t blur_passes_ran = 0;
 
     uint64_t fhash = compute_frame_damage_hash();
     if (!G.headless && !scene_dirty && !G.force_redraw &&
         fhash == G.last_frame_hash && G.settled_presents >= settled_target) {
 #ifdef _WIN32
-        if (is_solid_frame || active_mode == VITRO_RENDER_MODE_SAVER) {
+        if (is_solid_frame) {
             /* Rank 2: true event-driven sleep (INFINITE) with background WM_MOUSEMOVE filtering
              * outside all submitted UI bounds when idle in Solid / Saver mode. */
             for (;;) {
@@ -2482,7 +2489,8 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
         }
 #endif
         G.last_frame_skipped = 1;
-        G.last_present_time = now_sec();
+        G.last_present_time = 0.0;
+        vitro_pacer_reset(&G.pacer);
         if (out_stats) {
             out_stats->cpu_ms = 0.0f;
             out_stats->gpu_submit_ms = 0.0f;
@@ -2584,33 +2592,18 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
     if (scene_dirty) {
         run_fs_pass(enc, G.scene_view, G.scene_pipe, G.scene_bg, WGPULoadOp_Clear);
         if (!is_solid_frame && ensure_kawase_resources()) {
-            if (active_mode == VITRO_RENDER_MODE_GLASS_LIGHT) {
-                run_fs_pass(enc, G.half_view, G.kawase_pipe, G.down1_bg, WGPULoadOp_Clear);
-                run_fs_pass(enc, G.blur_view, G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
-                blur_passes_ran = 2;
-            } else {
-                run_fs_pass(enc, G.half_view, G.kawase_pipe, G.down1_bg, WGPULoadOp_Clear);
-                run_fs_pass(enc, G.qtr_view,  G.kawase_pipe, G.down2_bg, WGPULoadOp_Clear);
-                run_fs_pass(enc, G.half_view, G.kawase_pipe, G.up1_bg,   WGPULoadOp_Clear);
-                run_fs_pass(enc, G.blur_view, G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
-                blur_passes_ran = 4;
-            }
+            /* Best-performing glass blur: 2-pass half-res Kawase */
+            run_fs_pass(enc, G.half_view, G.kawase_pipe, G.down1_bg, WGPULoadOp_Clear);
+            run_fs_pass(enc, G.blur_view, G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
+            blur_passes_ran = 2;
             G.blur_dirty = 0;
         } else {
             G.blur_dirty = 1;
         }
     } else if (G.blur_dirty && !is_solid_frame && ensure_kawase_resources()) {
-        if (active_mode == VITRO_RENDER_MODE_GLASS_LIGHT) {
-            run_fs_pass(enc, G.half_view, G.kawase_pipe, G.down1_bg, WGPULoadOp_Clear);
-            run_fs_pass(enc, G.blur_view, G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
-            blur_passes_ran = 2;
-        } else {
-            run_fs_pass(enc, G.half_view, G.kawase_pipe, G.down1_bg, WGPULoadOp_Clear);
-            run_fs_pass(enc, G.qtr_view,  G.kawase_pipe, G.down2_bg, WGPULoadOp_Clear);
-            run_fs_pass(enc, G.half_view, G.kawase_pipe, G.up1_bg,   WGPULoadOp_Clear);
-            run_fs_pass(enc, G.blur_view, G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
-            blur_passes_ran = 4;
-        }
+        run_fs_pass(enc, G.half_view, G.kawase_pipe, G.down1_bg, WGPULoadOp_Clear);
+        run_fs_pass(enc, G.blur_view, G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
+        blur_passes_ran = 2;
         G.blur_dirty = 0;
     }
 
