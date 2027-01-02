@@ -251,6 +251,7 @@ typedef struct VitroState {
     WGPUBuffer scene_ubo, blur_down1_ubo, blur_down2_ubo, blur_up1_ubo, blur_up2_ubo;
     WGPUBuffer glass_ubo, ui_sbo;
 
+    WGPUShaderModule glass_shader_mod;
     WGPURenderPipeline scene_pipe, kawase_pipe, blit_pipe;
     WGPURenderPipeline glass_inst_pipe, glass_grp_pipe, glass_lens_pipe;
     WGPURenderPipeline ui_rect_pipe, ui_glyph_pipe;
@@ -789,60 +790,23 @@ static void configure_surface(void) {
 static void create_render_targets(void) {
     release_render_targets();
     uint32_t w = (uint32_t)G.width, h = (uint32_t)G.height;
-    uint32_t hw = (w / 2 > 1) ? w / 2 : 1, hh = (h / 2 > 1) ? h / 2 : 1;
-    uint32_t qw = (w / 4 > 1) ? w / 4 : 1, qh = (h / 4 > 1) ? h / 4 : 1;
 
-    G.scene_tex = make_rt_tex(w, h, G.surface_format, WGPUTextureUsage_CopySrc);
-    G.half_tex  = make_rt_tex(hw, hh, WGPUTextureFormat_RGBA8Unorm, 0);
-    G.qtr_tex   = make_rt_tex(qw, qh, WGPUTextureFormat_RGBA8Unorm, 0);
-    G.blur_tex  = make_rt_tex(hw, hh, WGPUTextureFormat_RGBA8Unorm, 0);
-    G.offscreen_tex = make_rt_tex(w, h, G.surface_format, WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst);
-
-    G.scene_view = wgpuTextureCreateView(G.scene_tex, NULL);
-    G.half_view  = wgpuTextureCreateView(G.half_tex, NULL);
-    G.qtr_view   = wgpuTextureCreateView(G.qtr_tex, NULL);
-    G.blur_view  = wgpuTextureCreateView(G.blur_tex, NULL);
-    G.offscreen_view = wgpuTextureCreateView(G.offscreen_tex, NULL);
+    /* Lazy startup: allocate only the core scene render target eagerly.
+     * Offscreen compositor, Kawase blur targets, and Glass/Lens bind groups
+     * are created on first demand (zero cost in Solid Fast / Saver mode). */
+    G.scene_tex  = make_rt_tex(w, h, G.surface_format, WGPUTextureUsage_CopySrc);
+    G.scene_view = G.scene_tex ? wgpuTextureCreateView(G.scene_tex, NULL) : NULL;
 
     upload_scene_uniforms();
 
-    BlurUniformsGPU bd1 = { 1.0f / (float)w,  1.0f / (float)h,  1.5f, 0 };
-    BlurUniformsGPU bd2 = { 1.0f / (float)hw, 1.0f / (float)hh, 2.0f, 0 };
-    BlurUniformsGPU bu1 = { 1.0f / (float)qw, 1.0f / (float)qh, 1.8f, 1 };
-    BlurUniformsGPU bu2 = { 1.0f / (float)hw, 1.0f / (float)hh, 1.6f, 1 };
-    wgpuQueueWriteBuffer(G.queue, G.blur_down1_ubo, 0, &bd1, sizeof(bd1));
-    wgpuQueueWriteBuffer(G.queue, G.blur_down2_ubo, 0, &bd2, sizeof(bd2));
-    wgpuQueueWriteBuffer(G.queue, G.blur_up1_ubo,   0, &bu1, sizeof(bu1));
-    wgpuQueueWriteBuffer(G.queue, G.blur_up2_ubo,   0, &bu2, sizeof(bu2));
-
-    G.down1_bg = make_kawase_bg(G.blur_down1_ubo, G.scene_view);
-    G.down2_bg = make_kawase_bg(G.blur_down2_ubo, G.half_view);
-    G.up1_bg   = make_kawase_bg(G.blur_up1_ubo,   G.qtr_view);
-    G.up2_bg   = make_kawase_bg(G.blur_up2_ubo,   G.half_view);
-
-    {
+    if (G.scene_view && G.blit_bgl) {
         WGPUBindGroupEntry be[2] = { WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT };
         be[0].binding = 0; be[0].textureView = G.scene_view;
         be[1].binding = 1; be[1].sampler = G.lin_sampler;
         WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
         bd.layout = G.blit_bgl; bd.entryCount = 2; bd.entries = be;
         G.blit_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
-
-        be[0].textureView = G.offscreen_view;
-        G.offscreen_blit_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
     }
-
-    WGPUBindGroupEntry ge[4] = {
-        WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
-        WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT
-    };
-    ge[0].binding = 0; ge[0].buffer = G.glass_ubo; ge[0].size = sizeof(GlassUniformsGPU);
-    ge[1].binding = 1; ge[1].textureView = G.scene_view;
-    ge[2].binding = 2; ge[2].textureView = G.blur_view;
-    ge[3].binding = 3; ge[3].sampler = G.lin_sampler;
-    WGPUBindGroupDescriptor gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    gd.layout = G.glass_bgl; gd.entryCount = 4; gd.entries = ge;
-    G.glass_bg = wgpuDeviceCreateBindGroup(G.device, &gd);
 
     configure_surface();
 }
@@ -884,7 +848,224 @@ static WGPURenderPipeline make_pipeline(
     return pipe;
 }
 
+/* ============================================================================
+ * Lazy GPU Resource Initialization (Neon brief 98)
+ * Defers offscreen compositor, Kawase blur, and Glass shader/pipeline/target
+ * creation until first actual use so Solid Fast / Saver startup pays zero
+ * D3D12/Vulkan shader compilation or VRAM allocation cost for unused features.
+ * ============================================================================ */
+static int ensure_offscreen_target(void) {
+    if (G.offscreen_tex && G.offscreen_view && G.offscreen_blit_bg) return 1;
+    if (!G.device || !G.blit_bgl || !G.lin_sampler) return 0;
+    if (G.offscreen_blit_bg) { wgpuBindGroupRelease(G.offscreen_blit_bg); G.offscreen_blit_bg = NULL; }
+    if (G.offscreen_view)    { wgpuTextureViewRelease(G.offscreen_view);  G.offscreen_view = NULL; }
+    if (G.offscreen_tex)     { wgpuTextureRelease(G.offscreen_tex);       G.offscreen_tex = NULL; }
+
+    uint32_t w = (uint32_t)G.width, h = (uint32_t)G.height;
+    G.offscreen_tex = make_rt_tex(w, h, G.surface_format, WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst);
+    if (!G.offscreen_tex) return 0;
+    G.offscreen_view = wgpuTextureCreateView(G.offscreen_tex, NULL);
+    if (!G.offscreen_view) return 0;
+
+    WGPUBindGroupEntry be[2] = { WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT };
+    be[0].binding = 0; be[0].textureView = G.offscreen_view;
+    be[1].binding = 1; be[1].sampler = G.lin_sampler;
+    WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    bd.layout = G.blit_bgl; bd.entryCount = 2; bd.entries = be;
+    G.offscreen_blit_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
+    return (G.offscreen_blit_bg != NULL) ? 1 : 0;
+}
+
+static int ensure_kawase_resources(void) {
+    if (!G.device || !G.queue || !G.scene_view || !G.lin_sampler) return 0;
+
+    if (!G.blur_down1_ubo) G.blur_down1_ubo = make_buf(sizeof(BlurUniformsGPU), WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    if (!G.blur_down2_ubo) G.blur_down2_ubo = make_buf(sizeof(BlurUniformsGPU), WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    if (!G.blur_up1_ubo)   G.blur_up1_ubo   = make_buf(sizeof(BlurUniformsGPU), WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    if (!G.blur_up2_ubo)   G.blur_up2_ubo   = make_buf(sizeof(BlurUniformsGPU), WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    if (!G.blur_down1_ubo || !G.blur_down2_ubo || !G.blur_up1_ubo || !G.blur_up2_ubo) return 0;
+
+    if (!G.kawase_bgl) {
+        WGPUBindGroupLayoutEntry e[3] = {
+            WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT
+        };
+        e[0].binding = 0; e[0].visibility = WGPUShaderStage_Fragment; e[0].buffer.type = WGPUBufferBindingType_Uniform;
+        e[1].binding = 1; e[1].visibility = WGPUShaderStage_Fragment; e[1].texture.sampleType = WGPUTextureSampleType_Float; e[1].texture.viewDimension = WGPUTextureViewDimension_2D;
+        e[2].binding = 2; e[2].visibility = WGPUShaderStage_Fragment; e[2].sampler.type = WGPUSamplerBindingType_Filtering;
+        WGPUBindGroupLayoutDescriptor d = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        d.entryCount = 3; d.entries = e;
+        G.kawase_bgl = wgpuDeviceCreateBindGroupLayout(G.device, &d);
+        if (!G.kawase_bgl) return 0;
+    }
+
+    if (!G.kawase_pipe) {
+        WGPUShaderModule m_kawase = make_shader(WGSL_KAWASE);
+        if (!m_kawase) return 0;
+        G.kawase_pipe = make_pipeline(m_kawase, "vs_main", "fs_main", G.kawase_bgl, WGPUTextureFormat_RGBA8Unorm, 0);
+        wgpuShaderModuleRelease(m_kawase);
+        if (!G.kawase_pipe) return 0;
+    }
+
+    if (!G.half_tex || !G.qtr_tex || !G.blur_tex ||
+        !G.half_view || !G.qtr_view || !G.blur_view ||
+        !G.down1_bg || !G.down2_bg || !G.up1_bg || !G.up2_bg) {
+        if (G.down1_bg)  { wgpuBindGroupRelease(G.down1_bg);    G.down1_bg = NULL; }
+        if (G.down2_bg)  { wgpuBindGroupRelease(G.down2_bg);    G.down2_bg = NULL; }
+        if (G.up1_bg)    { wgpuBindGroupRelease(G.up1_bg);      G.up1_bg = NULL; }
+        if (G.up2_bg)    { wgpuBindGroupRelease(G.up2_bg);      G.up2_bg = NULL; }
+        if (G.half_view) { wgpuTextureViewRelease(G.half_view); G.half_view = NULL; }
+        if (G.qtr_view)  { wgpuTextureViewRelease(G.qtr_view);  G.qtr_view = NULL; }
+        if (G.blur_view) { wgpuTextureViewRelease(G.blur_view); G.blur_view = NULL; }
+        if (G.half_tex)  { wgpuTextureRelease(G.half_tex);      G.half_tex = NULL; }
+        if (G.qtr_tex)   { wgpuTextureRelease(G.qtr_tex);       G.qtr_tex = NULL; }
+        if (G.blur_tex)  { wgpuTextureRelease(G.blur_tex);      G.blur_tex = NULL; }
+
+        uint32_t w = (uint32_t)G.width, h = (uint32_t)G.height;
+        uint32_t hw = (w / 2 > 1) ? w / 2 : 1, hh = (h / 2 > 1) ? h / 2 : 1;
+        uint32_t qw = (w / 4 > 1) ? w / 4 : 1, qh = (h / 4 > 1) ? h / 4 : 1;
+
+        G.half_tex = make_rt_tex(hw, hh, WGPUTextureFormat_RGBA8Unorm, 0);
+        G.qtr_tex  = make_rt_tex(qw, qh, WGPUTextureFormat_RGBA8Unorm, 0);
+        G.blur_tex = make_rt_tex(hw, hh, WGPUTextureFormat_RGBA8Unorm, 0);
+        if (!G.half_tex || !G.qtr_tex || !G.blur_tex) return 0;
+
+        G.half_view = wgpuTextureCreateView(G.half_tex, NULL);
+        G.qtr_view  = wgpuTextureCreateView(G.qtr_tex, NULL);
+        G.blur_view = wgpuTextureCreateView(G.blur_tex, NULL);
+        if (!G.half_view || !G.qtr_view || !G.blur_view) return 0;
+
+        BlurUniformsGPU bd1 = { 1.0f / (float)w,  1.0f / (float)h,  1.5f, 0 };
+        BlurUniformsGPU bd2 = { 1.0f / (float)hw, 1.0f / (float)hh, 2.0f, 0 };
+        BlurUniformsGPU bu1 = { 1.0f / (float)qw, 1.0f / (float)qh, 1.8f, 1 };
+        BlurUniformsGPU bu2 = { 1.0f / (float)hw, 1.0f / (float)hh, 1.6f, 1 };
+        wgpuQueueWriteBuffer(G.queue, G.blur_down1_ubo, 0, &bd1, sizeof(bd1));
+        wgpuQueueWriteBuffer(G.queue, G.blur_down2_ubo, 0, &bd2, sizeof(bd2));
+        wgpuQueueWriteBuffer(G.queue, G.blur_up1_ubo,   0, &bu1, sizeof(bu1));
+        wgpuQueueWriteBuffer(G.queue, G.blur_up2_ubo,   0, &bu2, sizeof(bu2));
+
+        G.down1_bg = make_kawase_bg(G.blur_down1_ubo, G.scene_view);
+        G.down2_bg = make_kawase_bg(G.blur_down2_ubo, G.half_view);
+        G.up1_bg   = make_kawase_bg(G.blur_up1_ubo,   G.qtr_view);
+        G.up2_bg   = make_kawase_bg(G.blur_up2_ubo,   G.half_view);
+        if (!G.down1_bg || !G.down2_bg || !G.up1_bg || !G.up2_bg) return 0;
+    }
+
+    return 1;
+}
+
+static int ensure_glass_base(void) {
+    if (!G.device) return 0;
+    if (!G.glass_ubo) {
+        G.glass_ubo = make_buf(sizeof(GlassUniformsGPU), WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+        if (!G.glass_ubo) return 0;
+    }
+    if (!G.glass_bgl) {
+        WGPUBindGroupLayoutEntry e[4] = {
+            WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
+            WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT
+        };
+        e[0].binding = 0; e[0].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment; e[0].buffer.type = WGPUBufferBindingType_Uniform;
+        e[1].binding = 1; e[1].visibility = WGPUShaderStage_Fragment; e[1].texture.sampleType = WGPUTextureSampleType_Float; e[1].texture.viewDimension = WGPUTextureViewDimension_2D;
+        e[2].binding = 2; e[2].visibility = WGPUShaderStage_Fragment; e[2].texture.sampleType = WGPUTextureSampleType_Float; e[2].texture.viewDimension = WGPUTextureViewDimension_2D;
+        e[3].binding = 3; e[3].visibility = WGPUShaderStage_Fragment; e[3].sampler.type = WGPUSamplerBindingType_Filtering;
+        WGPUBindGroupLayoutDescriptor d = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        d.entryCount = 4; d.entries = e;
+        G.glass_bgl = wgpuDeviceCreateBindGroupLayout(G.device, &d);
+        if (!G.glass_bgl) return 0;
+    }
+    return 1;
+}
+
+static int ensure_glass_shader_mod(void) {
+    if (G.glass_shader_mod) return 1;
+    if (!G.device) return 0;
+    G.glass_shader_mod = make_shader(WGSL_GLASS_INSTANCED);
+    return (G.glass_shader_mod != NULL) ? 1 : 0;
+}
+
+static int ensure_glass_inst_pipe(void) {
+    if (G.glass_inst_pipe) return 1;
+    if (!ensure_glass_base() || !ensure_glass_shader_mod()) return 0;
+    G.glass_inst_pipe = make_pipeline(G.glass_shader_mod, "vs_instanced", "fs_instanced", G.glass_bgl, G.surface_format, 1);
+    return (G.glass_inst_pipe != NULL) ? 1 : 0;
+}
+
+static int ensure_glass_grp_pipe(void) {
+    if (G.glass_grp_pipe) return 1;
+    if (!ensure_glass_base() || !ensure_glass_shader_mod()) return 0;
+    G.glass_grp_pipe = make_pipeline(G.glass_shader_mod, "vs_group", "fs_group", G.glass_bgl, G.surface_format, 1);
+    return (G.glass_grp_pipe != NULL) ? 1 : 0;
+}
+
+static int ensure_glass_lens_pipe(void) {
+    if (G.glass_lens_pipe) return 1;
+    if (!ensure_glass_base() || !ensure_glass_shader_mod()) return 0;
+    G.glass_lens_pipe = make_pipeline(G.glass_shader_mod, "vs_lens", "fs_lens", G.glass_bgl, G.surface_format, 1);
+    return (G.glass_lens_pipe != NULL) ? 1 : 0;
+}
+
+static int ensure_glass_bg(void) {
+    if (G.glass_bg) return 1;
+    if (!ensure_glass_base() || !ensure_kawase_resources() || !G.scene_view || !G.blur_view || !G.lin_sampler) return 0;
+    WGPUBindGroupEntry ge[4] = {
+        WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
+        WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT
+    };
+    ge[0].binding = 0; ge[0].buffer = G.glass_ubo; ge[0].size = sizeof(GlassUniformsGPU);
+    ge[1].binding = 1; ge[1].textureView = G.scene_view;
+    ge[2].binding = 2; ge[2].textureView = G.blur_view;
+    ge[3].binding = 3; ge[3].sampler = G.lin_sampler;
+    WGPUBindGroupDescriptor gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    gd.layout = G.glass_bgl; gd.entryCount = 4; gd.entries = ge;
+    G.glass_bg = wgpuDeviceCreateBindGroup(G.device, &gd);
+    return (G.glass_bg != NULL) ? 1 : 0;
+}
+
+static int try_init_wgpu_backend(int use_dx12) {
+    WGPUInstanceExtras iextras;
+    memset(&iextras, 0, sizeof(iextras));
+    iextras.chain.sType = (WGPUSType)WGPUSType_InstanceExtras;
+    iextras.backends = use_dx12 ? WGPUInstanceBackend_DX12 : WGPUInstanceBackend_Vulkan;
+    WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+    idesc.nextInChain = &iextras.chain;
+    G.instance = wgpuCreateInstance(&idesc);
+    if (!G.instance) return -2;
+
+#ifdef _WIN32
+    if (!G.headless && G.hwnd) {
+        WGPUSurfaceSourceWindowsHWND src = WGPU_SURFACE_SOURCE_WINDOWS_HWND_INIT;
+        src.hinstance = G.hinst;
+        src.hwnd = G.hwnd;
+        WGPUSurfaceDescriptor sdesc = WGPU_SURFACE_DESCRIPTOR_INIT;
+        sdesc.nextInChain = &src.chain;
+        G.surface = wgpuInstanceCreateSurface(G.instance, &sdesc);
+    }
+#endif
+
+    WGPURequestAdapterOptions aopt = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
+    aopt.compatibleSurface = G.surface;
+    aopt.powerPreference = (g_render_mode == VITRO_RENDER_MODE_SAVER)
+        ? WGPUPowerPreference_LowPower
+        : WGPUPowerPreference_HighPerformance;
+    aopt.backendType = use_dx12 ? WGPUBackendType_D3D12 : WGPUBackendType_Vulkan;
+
+    AdapterReq areq = {0};
+    WGPURequestAdapterCallbackInfo acb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
+    acb.mode = WGPUCallbackMode_AllowSpontaneous;
+    acb.callback = on_adapter;
+    acb.userdata1 = &areq;
+    wgpuInstanceRequestAdapter(G.instance, &aopt, acb);
+    if (!areq.adapter) {
+        if (G.surface)  { wgpuSurfaceRelease(G.surface);   G.surface = NULL; }
+        if (G.instance) { wgpuInstanceRelease(G.instance); G.instance = NULL; }
+        return -3;
+    }
+    G.adapter = areq.adapter;
+    return 0;
+}
+
 int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
+    double t_init0 = now_sec();
     memset(&G, 0, sizeof(G));
 #ifdef _WIN32
     SetProcessDPIAware();
@@ -902,55 +1083,7 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
 #else
     G.headless = 1;
 #endif
-
-    int32_t req_mode = g_requested_backend;
-    if (req_mode == VITRO_BACKEND_AUTO) {
-        const char* env_b = getenv("VITRO_BACKEND");
-        if (env_b && env_b[0]) {
-            if (strcmp(env_b, "d3d12") == 0 || strcmp(env_b, "dx12") == 0 ||
-                strcmp(env_b, "directx") == 0 || strcmp(env_b, "directx12") == 0 ||
-                strcmp(env_b, "D3D12") == 0 || strcmp(env_b, "DX12") == 0 ||
-                strcmp(env_b, "DIRECTX") == 0 || strcmp(env_b, "DIRECTX12") == 0) {
-                req_mode = VITRO_BACKEND_D3D12;
-            } else if (strcmp(env_b, "vulkan") == 0 || strcmp(env_b, "vk") == 0 ||
-                       strcmp(env_b, "VULKAN") == 0 || strcmp(env_b, "VK") == 0) {
-                req_mode = VITRO_BACKEND_VULKAN;
-            } else if (strcmp(env_b, "auto") == 0 || strcmp(env_b, "AUTO") == 0 ||
-                       strcmp(env_b, "default") == 0 || strcmp(env_b, "DEFAULT") == 0) {
-                req_mode = VITRO_BACKEND_AUTO;
-            }
-        }
-    }
-    WGPUInstanceExtras iextras;
-    memset(&iextras, 0, sizeof(iextras));
-    iextras.chain.sType = (WGPUSType)WGPUSType_InstanceExtras;
-    if (req_mode == VITRO_BACKEND_D3D12) {
-        iextras.backends = WGPUInstanceBackend_DX12;
-    } else if (req_mode == VITRO_BACKEND_VULKAN) {
-        iextras.backends = WGPUInstanceBackend_Vulkan;
-    } else {
-#ifdef _WIN32
-        /* Default Windows backend mode: DirectX 12 (D3D12) first, with Vulkan fallback */
-        iextras.backends = WGPUInstanceBackend_DX12 | WGPUInstanceBackend_Vulkan;
-#else
-        iextras.backends = WGPUInstanceBackend_Vulkan;
-#endif
-    }
-    WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
-    idesc.nextInChain = &iextras.chain;
-    G.instance = wgpuCreateInstance(&idesc);
-    if (!G.instance) return -2;
-
-#ifdef _WIN32
-    if (!G.headless && G.hwnd) {
-        WGPUSurfaceSourceWindowsHWND src = WGPU_SURFACE_SOURCE_WINDOWS_HWND_INIT;
-        src.hinstance = G.hinst;
-        src.hwnd = G.hwnd;
-        WGPUSurfaceDescriptor sdesc = WGPU_SURFACE_DESCRIPTOR_INIT;
-        sdesc.nextInChain = &src.chain;
-        G.surface = wgpuInstanceCreateSurface(G.instance, &sdesc);
-    }
-#endif
+    double t_win = now_sec();
 
     if (!g_render_mode_explicit) {
         const char* env_rm = getenv("VITRO_RENDER_MODE");
@@ -976,38 +1109,44 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
         }
     }
 
-    WGPURequestAdapterOptions aopt = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
-    aopt.compatibleSurface = G.surface;
-    aopt.powerPreference = (g_render_mode == VITRO_RENDER_MODE_SAVER)
-        ? WGPUPowerPreference_LowPower
-        : WGPUPowerPreference_HighPerformance;
-    AdapterReq areq = {0};
-    WGPURequestAdapterCallbackInfo acb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
-    acb.mode = WGPUCallbackMode_AllowSpontaneous;
-    acb.callback = on_adapter;
-    acb.userdata1 = &areq;
-#ifdef _WIN32
-    if (req_mode == VITRO_BACKEND_VULKAN) {
-        aopt.backendType = WGPUBackendType_Vulkan;
+    int32_t req_mode = g_requested_backend;
+    if (req_mode == VITRO_BACKEND_AUTO) {
+        const char* env_b = getenv("VITRO_BACKEND");
+        if (env_b && env_b[0]) {
+            if (strcmp(env_b, "d3d12") == 0 || strcmp(env_b, "dx12") == 0 ||
+                strcmp(env_b, "directx") == 0 || strcmp(env_b, "directx12") == 0 ||
+                strcmp(env_b, "D3D12") == 0 || strcmp(env_b, "DX12") == 0 ||
+                strcmp(env_b, "DIRECTX") == 0 || strcmp(env_b, "DIRECTX12") == 0) {
+                req_mode = VITRO_BACKEND_D3D12;
+            } else if (strcmp(env_b, "vulkan") == 0 || strcmp(env_b, "vk") == 0 ||
+                       strcmp(env_b, "VULKAN") == 0 || strcmp(env_b, "VK") == 0) {
+                req_mode = VITRO_BACKEND_VULKAN;
+            } else if (strcmp(env_b, "auto") == 0 || strcmp(env_b, "AUTO") == 0 ||
+                       strcmp(env_b, "default") == 0 || strcmp(env_b, "DEFAULT") == 0) {
+                req_mode = VITRO_BACKEND_AUTO;
+            }
+        }
+    }
+
+    /* Default backend: Vulkan-first (single-backend instance avoids loading DX12/DXGI when Vulkan succeeds),
+     * with automatic D3D12 fallback on Windows if no Vulkan adapter is available. */
+    int brc = -3;
+    if (req_mode == VITRO_BACKEND_D3D12) {
+        brc = try_init_wgpu_backend(1);
+    } else if (req_mode == VITRO_BACKEND_VULKAN) {
+        brc = try_init_wgpu_backend(0);
     } else {
-        /* Default auto (0) & explicit d3d12 (1): request DirectX 12 (D3D12) first on Windows */
-        aopt.backendType = WGPUBackendType_D3D12;
-    }
-#else
-    if (req_mode == VITRO_BACKEND_VULKAN || req_mode == VITRO_BACKEND_AUTO) {
-        aopt.backendType = WGPUBackendType_Vulkan;
-    }
-#endif
-    wgpuInstanceRequestAdapter(G.instance, &aopt, acb);
+        brc = try_init_wgpu_backend(0);
 #ifdef _WIN32
-    if (!areq.adapter && req_mode == VITRO_BACKEND_AUTO) {
-        aopt.backendType = WGPUBackendType_Vulkan;
-        memset(&areq, 0, sizeof(areq));
-        wgpuInstanceRequestAdapter(G.instance, &aopt, acb);
-    }
+        if (brc != 0) {
+            brc = try_init_wgpu_backend(1);
+        }
 #endif
-    if (!areq.adapter) return -3;
-    G.adapter = areq.adapter;
+    }
+    if (brc != 0) {
+        vitro_host_shutdown();
+        return brc;
+    }
 
     WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
     wgpuAdapterGetInfo(G.adapter, &info);
@@ -1028,7 +1167,10 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     dcb.callback = on_device;
     dcb.userdata1 = &dreq;
     wgpuAdapterRequestDevice(G.adapter, &ddesc, dcb);
-    if (!dreq.device) return -4;
+    if (!dreq.device) {
+        vitro_host_shutdown();
+        return -4;
+    }
     G.device = dreq.device;
     G.queue = wgpuDeviceGetQueue(G.device);
 
@@ -1051,6 +1193,7 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
         wgpuSurfaceCapabilitiesFreeMembers(caps);
     }
 #endif
+    double t_gpu = now_sec();
 
     WGPUSamplerDescriptor samp = WGPU_SAMPLER_DESCRIPTOR_INIT;
     samp.magFilter = WGPUFilterMode_Linear;
@@ -1060,13 +1203,9 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     samp.maxAnisotropy = 1;
     G.lin_sampler = wgpuDeviceCreateSampler(G.device, &samp);
 
-    G.scene_ubo      = make_buf(sizeof(SceneUniformsGPU), WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
-    G.blur_down1_ubo = make_buf(sizeof(BlurUniformsGPU),  WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
-    G.blur_down2_ubo = make_buf(sizeof(BlurUniformsGPU),  WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
-    G.blur_up1_ubo   = make_buf(sizeof(BlurUniformsGPU),  WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
-    G.blur_up2_ubo   = make_buf(sizeof(BlurUniformsGPU),  WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
-    G.glass_ubo      = make_buf(sizeof(GlassUniformsGPU), WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
-    G.ui_sbo         = make_buf(sizeof(UiStorageGPU),     WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+    /* Core buffers only; blur_*_ubo and glass_ubo are allocated lazily on first glass use. */
+    G.scene_ubo = make_buf(sizeof(SceneUniformsGPU), WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    G.ui_sbo    = make_buf(sizeof(UiStorageGPU),     WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
 
     {
         const uint8_t dummy_px[4] = { 20, 28, 52, 255 };
@@ -1096,17 +1235,6 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
         rebuild_scene_bg();
     }
     {
-        WGPUBindGroupLayoutEntry e[3] = {
-            WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT
-        };
-        e[0].binding = 0; e[0].visibility = WGPUShaderStage_Fragment; e[0].buffer.type = WGPUBufferBindingType_Uniform;
-        e[1].binding = 1; e[1].visibility = WGPUShaderStage_Fragment; e[1].texture.sampleType = WGPUTextureSampleType_Float; e[1].texture.viewDimension = WGPUTextureViewDimension_2D;
-        e[2].binding = 2; e[2].visibility = WGPUShaderStage_Fragment; e[2].sampler.type = WGPUSamplerBindingType_Filtering;
-        WGPUBindGroupLayoutDescriptor d = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-        d.entryCount = 3; d.entries = e;
-        G.kawase_bgl = wgpuDeviceCreateBindGroupLayout(G.device, &d);
-    }
-    {
         WGPUBindGroupLayoutEntry e[2] = {
             WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT
         };
@@ -1115,19 +1243,6 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
         WGPUBindGroupLayoutDescriptor d = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
         d.entryCount = 2; d.entries = e;
         G.blit_bgl = wgpuDeviceCreateBindGroupLayout(G.device, &d);
-    }
-    {
-        WGPUBindGroupLayoutEntry e[4] = {
-            WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
-            WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT
-        };
-        e[0].binding = 0; e[0].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment; e[0].buffer.type = WGPUBufferBindingType_Uniform;
-        e[1].binding = 1; e[1].visibility = WGPUShaderStage_Fragment; e[1].texture.sampleType = WGPUTextureSampleType_Float; e[1].texture.viewDimension = WGPUTextureViewDimension_2D;
-        e[2].binding = 2; e[2].visibility = WGPUShaderStage_Fragment; e[2].texture.sampleType = WGPUTextureSampleType_Float; e[2].texture.viewDimension = WGPUTextureViewDimension_2D;
-        e[3].binding = 3; e[3].visibility = WGPUShaderStage_Fragment; e[3].sampler.type = WGPUSamplerBindingType_Filtering;
-        WGPUBindGroupLayoutDescriptor d = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-        d.entryCount = 4; d.entries = e;
-        G.glass_bgl = wgpuDeviceCreateBindGroupLayout(G.device, &d);
     }
     {
         /* Upload embedded Inter Regular R8 font atlas texture (512x256) */
@@ -1171,42 +1286,44 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
         G.ui_bg = wgpuDeviceCreateBindGroup(G.device, &bd);
     }
 
-    WGPUShaderModule m_scene  = make_shader(WGSL_SCENE_GEN);
-    WGPUShaderModule m_kawase = make_shader(WGSL_KAWASE);
-    WGPUShaderModule m_blit   = make_shader(WGSL_SCENE_BLIT);
-    WGPUShaderModule m_glass  = make_shader(WGSL_GLASS_INSTANCED);
-    WGPUShaderModule m_ui     = make_shader(WGSL_UI_RECT_INSTANCED);
+    /* Compile ONLY the 3 lightweight core shaders / 4 core pipelines eagerly.
+     * WGSL_KAWASE (1 pipe) and WGSL_GLASS_INSTANCED (25 KB, 3 pipes) are deferred lazily. */
+    WGPUShaderModule m_scene = make_shader(WGSL_SCENE_GEN);
+    WGPUShaderModule m_blit  = make_shader(WGSL_SCENE_BLIT);
+    WGPUShaderModule m_ui    = make_shader(WGSL_UI_RECT_INSTANCED);
 
-    G.scene_pipe      = make_pipeline(m_scene,  "vs_main",      "fs_main",      G.scene_bgl,  G.surface_format, 0);
-    G.kawase_pipe     = make_pipeline(m_kawase, "vs_main",      "fs_main",      G.kawase_bgl, WGPUTextureFormat_RGBA8Unorm, 0);
-    G.blit_pipe       = make_pipeline(m_blit,   "vs_main",      "fs_main",      G.blit_bgl,   G.surface_format, 0);
-    G.glass_inst_pipe = make_pipeline(m_glass,  "vs_instanced", "fs_instanced", G.glass_bgl,  G.surface_format, 1);
-    G.glass_grp_pipe  = make_pipeline(m_glass,  "vs_group",     "fs_group",     G.glass_bgl,  G.surface_format, 1);
-    G.glass_lens_pipe = make_pipeline(m_glass,  "vs_lens",      "fs_lens",      G.glass_bgl,  G.surface_format, 1);
-    G.ui_rect_pipe    = make_pipeline(m_ui,     "vs_rect",      "fs_rect",      G.ui_bgl,     G.surface_format, 1);
-    G.ui_glyph_pipe   = make_pipeline(m_ui,     "vs_glyph",     "fs_glyph",     G.ui_bgl,     G.surface_format, 1);
+    G.scene_pipe    = make_pipeline(m_scene, "vs_main",  "fs_main",  G.scene_bgl, G.surface_format, 0);
+    G.blit_pipe     = make_pipeline(m_blit,  "vs_main",  "fs_main",  G.blit_bgl,  G.surface_format, 0);
+    G.ui_rect_pipe  = make_pipeline(m_ui,    "vs_rect",  "fs_rect",  G.ui_bgl,    G.surface_format, 1);
+    G.ui_glyph_pipe = make_pipeline(m_ui,    "vs_glyph", "fs_glyph", G.ui_bgl,    G.surface_format, 1);
 
     wgpuShaderModuleRelease(m_scene);
-    wgpuShaderModuleRelease(m_kawase);
     wgpuShaderModuleRelease(m_blit);
-    wgpuShaderModuleRelease(m_glass);
     wgpuShaderModuleRelease(m_ui);
 
-    if (!G.scene_pipe || !G.kawase_pipe || !G.blit_pipe ||
-        !G.glass_inst_pipe || !G.glass_grp_pipe || !G.glass_lens_pipe ||
-        !G.ui_rect_pipe || !G.ui_glyph_pipe) {
-        fprintf(stderr, "[vitro] Failed to create one or more render pipelines\n");
+    if (!G.scene_pipe || !G.blit_pipe || !G.ui_rect_pipe || !G.ui_glyph_pipe) {
+        fprintf(stderr, "[vitro] Failed to create one or more core render pipelines\n");
         vitro_host_shutdown();
         return -5;
     }
+    double t_pipes = now_sec();
 
     create_render_targets();
-    G.last_frame_time = now_sec();
+    double t_rt = now_sec();
+    G.last_frame_time = t_rt;
+    fprintf(stderr, "[vitro] startup: total=%.1fms (win=%.1fms, gpu=%.1fms, core_pipes=%.1fms, rt=%.1fms, backend=%s, lazy_glass=1)\n",
+            (t_rt - t_init0) * 1000.0,
+            (t_win - t_init0) * 1000.0,
+            (t_gpu - t_win) * 1000.0,
+            (t_pipes - t_gpu) * 1000.0,
+            (t_rt - t_pipes) * 1000.0,
+            bname);
     return 0;
 }
 
 void vitro_host_shutdown(void) {
     release_render_targets();
+    if (G.glass_shader_mod) { wgpuShaderModuleRelease(G.glass_shader_mod); G.glass_shader_mod = NULL; }
     if (G.scene_pipe) wgpuRenderPipelineRelease(G.scene_pipe);
     if (G.kawase_pipe) wgpuRenderPipelineRelease(G.kawase_pipe);
     if (G.blit_pipe) wgpuRenderPipelineRelease(G.blit_pipe);
@@ -1247,6 +1364,7 @@ void vitro_host_shutdown(void) {
         G.hwnd = NULL;
     }
 #endif
+    memset(&G, 0, sizeof(G));
 }
 
 void vitro_host_poll_input(VitroInput* out_input) {
@@ -1600,10 +1718,15 @@ static void upload_batches(GlassUniformsGPU* g, UiStorageGPU* u) {
     u->res_y = (float)G.height;
 
     if (g->pill_count > 0) {
-        build_group_clusters_for(g);
-        size_t glass_sz = offsetof(GlassUniformsGPU, pills) + (size_t)g->pill_count * sizeof(VitroGlassPill);
-        if (glass_sz < offsetof(GlassUniformsGPU, pills)) glass_sz = offsetof(GlassUniformsGPU, pills);
-        wgpuQueueWriteBuffer(G.queue, G.glass_ubo, 0, g, glass_sz);
+        if (ensure_glass_base()) {
+            build_group_clusters_for(g);
+            size_t glass_sz = offsetof(GlassUniformsGPU, pills) + (size_t)g->pill_count * sizeof(VitroGlassPill);
+            if (glass_sz < offsetof(GlassUniformsGPU, pills)) glass_sz = offsetof(GlassUniformsGPU, pills);
+            wgpuQueueWriteBuffer(G.queue, G.glass_ubo, 0, g, glass_sz);
+        } else {
+            g->pill_count = 0;
+            g->group_cluster_count = 0;
+        }
     } else {
         g->group_cluster_count = 0;
     }
@@ -1961,6 +2084,7 @@ static void release_ui_snap_target(void) {
 
 static void ensure_ui_snap_target(void) {
     if (G.ui_snap_tex && G.ui_snap_view && G.ui_snap_blit_bg && G.lens_bg) return;
+    if (!ensure_glass_base() || !ensure_kawase_resources()) return;
     release_ui_snap_target();
     uint32_t w = (uint32_t)G.width, h = (uint32_t)G.height;
     G.ui_snap_tex = make_rt_tex(w, h, G.surface_format, WGPUTextureUsage_CopyDst);
@@ -2086,8 +2210,27 @@ static void run_composite_pass_ex(
         }
     }
 
+    int can_glass_bg = 0;
+    int can_glass_inst = 0;
+    int can_glass_grp = 0;
+    int can_glass_lens = 0;
+    if (g->pill_count > 0) {
+        if (has_standalone || g->group_cluster_count > 0 || has_lens) {
+            can_glass_bg = ensure_glass_bg();
+        }
+        if (has_standalone) {
+            can_glass_inst = ensure_glass_inst_pipe();
+        }
+        if (g->group_cluster_count > 0) {
+            can_glass_grp = ensure_glass_grp_pipe();
+        }
+        if (has_lens) {
+            can_glass_lens = ensure_glass_lens_pipe();
+        }
+    }
+
     int use_lens_2pass = 0;
-    if (any_lens_active && g_render_mode != VITRO_RENDER_MODE_GLASS_LIGHT) {
+    if (any_lens_active && can_glass_lens && g_render_mode != VITRO_RENDER_MODE_GLASS_LIGHT) {
         ensure_ui_snap_target();
         if (G.ui_snap_tex && G.ui_snap_view && G.ui_snap_blit_bg && G.lens_bg) {
             use_lens_2pass = 1;
@@ -2139,14 +2282,14 @@ static void run_composite_pass_ex(
     }
 
     /* 2. Instanced standalone glass pills (skip if 0 standalone pills) */
-    if (has_standalone && g->pill_count > 0) {
+    if (has_standalone && g->pill_count > 0 && can_glass_inst && can_glass_bg) {
         wgpuRenderPassEncoderSetPipeline(rp, G.glass_inst_pipe);
         wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
         wgpuRenderPassEncoderDraw(rp, 6, g->pill_count, 0, 0);
     }
 
     /* 3. Joinable smooth-min clusters (skip if 0 active clusters) */
-    if (g->group_cluster_count > 0) {
+    if (g->group_cluster_count > 0 && can_glass_grp && can_glass_bg) {
         wgpuRenderPassEncoderSetPipeline(rp, G.glass_grp_pipe);
         wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
         wgpuRenderPassEncoderDraw(rp, 6, g->group_cluster_count, 0, 0);
@@ -2167,7 +2310,7 @@ static void run_composite_pass_ex(
     }
 
     if (!use_lens_2pass) {
-        if (has_lens && g->pill_count > 0) {
+        if (has_lens && g->pill_count > 0 && can_glass_lens && can_glass_bg) {
             wgpuRenderPassEncoderSetPipeline(rp, G.glass_lens_pipe);
             wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
             wgpuRenderPassEncoderDraw(rp, 6, g->pill_count, 0, 0);
@@ -2199,7 +2342,7 @@ static void run_composite_pass_ex(
     wgpuRenderPassEncoderSetBindGroup(rp2, 0, G.ui_snap_blit_bg, 0, NULL);
     wgpuRenderPassEncoderDraw(rp2, 3, 1, 0, 0);
 
-    if (has_lens && g->pill_count > 0) {
+    if (has_lens && g->pill_count > 0 && can_glass_lens && G.lens_bg) {
         wgpuRenderPassEncoderSetPipeline(rp2, G.glass_lens_pipe);
         wgpuRenderPassEncoderSetBindGroup(rp2, 0, G.lens_bg, 0, NULL);
         wgpuRenderPassEncoderDraw(rp2, 6, g->pill_count, 0, 0);
@@ -2440,7 +2583,7 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
 
     if (scene_dirty) {
         run_fs_pass(enc, G.scene_view, G.scene_pipe, G.scene_bg, WGPULoadOp_Clear);
-        if (!is_solid_frame) {
+        if (!is_solid_frame && ensure_kawase_resources()) {
             if (active_mode == VITRO_RENDER_MODE_GLASS_LIGHT) {
                 run_fs_pass(enc, G.half_view, G.kawase_pipe, G.down1_bg, WGPULoadOp_Clear);
                 run_fs_pass(enc, G.blur_view, G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
@@ -2456,7 +2599,7 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
         } else {
             G.blur_dirty = 1;
         }
-    } else if (G.blur_dirty && !is_solid_frame) {
+    } else if (G.blur_dirty && !is_solid_frame && ensure_kawase_resources()) {
         if (active_mode == VITRO_RENDER_MODE_GLASS_LIGHT) {
             run_fs_pass(enc, G.half_view, G.kawase_pipe, G.down1_bg, WGPULoadOp_Clear);
             run_fs_pass(enc, G.blur_view, G.kawase_pipe, G.up2_bg,   WGPULoadOp_Clear);
@@ -2474,8 +2617,8 @@ void vitro_host_render_frame(int32_t scene_dirty, VitroFrameStats* out_stats) {
     if (use_solid_direct) {
         /* Rank 1: direct-to-swapchain solid fast path (single render pass, zero offscreen copy/blit) */
         run_solid_direct_pass(enc, swap_view, &G.ui_cpu);
-    } else {
-        /* Glass / headless path: unchanged persistent offscreen_view compositor */
+    } else if (ensure_offscreen_target()) {
+        /* Glass / headless path: lazily-allocated persistent offscreen_view compositor */
         if (use_partial) {
             for (int k = 0; k < dmg_count; k++) {
                 run_composite_pass_ex(enc, G.offscreen_view, &G.dirty_glass_cpu, &G.dirty_ui_cpu, 1,
@@ -2551,11 +2694,18 @@ static void profile_passes_internal(
     uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh,
     float* out_blit_ms, float* out_glass_ms, float* out_ui_ms, float* out_glyph_ms
 ) {
-    if (!G.device || !G.offscreen_view) return;
+    if (!G.device || !ensure_offscreen_target()) return;
     int has_standalone = 0, has_lens = 0;
     for (uint32_t i = 0; i < g->pill_count; i++) {
         if (g->pills[i].group_id == 0) has_standalone = 1;
         if (g->pills[i].group_id == 2) has_lens = 1;
+    }
+    int can_glass_bg = 0, can_glass_inst = 0, can_glass_grp = 0, can_glass_lens = 0;
+    if (g->pill_count > 0) {
+        if (has_standalone || g->group_cluster_count > 0 || has_lens) can_glass_bg = ensure_glass_bg();
+        if (has_standalone) can_glass_inst = ensure_glass_inst_pipe();
+        if (g->group_cluster_count > 0) can_glass_grp = ensure_glass_grp_pipe();
+        if (has_lens) can_glass_lens = ensure_glass_lens_pipe();
     }
     const int N = 6;
     float acc_blit = 0.0f, acc_glass = 0.0f, acc_ui = 0.0f, acc_glyph = 0.0f;
@@ -2593,17 +2743,17 @@ static void profile_passes_internal(
                 wgpuRenderPassEncoderSetBindGroup(rp, 0, G.blit_bg, 0, NULL);
                 wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
             } else if (stage == 1) {
-                if (has_standalone && g->pill_count > 0) {
+                if (has_standalone && g->pill_count > 0 && can_glass_inst && can_glass_bg) {
                     wgpuRenderPassEncoderSetPipeline(rp, G.glass_inst_pipe);
                     wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
                     wgpuRenderPassEncoderDraw(rp, 6, g->pill_count, 0, 0);
                 }
-                if (g->group_cluster_count > 0) {
+                if (g->group_cluster_count > 0 && can_glass_grp && can_glass_bg) {
                     wgpuRenderPassEncoderSetPipeline(rp, G.glass_grp_pipe);
                     wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
                     wgpuRenderPassEncoderDraw(rp, 6, g->group_cluster_count, 0, 0);
                 }
-                if (has_lens && g->pill_count > 0) {
+                if (has_lens && g->pill_count > 0 && can_glass_lens && can_glass_bg) {
                     wgpuRenderPassEncoderSetPipeline(rp, G.glass_lens_pipe);
                     wgpuRenderPassEncoderSetBindGroup(rp, 0, G.glass_bg, 0, NULL);
                     wgpuRenderPassEncoderDraw(rp, 6, g->pill_count, 0, 0);
@@ -2670,7 +2820,8 @@ void vitro_host_profile_damage_passes(
 }
 
 int32_t vitro_host_save_png(const char* path) {
-    if (!path || !path[0] || !G.device || !G.offscreen_tex) return -1;
+    if (!path || !path[0] || !G.device) return -1;
+    if (!ensure_offscreen_target()) return -1;
 
     prepare_uniforms_and_group_bbox();
 
