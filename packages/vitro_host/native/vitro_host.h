@@ -125,7 +125,7 @@ typedef struct VitroFrameStats {
     float cpu_ms;
     float gpu_submit_ms;
     int32_t scene_rebuilt;      /* -1=idle skipped (0 GPU), 0=full cached, 1=scene+blur rebuilt, 2=partial damage-region redraw */
-    int32_t backend_id;         /* 1=D3D12, 2=Vulkan, 3=Metal, 0=Other */
+    int32_t backend_id;         /* 1=D3D12, 2=Vulkan, 3=Metal, 4=WebGPU, 0=Other */
     int32_t render_mode;        /* 0=solid, 1=glass */
     int32_t fps_cap;            /* 0=unlimited, 24, 30, 60 */
     int32_t effective_fps_cap;  /* active enforced FPS cap (0=unlimited, 24, 30, 60) */
@@ -134,11 +134,13 @@ typedef struct VitroFrameStats {
     float paced_wait_ms;        /* frame-pacing sleep duration in ms */
 } VitroFrameStats;
 
-#define VITRO_BACKEND_AUTO   0  /* Default: D3D12-first on Windows (Vulkan fallback), Vulkan on Linux */
+#define VITRO_BACKEND_AUTO   0  /* Default: D3D12-first on Windows (Vulkan fallback), Vulkan on Linux, Metal on macOS */
 #define VITRO_BACKEND_D3D12  1  /* Explicit DirectX 12 (Windows) */
-#define VITRO_BACKEND_VULKAN 2  /* Explicit Vulkan */
+#define VITRO_BACKEND_VULKAN 2  /* Explicit Vulkan (Windows / Linux) */
+#define VITRO_BACKEND_METAL  3  /* Explicit Metal (macOS) */
+#define VITRO_BACKEND_WEBGPU 4  /* Browser WebGPU (Web/WASM) */
 
-/* mode: 0 = auto (D3D12-first on Windows, Vulkan on Linux), 1 = d3d12, 2 = vulkan */
+/* mode: 0 = auto, 1 = d3d12, 2 = vulkan, 3 = metal, 4 = webgpu */
 void vitro_host_set_backend(int32_t mode);
 void vitro_host_set_render_mode(int32_t mode);
 int32_t vitro_host_get_render_mode(void);
