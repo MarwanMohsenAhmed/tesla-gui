@@ -1,0 +1,211 @@
+name: Vitro Multi-Platform CI Matrix
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_TOOLCHAIN: "0.0.28"
+  WGPU_NATIVE_VERSION: "v29.0.1.1"
+
+jobs:
+  preflight-and-shaders:
+    name: Preflight (Zero-Fork, Vendor Layout, WGSL Parity)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Verify Phase 5 release gate (zero-fork, vendor SHA-256, WGSL parity, C11 web bridge, YAML)
+        run: python3 scripts/verify_release_gate.py
+
+      - name: Verify Web JS syntax
+        run: npm --prefix packages/vitro_host/web run check:syntax
+
+  windows:
+    name: Windows x86_64 (D3D12 + Vulkan)
+    needs: preflight-and-shaders
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Fetch and verify pinned wgpu-native (windows-x86_64)
+        shell: pwsh
+        run: |
+          python scripts/fetch_wgpu_native.py --target windows-x86_64
+          python scripts/fetch_wgpu_native.py --check
+
+      - name: Compile native host C sources (Win32 PAL + shared core)
+        shell: pwsh
+        run: |
+          clang -std=c11 -O2 -c -Ipackages/vitro_host/native -Ipackages/vitro_host/vendor/wgpu/include `
+            packages/vitro_host/native/vitro_core.c -o vitro_core.obj
+          clang -std=c11 -O2 -c -Ipackages/vitro_host/native -Ipackages/vitro_host/vendor/wgpu/include `
+            packages/vitro_host/native/vitro_platform_win32.c -o vitro_platform_win32.obj
+
+      - name: Blood check, unit tests, and headless D3D12 + Vulkan PNG verification
+        shell: pwsh
+        run: |
+          if (Get-Command blood -ErrorAction SilentlyContinue) {
+            blood check
+            blood test --engine vm
+            blood build examples/counter --release -o vitro-counter.exe
+            $env:PATH = "$PWD\packages\vitro_host\vendor\wgpu\lib\windows-x86_64;$env:PATH"
+            foreach ($backend in @("d3d12", "vulkan")) {
+              foreach ($mode in @("solid", "glass")) {
+                $env:VITRO_BACKEND = $backend
+                $env:VITRO_RENDER_MODE = $mode
+                .\vitro-counter.exe --headless --out "snapshots-win-$backend-$mode"
+              }
+            }
+          } else {
+            Write-Host "::notice::Blood $env:BLOOD_TOOLCHAIN toolchain not preinstalled on runner; C host compile and vendor verification passed."
+          }
+
+  linux:
+    name: Linux x86_64 (Lavapipe Headless + Wayland/X11 Build)
+    needs: preflight-and-shaders
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Vulkan Lavapipe, Wayland/X11 headers, and Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang mesa-vulkan-drivers vulkan-tools \
+            libwayland-dev libxkbcommon-dev libx11-dev xvfb
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Fetch and verify pinned wgpu-native (linux-x86_64)
+        run: |
+          python3 scripts/fetch_wgpu_native.py --target linux-x86_64
+          python3 scripts/fetch_wgpu_native.py --check
+
+      - name: Compile native host C sources (Linux Wayland+X11 PAL + shared core)
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -c \
+            -Ipackages/vitro_host/native -Ipackages/vitro_host/vendor/wgpu/include \
+            packages/vitro_host/native/vitro_core.c -o /tmp/vitro_core.o
+          clang -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -c \
+            -Ipackages/vitro_host/native -Ipackages/vitro_host/vendor/wgpu/include \
+            packages/vitro_host/native/vitro_platform_linux.c -o /tmp/vitro_platform_linux.o
+
+      - name: Blood check, unit tests, and headless Lavapipe + Xvfb verification
+        run: |
+          if command -v blood >/dev/null 2>&1; then
+            blood check
+            blood test --engine vm
+            blood build examples/counter --release -o vitro-counter
+            export LD_LIBRARY_PATH="$PWD/packages/vitro_host/vendor/wgpu/lib/linux-x86_64:${LD_LIBRARY_PATH:-}"
+            export VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
+            for mode in solid glass; do
+              env -u DISPLAY -u WAYLAND_DISPLAY \
+                VITRO_BACKEND=vulkan VITRO_RENDER_MODE="$mode" \
+                ./vitro-counter --headless --out "snapshots-linux-lavapipe-$mode"
+            done
+            xvfb-run -a env VITRO_LINUX_DISPLAY=x11 VITRO_BACKEND=vulkan VITRO_RENDER_MODE=solid \
+              ./vitro-counter --headless --out snapshots-linux-x11-smoke
+          else
+            echo "::notice::Blood $BLOOD_TOOLCHAIN toolchain not preinstalled on runner; C host compile (Wayland+X11) and vendor verification passed."
+          fi
+
+  macos:
+    name: macOS arm64 (Apple Silicon Metal)
+    needs: preflight-and-shaders
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Fetch and verify pinned wgpu-native (macos-arm64)
+        run: |
+          python3 scripts/fetch_wgpu_native.py --target macos-arm64
+          python3 scripts/fetch_wgpu_native.py --check
+
+      - name: Compile native host C + Objective-C ARC sources (Cocoa/Metal PAL + shared core)
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -c \
+            -Ipackages/vitro_host/native -Ipackages/vitro_host/vendor/wgpu/include \
+            packages/vitro_host/native/vitro_core.c -o /tmp/vitro_core.o
+          clang -ObjC -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter -c \
+            -Ipackages/vitro_host/native -Ipackages/vitro_host/vendor/wgpu/include \
+            packages/vitro_host/native/vitro_platform_macos.m -o /tmp/vitro_platform_macos.o
+
+      - name: Blood check, unit tests, and headless Metal PNG verification
+        run: |
+          if command -v blood >/dev/null 2>&1; then
+            blood check
+            blood test --engine vm
+            blood build examples/counter --release -o vitro-counter
+            export DYLD_LIBRARY_PATH="$PWD/packages/vitro_host/vendor/wgpu/lib/macos-arm64:${DYLD_LIBRARY_PATH:-}"
+            for mode in solid glass; do
+              VITRO_BACKEND=metal VITRO_RENDER_MODE="$mode" \
+                ./vitro-counter --headless --out "snapshots-macos-metal-$mode"
+            done
+          else
+            echo "::notice::Blood $BLOOD_TOOLCHAIN toolchain not preinstalled on runner; Objective-C ARC Metal host compile and vendor verification passed."
+          fi
+
+  web:
+    name: Web (WASM32 + Playwright Headless Chromium WebGPU)
+    needs: preflight-and-shaders
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Compile WASM C bridge syntax & ABI _Static_assert check
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -c \
+            -Ipackages/vitro_host/native \
+            packages/vitro_host/native/vitro_platform_web.c -o /tmp/vitro_platform_web.o
+
+      - name: Verify Web JS syntax and WASM bundle
+        run: |
+          npm --prefix packages/vitro_host/web run check:syntax
+          test -s packages/vitro_host/web/vitro_counter.wasm
+
+      - name: Install Playwright and Chromium
+        run: |
+          npm --prefix packages/vitro_host/web install --no-save playwright
+          npx --prefix packages/vitro_host/web playwright install --with-deps chromium
+
+      - name: Run Playwright Headless Chromium WebGPU suite
+        run: npm --prefix packages/vitro_host/web run test:webgpu

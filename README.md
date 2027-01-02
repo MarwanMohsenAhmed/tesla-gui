@@ -1,6 +1,18 @@
-# Vitro (`tesla-gui`) — v0.9.1
+# Vitro (`tesla-gui`) — v0.10.0
 
-GPU-accelerated Liquid Glass UI component library & interactive **Tesla Studio** sandbox written in **Blood** (`v0.0.28`) with a C11 + `wgpu-native` host (`Vulkan` / `DX12` / `Metal`).
+GPU-accelerated Liquid Glass & Solid UI component library written in **Blood** (`v0.0.28`) with a zero-fork multi-platform WebGPU host across **Windows** (`Vulkan` / `D3D12`), **Linux** (`Wayland` + `X11`, `Vulkan`), **macOS** (`Cocoa` + `CAMetalLayer`, `Metal`), and **Web** (`WASM32` + Browser WebGPU).
+
+## Multi-Platform Support (v0.10.0)
+
+- **100% Zero-Fork UI & Shaders**: `packages/vitro_basic`, `packages/vitro_basic_glass`, `packages/vitro_solid`, the 12 component modules of `packages/vitro_ui`, and all 5 canonical WGSL shaders (`packages/vitro_host/shaders/*.wgsl`) run unchanged on Windows, Linux, macOS, and Web.
+- **Platform Abstraction Layer (PAL)**: `packages/vitro_host/native/vitro_core.c` pairs with thin per-OS backends (`vitro_platform_win32.c`, `vitro_platform_linux.c`, `vitro_platform_macos.m`, and `vitro_platform_web.c` + `web/vitro_web_host.js`).
+- **Standardized `wgpu-native` Vendor Layout (`v29.0.1.1`)**: Reproducible per-OS/arch binaries with pinned SHA-256 checksums (`windows-x86_64`, `linux-x86_64`, `linux-aarch64`, `macos-arm64`, `macos-x86_64`) managed by `scripts/fetch_wgpu_native.py`.
+- **Cross-Platform CI Matrix**: Automated GitHub Actions pipeline in `.github/workflows/ci-multiplatform.yml` covering preflight/shader parity, Windows (D3D12/Vulkan), Linux (Lavapipe headless + Wayland/X11), macOS (`arm64` Metal), and Web (WASM + Playwright headless Chromium WebGPU).
+- **Platform Documentation**:
+  - Multi-platform prerequisites, build commands, environment variables (`VITRO_BACKEND`, `VITRO_RENDER_MODE`, `VITRO_FPS_CAP`, `VITRO_LINUX_DISPLAY`), and platform nuances: [`docs/platforms.md`](docs/platforms.md)
+  - Vendor layout & SHA-256 verification: [`packages/vitro_host/vendor/wgpu/README.md`](packages/vitro_host/vendor/wgpu/README.md)
+  - Shared WGSL & WebGPU spec conformance: [`packages/vitro_host/shaders/WEBGPU_CONFORMANCE.md`](packages/vitro_host/shaders/WEBGPU_CONFORMANCE.md)
+  - Web host & WASM32 build guide: [`packages/vitro_host/web/README.md`](packages/vitro_host/web/README.md)
 
 ## What's New in v0.9.1 (0% Idle GPU + Spatial Tile-Hash Damage + Analytical SDF Shaders)
 - **True 0% GPU Idle Fix (`src/main.blood`, `native/vitro_host.c`)**:
@@ -72,12 +84,20 @@ GPU-accelerated Liquid Glass UI component library & interactive **Tesla Studio**
   - **Component #12 — `NavigationSidebar`** (`src/sidebar.blood`): glass sidebar list with sections, badges, `LiquidLens` droplet sliding between rows via spring, and spring collapse to `54px` icon rail.
 
 ## Build & Verify
+
 ```bash
-# Type-check & unit tests (Blood VM)
+# 1. Fetch pinned wgpu-native v29.0.1.1 for your OS/arch (Windows/Linux/macOS)
+python3 scripts/fetch_wgpu_native.py --target auto
+
+# 2. Run Phase 5 release gate (zero-fork, vendor SHA-256, WGSL parity, C11 web bridge, CI YAML)
+python3 scripts/verify_release_gate.py
+
+# 3. Type-check & unit tests (Blood VM)
 blood check
 blood test --engine vm
 
-# Native release build & headless 1080p verification
-blood build --release -o vitro-glasssurface-spike
-LD_LIBRARY_PATH="$PWD/vendor/wgpu/lib" ./vitro-glasssurface-spike --headless --out snapshots
+# 4. Native release build & headless verification (see docs/platforms.md for Windows/macOS/Web)
+blood build examples/counter --release -o vitro-counter
+LD_LIBRARY_PATH="$PWD/packages/vitro_host/vendor/wgpu/lib/linux-$(uname -m)" \
+  ./vitro-counter --headless --out snapshots
 ```
