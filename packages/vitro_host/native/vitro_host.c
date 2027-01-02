@@ -844,24 +844,34 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
 #endif
 
     int32_t req_mode = g_requested_backend;
-    if (req_mode == 0) {
+    if (req_mode == VITRO_BACKEND_AUTO) {
         const char* env_b = getenv("VITRO_BACKEND");
         if (env_b && env_b[0]) {
-            if (strcmp(env_b, "d3d12") == 0 || strcmp(env_b, "dx12") == 0 || strcmp(env_b, "D3D12") == 0) req_mode = 1;
-            else if (strcmp(env_b, "vulkan") == 0 || strcmp(env_b, "vk") == 0 || strcmp(env_b, "VULKAN") == 0) req_mode = 2;
+            if (strcmp(env_b, "d3d12") == 0 || strcmp(env_b, "dx12") == 0 ||
+                strcmp(env_b, "directx") == 0 || strcmp(env_b, "directx12") == 0 ||
+                strcmp(env_b, "D3D12") == 0 || strcmp(env_b, "DX12") == 0 ||
+                strcmp(env_b, "DIRECTX") == 0 || strcmp(env_b, "DIRECTX12") == 0) {
+                req_mode = VITRO_BACKEND_D3D12;
+            } else if (strcmp(env_b, "vulkan") == 0 || strcmp(env_b, "vk") == 0 ||
+                       strcmp(env_b, "VULKAN") == 0 || strcmp(env_b, "VK") == 0) {
+                req_mode = VITRO_BACKEND_VULKAN;
+            } else if (strcmp(env_b, "auto") == 0 || strcmp(env_b, "AUTO") == 0 ||
+                       strcmp(env_b, "default") == 0 || strcmp(env_b, "DEFAULT") == 0) {
+                req_mode = VITRO_BACKEND_AUTO;
+            }
         }
     }
     WGPUInstanceExtras iextras;
     memset(&iextras, 0, sizeof(iextras));
     iextras.chain.sType = (WGPUSType)WGPUSType_InstanceExtras;
-    if (req_mode == 1) {
+    if (req_mode == VITRO_BACKEND_D3D12) {
         iextras.backends = WGPUInstanceBackend_DX12;
-    } else if (req_mode == 2) {
+    } else if (req_mode == VITRO_BACKEND_VULKAN) {
         iextras.backends = WGPUInstanceBackend_Vulkan;
     } else {
 #ifdef _WIN32
-        /* Fix 1: Default auto back to Vulkan-first on Windows (with D3D12 fallback) until D3D12 perf is verified */
-        iextras.backends = WGPUInstanceBackend_Vulkan | WGPUInstanceBackend_DX12;
+        /* Default Windows backend mode: DirectX 12 (D3D12) first, with Vulkan fallback */
+        iextras.backends = WGPUInstanceBackend_DX12 | WGPUInstanceBackend_Vulkan;
 #else
         iextras.backends = WGPUInstanceBackend_Vulkan;
 #endif
@@ -891,21 +901,21 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     acb.callback = on_adapter;
     acb.userdata1 = &areq;
 #ifdef _WIN32
-    if (req_mode == 1) {
-        aopt.backendType = WGPUBackendType_D3D12;
-    } else {
-        /* Default auto (0) & explicit vulkan (2): request Vulkan first on Windows */
+    if (req_mode == VITRO_BACKEND_VULKAN) {
         aopt.backendType = WGPUBackendType_Vulkan;
+    } else {
+        /* Default auto (0) & explicit d3d12 (1): request DirectX 12 (D3D12) first on Windows */
+        aopt.backendType = WGPUBackendType_D3D12;
     }
 #else
-    if (req_mode == 2) {
+    if (req_mode == VITRO_BACKEND_VULKAN || req_mode == VITRO_BACKEND_AUTO) {
         aopt.backendType = WGPUBackendType_Vulkan;
     }
 #endif
     wgpuInstanceRequestAdapter(G.instance, &aopt, acb);
 #ifdef _WIN32
-    if (!areq.adapter && req_mode == 0) {
-        aopt.backendType = WGPUBackendType_D3D12;
+    if (!areq.adapter && req_mode == VITRO_BACKEND_AUTO) {
+        aopt.backendType = WGPUBackendType_Vulkan;
         memset(&areq, 0, sizeof(areq));
         wgpuInstanceRequestAdapter(G.instance, &aopt, acb);
     }
@@ -919,8 +929,9 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
     else if (info.backendType == WGPUBackendType_Vulkan) G.backend_id = 2;
     else if (info.backendType == WGPUBackendType_Metal) G.backend_id = 3;
     else G.backend_id = 0;
-    fprintf(stderr, "[vitro] GPU adapter: %.*s (backend=%d)\n",
-            (int)info.device.length, info.device.data ? info.device.data : "unknown", G.backend_id);
+    const char* bname = (G.backend_id == 1) ? "D3D12" : (G.backend_id == 2) ? "Vulkan" : (G.backend_id == 3) ? "Metal" : "Other";
+    fprintf(stderr, "[vitro] GPU adapter: %.*s (backend=%d %s)\n",
+            (int)info.device.length, info.device.data ? info.device.data : "unknown", G.backend_id, bname);
     wgpuAdapterInfoFreeMembers(info);
 
     DeviceReq dreq = {0};

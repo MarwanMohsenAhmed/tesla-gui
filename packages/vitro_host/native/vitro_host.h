@@ -109,7 +109,11 @@ typedef struct VitroFrameStats {
     int32_t backend_id;     /* 1=D3D12, 2=Vulkan, 3=Metal, 0=Other */
 } VitroFrameStats;
 
-/* mode: 0 = auto (Vulkan-first on Windows/Linux), 1 = d3d12, 2 = vulkan */
+#define VITRO_BACKEND_AUTO   0  /* Default: D3D12-first on Windows (Vulkan fallback), Vulkan on Linux */
+#define VITRO_BACKEND_D3D12  1  /* Explicit DirectX 12 (Windows) */
+#define VITRO_BACKEND_VULKAN 2  /* Explicit Vulkan */
+
+/* mode: 0 = auto (D3D12-first on Windows with Vulkan fallback; Vulkan on Linux), 1 = d3d12, 2 = vulkan */
 void vitro_host_set_backend(int32_t mode);
 void vitro_host_set_wallpaper(int32_t wallpaper_id);
 int32_t vitro_host_load_wallpaper_image(const char* path);

@@ -390,8 +390,9 @@ fn run_headless_perf_proof(out_dir: str, bench_frames: i64, light_theme: bool) -
         std.sys.Stdio.eprintln("[vitro_counter] snapshot=${shot_path} (${vw}x${vh})")
     }
 
+    let bname = vitro_host.host.backend_id_name(stats.backend_id)
     std.sys.Stdio.eprintln(
-        "[vitro_counter] backend=${stats.backend_id} nodes=${reg.nodes.len()} count=${app.count} blit_ms=${blit_ms} glass_ms=${glass_ms} ui_ms=${ui_ms} glyph_ms=${glyph_ms} idle_p50_ms=${idle_p50} idle_p95_ms=${idle_p95} idle_skips=${idle_skips}/${n_frames} click_p50_ms=${click_p50} click_p95_ms=${click_p95} partial_hits=${partial_hits}/${n_frames}",
+        "[vitro_counter] variant=solid backend=${stats.backend_id} (${bname}) nodes=${reg.nodes.len()} count=${app.count} blit_ms=${blit_ms} glass_ms=${glass_ms} ui_ms=${ui_ms} glyph_ms=${glyph_ms} idle_p50_ms=${idle_p50} idle_p95_ms=${idle_p95} idle_skips=${idle_skips}/${n_frames} click_p50_ms=${click_p50} click_p95_ms=${click_p95} partial_hits=${partial_hits}/${n_frames}",
     )
 
     vitro_host.host.VitroHost.shutdown()
@@ -454,7 +455,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             let args = std.os.args()
             let headless = false
             let out_dir = ""
-            let backend_mode: i32 = 0
+            let backend_mode: i32 = vitro_host.host.BACKEND_AUTO
             let bench_frames: i64 = 30
             let light_theme = false
 
@@ -464,10 +465,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 if args[i] == "--fast" { bench_frames = 5 }
                 if args[i] == "--light" { light_theme = true }
                 if args[i] == "--backend" && i + 1 < args.len() {
-                    let b = args[i + 1]
-                    if b == "d3d12" || b == "dx12" { backend_mode = 1 }
-                    else if b == "vulkan" || b == "vk" { backend_mode = 2 }
-                    else { backend_mode = 0 }
+                    backend_mode = vitro_host.host.parse_backend_mode(args[i + 1])
                 }
             }
 
@@ -514,4 +512,15 @@ test "counter_percentiles" {
     let (p50, p95) = compute_percentiles(samples.view_of())
     assert p50 == 3.0
     assert p95 == 5.0
+}
+
+test "counter_backend_mode_parsing" {
+    assert vitro_host.host.parse_backend_mode("d3d12") == vitro_host.host.BACKEND_D3D12
+    assert vitro_host.host.parse_backend_mode("dx12") == vitro_host.host.BACKEND_D3D12
+    assert vitro_host.host.parse_backend_mode("directx") == vitro_host.host.BACKEND_D3D12
+    assert vitro_host.host.parse_backend_mode("vulkan") == vitro_host.host.BACKEND_VULKAN
+    assert vitro_host.host.parse_backend_mode("vk") == vitro_host.host.BACKEND_VULKAN
+    assert vitro_host.host.parse_backend_mode("auto") == vitro_host.host.BACKEND_AUTO
+    assert vitro_host.host.backend_id_name(1) == "D3D12"
+    assert vitro_host.host.backend_id_name(2) == "Vulkan"
 }

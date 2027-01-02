@@ -1,0 +1,532 @@
+namespace vitro_counter_glass.main
+
+// Vitro Counter (Glass Variant) — Standalone Liquid Glass GPU Comparison Proof
+// Exact 1-for-1 twin of examples/counter (Solid), built on vitro_host + vitro_basic + vitro_basic_glass.
+// Compiles ZERO lines of vitro_solid.
+// Submits Liquid Glass pills (surface + 3 buttons + toggle track/lens) through the Kawase blur +
+// SDF refraction compositor while sharing identical geometry, interactions, and benchmark harness
+// with examples/counter for apples-to-apples GPU profiling on D3D12 and Vulkan.
+
+pub const ACTION_NONE: i32 = 0
+pub const ACTION_DEC: i32 = 1
+pub const ACTION_INC: i32 = 2
+pub const ACTION_RESET: i32 = 3
+
+pub struct CounterGlassApp {
+    pub count: i64,
+    pub step: i64,
+    pub light_theme: bool,
+    pub card: vitro_basic_glass.surface.GlassSurfaceState,
+    pub btn_dec: vitro_basic_glass.button.GlassButtonState,
+    pub btn_inc: vitro_basic_glass.button.GlassButtonState,
+    pub btn_reset: vitro_basic_glass.button.GlassButtonState,
+    pub toggle_step10: vitro_basic_glass.toggle.GlassToggleState,
+}
+
+pub fn step_for_mode(step_x10: bool) -> i64 {
+    if step_x10 { 10 } else { 1 }
+}
+
+pub fn apply_counter_action(count: i64, step: i64, action: i32) -> i64 {
+    if action == ACTION_DEC {
+        count - step
+    } else if action == ACTION_INC {
+        count + step
+    } else if action == ACTION_RESET {
+        0
+    } else {
+        count
+    }
+}
+
+pub fn compute_percentiles(samples: [f32]) -> (f32, f32) {
+    if samples.len() == 0 {
+        return (0.0, 0.0)
+    }
+    let sorted: Vec<f32> = samples.to_vec()
+    let n = sorted.len()
+    for i in 1..n {
+        let key = sorted[i]
+        let j = i
+        while j > 0 && sorted[j - 1] > key {
+            sorted[j] = sorted[j - 1]
+            j -= 1
+        }
+        sorted[j] = key
+    }
+    let p50 = sorted[n / 2]
+    let p95_idx = (n * 95) / 100
+    let p95 = sorted[if p95_idx < n { p95_idx } else { n - 1 }]
+    (p50, p95)
+}
+
+fn counter_glass_env(light_theme: bool) -> vitro_basic_glass.material.GlassAppearanceEnv {
+    if light_theme {
+        vitro_basic_glass.material.light_glass_env()
+    } else {
+        vitro_basic_glass.material.dark_glass_env()
+    }
+}
+
+fn card_layout(win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
+    let cw: f32 = 420.0
+    let ch: f32 = 300.0
+    let cx = (win_w - cw) * 0.5
+    let cy = (win_h - ch) * 0.5
+    (cx, cy, cw, ch)
+}
+
+fn sync_button_pos(mut btn: vitro_basic_glass.button.GlassButtonState, cx: f32, cy: f32) {
+    btn.core.cx = cx
+    btn.core.cy = cy
+    btn.core.pos_spring.x.value = cx
+    btn.core.pos_spring.x.target = cx
+    btn.core.pos_spring.x.velocity = 0.0
+    btn.core.pos_spring.y.value = cy
+    btn.core.pos_spring.y.target = cy
+    btn.core.pos_spring.y.velocity = 0.0
+}
+
+pub fn counter_glass_app_new(win_w: f32, win_h: f32, light_theme: bool) -> CounterGlassApp {
+    let (x, y, w, h) = card_layout(win_w, win_h)
+    let mid_x = x + w * 0.5
+    let btn_y = y + 188.0
+
+    let card = vitro_basic_glass.surface.surface_new(
+        "counter_card",
+        "Vitro Counter",
+        "Liquid Glass Pipeline Perf Proof",
+        x,
+        y,
+        w,
+        h,
+        18.0,
+        vitro_basic_glass.surface.SURFACE_REGULAR,
+        false,
+    )
+
+    let btn_dec = vitro_basic_glass.button.button_new(
+        "btn_dec",
+        "-",
+        0,
+        mid_x - 116.0,
+        btn_y,
+        96.0,
+        0,
+        2,
+        1,
+        false,
+        false,
+        0,
+        0.0,
+    )
+
+    let btn_inc = vitro_basic_glass.button.button_new(
+        "btn_inc",
+        "+",
+        0,
+        mid_x,
+        btn_y,
+        96.0,
+        2,
+        2,
+        1,
+        false,
+        false,
+        0,
+        0.0,
+    )
+
+    let btn_reset = vitro_basic_glass.button.button_new(
+        "btn_reset",
+        "Reset",
+        0,
+        mid_x + 116.0,
+        btn_y,
+        96.0,
+        3,
+        2,
+        1,
+        false,
+        false,
+        0,
+        0.0,
+    )
+
+    let toggle_step10 = vitro_basic_glass.toggle.toggle_new(
+        "toggle_step10",
+        "Step x10",
+        x + w - 82.0,
+        y + 242.0,
+        false,
+        0,
+        false,
+    )
+
+    CounterGlassApp {
+        count: 0,
+        step: 1,
+        light_theme: light_theme,
+        card: card,
+        btn_dec: btn_dec,
+        btn_inc: btn_inc,
+        btn_reset: btn_reset,
+        toggle_step10: toggle_step10,
+    }
+}
+
+pub fn relayout_counter_glass(mut app: CounterGlassApp, win_w: f32, win_h: f32) {
+    let (x, y, w, h) = card_layout(win_w, win_h)
+    let mid_x = x + w * 0.5
+    let btn_y = y + 188.0
+
+    app.card.core.x = x
+    app.card.core.y = y
+    app.card.core.width = w
+    app.card.core.height = h
+
+    sync_button_pos(mut app.btn_dec, mid_x - 116.0, btn_y)
+    sync_button_pos(mut app.btn_inc, mid_x, btn_y)
+    sync_button_pos(mut app.btn_reset, mid_x + 116.0, btn_y)
+
+    app.toggle_step10.core.x = x + w - 82.0
+    app.toggle_step10.core.y = y + 242.0
+}
+
+fn step_and_draw_counter_glass(
+    mut app: CounterGlassApp,
+    inp: vitro_host.host.VitroInput,
+    mcfg: vitro_basic.meta_core.MotionLensConfig,
+    mut reg: vitro_basic.registry.SceneRegistry,
+) -> bool needs { vitro_host.host.VitroHost } {
+    let win_w = inp.window_width.to_f32()
+    let win_h = inp.window_height.to_f32()
+    let theme_changed = false
+
+    // Keyboard shortcuts: + / Up / Right / Space increment, - / Down / Left decrement,
+    // R / 0 reset, T toggles Dark/Light theme.
+    let key_action = ACTION_NONE
+    if inp.key_up != 0 || inp.key_right != 0 || inp.key_activate != 0 {
+        key_action = ACTION_INC
+    } else if inp.key_down != 0 || inp.key_left != 0 {
+        key_action = ACTION_DEC
+    } else if inp.key_reset != 0 {
+        key_action = ACTION_RESET
+    } else if inp.char_count > 0 {
+        let ch = inp.char_0
+        if ch == 43 || ch == 61 {
+            key_action = ACTION_INC
+        } else if ch == 45 {
+            key_action = ACTION_DEC
+        } else if ch == 114 || ch == 82 || ch == 48 {
+            key_action = ACTION_RESET
+        } else if ch == 116 || ch == 84 {
+            app.light_theme = !app.light_theme
+            theme_changed = true
+        }
+    }
+
+    let env = counter_glass_env(app.light_theme)
+    let gcfg = vitro_basic_glass.material.default_glass_config()
+
+    let _ = vitro_basic_glass.surface.update_surface_with_env(mut app.card, inp, false, mcfg, env)
+
+    let (dec_clicked, _) = vitro_basic_glass.button.update_button_twin(mut app.btn_dec, inp, false, 0.0, 0.0, mcfg, env)
+    let (inc_clicked, _) = vitro_basic_glass.button.update_button_twin(mut app.btn_inc, inp, dec_clicked, 0.0, 0.0, mcfg, env)
+    let (rst_clicked, _) = vitro_basic_glass.button.update_button_twin(mut app.btn_reset, inp, dec_clicked || inc_clicked, 0.0, 0.0, mcfg, env)
+
+    vitro_basic_glass.toggle.toggle_set_appearance_env(mut app.toggle_step10, env)
+    let (toggle_changed, _) = vitro_basic_glass.toggle.update_toggle(
+        mut app.toggle_step10,
+        inp,
+        dec_clicked || inc_clicked || rst_clicked,
+        0.0,
+        mcfg,
+    )
+    if toggle_changed {
+        app.step = step_for_mode(app.toggle_step10.core.value)
+    }
+
+    if dec_clicked {
+        app.count = apply_counter_action(app.count, app.step, ACTION_DEC)
+    }
+    if inc_clicked {
+        app.count = apply_counter_action(app.count, app.step, ACTION_INC)
+    }
+    if rst_clicked {
+        app.count = apply_counter_action(app.count, app.step, ACTION_RESET)
+    }
+    if key_action != ACTION_NONE {
+        app.count = apply_counter_action(app.count, app.step, key_action)
+    }
+
+    // Draw Liquid Glass UI (emits Glass pills through Kawase blur + SDF refraction pipeline)
+    vitro_host.host.VitroHost.clear_ui()
+    reg.nodes.clear()
+
+    vitro_basic_glass.surface.draw_surface_with_env(app.card, mcfg, mut reg, env)
+
+    let ink_r: f32 = if app.light_theme { 0.08 } else { 0.96 }
+    let ink_g: f32 = if app.light_theme { 0.09 } else { 0.97 }
+    let ink_b: f32 = if app.light_theme { 0.11 } else { 0.99 }
+    let sub_a: f32 = if app.light_theme { 0.58 } else { 0.62 }
+
+    let x = app.card.core.x
+    let y = app.card.core.y
+    let w = app.card.core.width
+
+    // Large numeric counter readout
+    let count_str = "${app.count}"
+    vitro_basic.text.draw_label_centered(x, y + 76.0, w, 64.0, 0, 3.0, count_str, ink_r, ink_g, ink_b, 1.0)
+
+    // Step indicator
+    let step_label = "Step: ${app.step}"
+    vitro_basic.text.draw_label_centered(x, y + 136.0, w, 24.0, 0, 0.90, step_label, ink_r, ink_g, ink_b, sub_a)
+
+    // Controls (Liquid Glass twins)
+    vitro_basic_glass.button.draw_button_twin(app.btn_dec, gcfg, mcfg, mut reg, win_w, env, inp.mouse_x, inp.mouse_y, false, 0.14, 0.52, 1.00, true)
+    vitro_basic_glass.button.draw_button_twin(app.btn_inc, gcfg, mcfg, mut reg, win_w, env, inp.mouse_x, inp.mouse_y, false, 0.14, 0.52, 1.00, true)
+    vitro_basic_glass.button.draw_button_twin(app.btn_reset, gcfg, mcfg, mut reg, win_w, env, inp.mouse_x, inp.mouse_y, false, 0.14, 0.52, 1.00, true)
+    vitro_basic_glass.toggle.draw_toggle(app.toggle_step10, gcfg, mcfg, mut reg, x + 28.0)
+
+    // Static footer hint (never mutates per frame so idle stays at 0% GPU)
+    vitro_basic.text.draw_label_centered(
+        0.0,
+        win_h - 34.0,
+        win_w,
+        24.0,
+        0,
+        0.82,
+        "Keys: +/- adjust | R reset | T theme | S shot | Esc quit",
+        ink_r,
+        ink_g,
+        ink_b,
+        sub_a,
+    )
+
+    theme_changed
+}
+
+fn run_headless_perf_proof(out_dir: str, bench_frames: i64, light_theme: bool) -> u8 needs { vitro_host.host.VitroHost, std.sys.Host } fails { std.sys.IoError } {
+    let w: i32 = 1280
+    let h: i32 = 720
+    let rc = vitro_host.host.VitroHost.init(w, h, 1)
+    if rc != 0 {
+        std.sys.Stdio.eprintln("[vitro_counter_glass] Headless init failed: ${rc}")
+        return 1
+    }
+
+    vitro_host.host.VitroHost.set_wallpaper(if light_theme { 2 } else { 3 })
+
+    let mcfg = vitro_basic.meta_core.preset_motion_balanced()
+    let reg = vitro_basic.registry.registry_new()
+    let app = counter_glass_app_new(w.to_f32(), h.to_f32(), light_theme)
+
+    let inp = vitro_host.host.empty_input()
+    inp.window_width = w
+    inp.window_height = h
+    inp.dt_sec = 0.01667
+    let stats = vitro_host.host.empty_stats()
+
+    // 1. Initial full frame (triggers scene + 4-pass Kawase blur + Glass SDF composite)
+    let _ = step_and_draw_counter_glass(mut app, inp, mcfg, mut reg)
+    vitro_host.host.VitroHost.render_frame(1, mut stats)
+
+    // Profile passes right after full frame for direct GPU comparison against Solid counter
+    let blit_ms: f32 = 0.0
+    let glass_ms: f32 = 0.0
+    let ui_ms: f32 = 0.0
+    let glyph_ms: f32 = 0.0
+    vitro_host.host.VitroHost.profile_passes(mut blit_ms, mut glass_ms, mut ui_ms, mut glyph_ms)
+
+    // 2. Idle / cached frames benchmark (scene_dirty = 0, no input changes)
+    let n_frames = if bench_frames > 1 { bench_frames } else { 2 }
+    let idle_samples: Vec<f32> = []
+    let idle_skips: i32 = 0
+    for _i in 0..n_frames {
+        let _ = step_and_draw_counter_glass(mut app, inp, mcfg, mut reg)
+        vitro_host.host.VitroHost.render_frame(0, mut stats)
+        if stats.scene_rebuilt < 0 { idle_skips += 1 }
+        idle_samples.push(stats.cpu_ms)
+    }
+    let (idle_p50, idle_p95) = compute_percentiles(idle_samples.view_of())
+
+    // 3. Interactive click benchmark: click "+" button repeatedly
+    let click_samples: Vec<f32> = []
+    let partial_hits: i32 = 0
+    let click_inp = vitro_host.host.empty_input()
+    click_inp.window_width = w
+    click_inp.window_height = h
+    click_inp.dt_sec = 0.01667
+    click_inp.mouse_x = app.btn_inc.core.cx
+    click_inp.mouse_y = app.btn_inc.core.cy
+
+    for i in 0..n_frames {
+        if i % 2 == 0 {
+            click_inp.mouse_down = 1
+            click_inp.mouse_just_pressed = 1
+            click_inp.mouse_just_released = 0
+        } else {
+            click_inp.mouse_down = 0
+            click_inp.mouse_just_pressed = 0
+            click_inp.mouse_just_released = 1
+        }
+        let _ = step_and_draw_counter_glass(mut app, click_inp, mcfg, mut reg)
+        vitro_host.host.VitroHost.render_frame(0, mut stats)
+        if stats.scene_rebuilt == 2 { partial_hits += 1 }
+        click_samples.push(stats.cpu_ms)
+    }
+    let (click_p50, click_p95) = compute_percentiles(click_samples.view_of())
+
+    if out_dir.len() > 0 {
+        std.sys.Fs.make_dir_all(out_dir.clone())?
+        let shot_path = "${out_dir}/counter_glass.png"
+        let src = vitro_host.host.save_screenshot(shot_path.clone())
+        if src != 0 {
+            std.sys.Stdio.eprintln("[vitro_counter_glass] PNG save failed: ${src}")
+            vitro_host.host.VitroHost.shutdown()
+            return 2
+        }
+        let (vrc, vw, vh) = vitro_host.host.verify_screenshot(shot_path.clone())
+        if vrc != 0 {
+            std.sys.Stdio.eprintln("[vitro_counter_glass] PNG verify failed: ${vrc}")
+            vitro_host.host.VitroHost.shutdown()
+            return 3
+        }
+        std.sys.Stdio.eprintln("[vitro_counter_glass] snapshot=${shot_path} (${vw}x${vh})")
+    }
+
+    let bname = vitro_host.host.backend_id_name(stats.backend_id)
+    std.sys.Stdio.eprintln(
+        "[vitro_counter_glass] variant=glass backend=${stats.backend_id} (${bname}) nodes=${reg.nodes.len()} count=${app.count} blit_ms=${blit_ms} glass_ms=${glass_ms} ui_ms=${ui_ms} glyph_ms=${glyph_ms} idle_p50_ms=${idle_p50} idle_p95_ms=${idle_p95} idle_skips=${idle_skips}/${n_frames} click_p50_ms=${click_p50} click_p95_ms=${click_p95} partial_hits=${partial_hits}/${n_frames}",
+    )
+
+    vitro_host.host.VitroHost.shutdown()
+    0
+}
+
+fn run_interactive(light_theme: bool) -> u8 needs { vitro_host.host.VitroHost, std.sys.Host } fails { std.sys.IoError } {
+    let win_w: i32 = 800
+    let win_h: i32 = 520
+    let rc = vitro_host.host.VitroHost.init(win_w, win_h, 0)
+    if rc != 0 {
+        std.sys.Stdio.eprintln("[vitro_counter_glass] Interactive init failed: ${rc}")
+        return 1
+    }
+
+    vitro_host.host.VitroHost.set_wallpaper(if light_theme { 2 } else { 3 })
+
+    let mcfg = vitro_basic.meta_core.preset_motion_balanced()
+    let reg = vitro_basic.registry.registry_new()
+    let app = counter_glass_app_new(win_w.to_f32(), win_h.to_f32(), light_theme)
+
+    let inp = vitro_host.host.empty_input()
+    let stats = vitro_host.host.empty_stats()
+    let scene_dirty: i32 = 1
+    let shot_idx: i32 = 0
+
+    while true {
+        vitro_host.host.VitroHost.poll_input(mut inp)
+        if inp.should_close != 0 || inp.key_escape != 0 {
+            break
+        }
+        if inp.resized != 0 {
+            relayout_counter_glass(mut app, inp.window_width.to_f32(), inp.window_height.to_f32())
+            scene_dirty = 1
+        }
+
+        let theme_changed = step_and_draw_counter_glass(mut app, inp, mcfg, mut reg)
+        if theme_changed {
+            vitro_host.host.VitroHost.set_wallpaper(if app.light_theme { 2 } else { 3 })
+            scene_dirty = 1
+        }
+
+        vitro_host.host.VitroHost.render_frame(scene_dirty, mut stats)
+        scene_dirty = 0
+
+        if inp.key_screenshot != 0 {
+            shot_idx += 1
+            let path = "counter_glass_shot_${shot_idx}.png"
+            let _ = vitro_host.host.save_screenshot(path)
+        }
+    }
+
+    vitro_host.host.VitroHost.shutdown()
+    0
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        provide { vitro_host.host.VitroHost } {
+            let args = std.os.args()
+            let headless = false
+            let out_dir = ""
+            let backend_mode: i32 = vitro_host.host.BACKEND_AUTO
+            let bench_frames: i64 = 30
+            let light_theme = false
+
+            for i in 0..args.len() {
+                if args[i] == "--headless" { headless = true }
+                if args[i] == "--out" && i + 1 < args.len() { out_dir = args[i + 1] }
+                if args[i] == "--fast" { bench_frames = 5 }
+                if args[i] == "--light" { light_theme = true }
+                if args[i] == "--backend" && i + 1 < args.len() {
+                    backend_mode = vitro_host.host.parse_backend_mode(args[i + 1])
+                }
+            }
+
+            vitro_host.host.VitroHost.set_backend(backend_mode)
+            if headless {
+                return run_headless_perf_proof(out_dir, bench_frames, light_theme)?
+            }
+            run_interactive(light_theme)?
+        }
+    }
+}
+
+// ============================================================================
+// Unit Tests (Blood VM: `blood test --engine vm`)
+// ============================================================================
+
+test "counter_glass_step_and_actions" {
+    assert step_for_mode(false) == 1
+    assert step_for_mode(true) == 10
+    assert apply_counter_action(0, 1, ACTION_INC) == 1
+    assert apply_counter_action(1, 10, ACTION_INC) == 11
+    assert apply_counter_action(11, 10, ACTION_DEC) == 1
+    assert apply_counter_action(42, 1, ACTION_RESET) == 0
+    assert apply_counter_action(7, 1, ACTION_NONE) == 7
+}
+
+test "counter_glass_app_init_and_relayout" {
+    let app = counter_glass_app_new(1280.0, 720.0, false)
+    assert app.count == 0
+    assert app.step == 1
+    assert !app.light_theme
+    assert app.card.core.width == 420.0
+    assert app.card.core.height == 300.0
+    assert app.btn_inc.core.cx == 640.0
+
+    relayout_counter_glass(mut app, 800.0, 520.0)
+    assert app.btn_inc.core.cx == 400.0
+    assert app.btn_dec.core.cx == 284.0
+    assert app.btn_reset.core.cx == 516.0
+}
+
+test "counter_glass_percentiles" {
+    let samples: Vec<f32> = [5.0, 1.0, 3.0, 4.0, 2.0]
+    let (p50, p95) = compute_percentiles(samples.view_of())
+    assert p50 == 3.0
+    assert p95 == 5.0
+}
+
+test "counter_glass_backend_mode_parsing" {
+    assert vitro_host.host.parse_backend_mode("d3d12") == vitro_host.host.BACKEND_D3D12
+    assert vitro_host.host.parse_backend_mode("dx12") == vitro_host.host.BACKEND_D3D12
+    assert vitro_host.host.parse_backend_mode("directx") == vitro_host.host.BACKEND_D3D12
+    assert vitro_host.host.parse_backend_mode("vulkan") == vitro_host.host.BACKEND_VULKAN
+    assert vitro_host.host.parse_backend_mode("vk") == vitro_host.host.BACKEND_VULKAN
+    assert vitro_host.host.parse_backend_mode("auto") == vitro_host.host.BACKEND_AUTO
+    assert vitro_host.host.backend_id_name(1) == "D3D12"
+    assert vitro_host.host.backend_id_name(2) == "Vulkan"
+}
