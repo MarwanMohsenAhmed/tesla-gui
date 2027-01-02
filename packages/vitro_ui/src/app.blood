@@ -1,0 +1,414 @@
+namespace vitro_ui.app
+
+// Builder-chain App shell & per-frame context (`Frame`) over vitro_host + vitro_ui (Neon brief 101).
+// Eliminates manual host init/poll/clear/render/shutdown boilerplate while keeping full access
+// to `frame.input`, `frame.render_cfg`, `frame.mcfg`, `frame.glass_cfg`, and `frame.registry`
+// as an escape hatch.
+
+pub struct Frame {
+    pub input: vitro_host.host.VitroInput,
+    pub render_cfg: vitro_host.render_config.RenderConfig,
+    pub surface_mode: vitro_ui.mode.SurfaceMode,
+    pub light_theme: bool,
+    pub mcfg: vitro_basic.meta_core.MotionLensConfig,
+    pub glass_cfg: vitro_basic_glass.material.GlassSurfaceConfig,
+    pub registry: vitro_basic.registry.SceneRegistry,
+    pub events: vitro_ui.events.UiEvents,
+    pub ui_consumed: bool,
+    pub theme_changed: bool,
+    pub mode_changed: bool,
+    pub fps_changed: bool,
+    pub should_quit: bool,
+    pub request_redraw: bool,
+    pub frame_index: i64,
+}
+
+pub fn Frame.new(
+    render_cfg: vitro_host.render_config.RenderConfig,
+    light_theme: bool,
+) -> Frame {
+    let norm = render_cfg
+    norm.render_mode = vitro_host.render_config.normalize_render_mode(render_cfg.render_mode)
+    norm.fps_cap = vitro_host.render_config.normalize_fps_cap(render_cfg.fps_cap)
+    let sm = vitro_ui.mode.surface_mode_for_render_mode(norm.render_mode)
+    Frame {
+        input: vitro_host.host.empty_input(),
+        render_cfg: norm,
+        surface_mode: sm,
+        light_theme: light_theme,
+        mcfg: vitro_basic.meta_core.preset_motion_balanced(),
+        glass_cfg: vitro_basic_glass.material.default_glass_config(),
+        registry: vitro_basic.registry.registry_new(),
+        events: vitro_ui.events.UiEvents.new(),
+        ui_consumed: false,
+        theme_changed: false,
+        mode_changed: false,
+        fps_changed: false,
+        should_quit: false,
+        request_redraw: false,
+        frame_index: 0,
+    }
+}
+
+pub fn Frame.begin(mut f: Frame, inp: vitro_host.host.VitroInput) {
+    f.input = inp
+    f.events.clear()
+    f.ui_consumed = false
+    f.theme_changed = false
+    f.mode_changed = false
+    f.fps_changed = false
+    f.request_redraw = false
+    f.frame_index += 1
+
+    let hk = vitro_host.render_config.apply_user_hotkeys(mut f.render_cfg, inp)
+    if hk.mode_changed {
+        f.surface_mode = vitro_ui.mode.surface_mode_for_render_mode(f.render_cfg.render_mode)
+        f.mode_changed = true
+    }
+    if hk.fps_changed {
+        f.fps_changed = true
+    }
+}
+
+pub fn Frame.begin_draw(mut f: Frame) needs { vitro_host.host.VitroHost } {
+    vitro_host.host.VitroHost.clear_ui()
+    f.registry.nodes.clear()
+}
+
+pub fn Frame.width(f: Frame) -> f32 {
+    f.input.window_width.to_f32()
+}
+
+pub fn Frame.height(f: Frame) -> f32 {
+    f.input.window_height.to_f32()
+}
+
+pub fn Frame.resized(f: Frame) -> bool {
+    f.input.resized != 0
+}
+
+pub fn Frame.is_glass(f: Frame) -> bool {
+    vitro_ui.mode.is_glass(f.surface_mode)
+}
+
+pub fn Frame.is_solid(f: Frame) -> bool {
+    vitro_ui.mode.is_solid(f.surface_mode)
+}
+
+pub fn Frame.mode(f: Frame) -> vitro_ui.mode.SurfaceMode {
+    f.surface_mode
+}
+
+pub fn Frame.set_mode(mut f: Frame, next_mode: vitro_ui.mode.SurfaceMode) {
+    if f.surface_mode.value != next_mode.value {
+        f.surface_mode = next_mode
+        f.render_cfg.render_mode = vitro_ui.mode.render_mode_for_surface_mode(next_mode)
+        f.mode_changed = true
+    }
+}
+
+pub fn Frame.toggle_theme(mut f: Frame) {
+    f.light_theme = !f.light_theme
+    f.theme_changed = true
+}
+
+pub fn Frame.set_light_theme(mut f: Frame, light: bool) {
+    if f.light_theme != light {
+        f.light_theme = light
+        f.theme_changed = true
+    }
+}
+
+pub fn Frame.solid_env(f: Frame) -> vitro_solid.solid_material.SolidAppearanceEnv {
+    if f.light_theme {
+        vitro_solid.solid_material.light_solid_env()
+    } else {
+        vitro_solid.solid_material.dark_solid_env()
+    }
+}
+
+pub fn Frame.glass_env(f: Frame) -> vitro_basic_glass.material.GlassAppearanceEnv {
+    if f.light_theme {
+        vitro_basic_glass.material.light_glass_env()
+    } else {
+        vitro_basic_glass.material.dark_glass_env()
+    }
+}
+
+pub fn Frame.ink_rgb(f: Frame) -> (f32, f32, f32) {
+    if f.light_theme {
+        (0.08, 0.09, 0.11)
+    } else {
+        (0.96, 0.97, 0.99)
+    }
+}
+
+pub fn Frame.sub_alpha(f: Frame) -> f32 {
+    if f.light_theme { 0.58 } else { 0.62 }
+}
+
+pub fn Frame.was_clicked(f: Frame, id: str) -> bool {
+    f.events.clicked(id)
+}
+
+pub fn Frame.was_changed(f: Frame, id: str) -> bool {
+    f.events.changed(id)
+}
+
+pub fn Frame.quit(mut f: Frame) {
+    f.should_quit = true
+}
+
+pub fn Frame.mark_dirty(mut f: Frame) {
+    f.request_redraw = true
+}
+
+pub fn Frame.draw_text_centered(
+    f: Frame,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    scale: f32,
+    text: str,
+    alpha: f32,
+) needs { vitro_host.host.VitroHost } {
+    let (r, g, b) = f.ink_rgb()
+    vitro_basic.text.draw_label_centered(x, y, w, h, 0, scale, text, r, g, b, alpha)
+}
+
+// --- Builder-Chain App Shell ---
+
+pub struct App {
+    pub title: str,
+    pub width: i32,
+    pub height: i32,
+    pub light_theme: bool,
+    pub render_cfg: vitro_host.render_config.RenderConfig,
+    pub config_path: str,
+    pub screenshot_prefix: str,
+    pub measure_name: str,
+    pub frame: Frame,
+}
+
+pub fn App.new(title: str) -> App {
+    let cfg = vitro_host.render_config.default_solid_config()
+    let frame = Frame.new(cfg, false)
+    App {
+        title: title.clone(),
+        width: 800,
+        height: 520,
+        light_theme: false,
+        render_cfg: cfg,
+        config_path: vitro_host.render_config.DEFAULT_CONFIG_FILENAME,
+        screenshot_prefix: "vitro",
+        measure_name: "vitro_app",
+        frame: frame,
+    }
+}
+
+pub fn App.size(move a: App, w: i32, h: i32) -> App {
+    a.width = w
+    a.height = h
+    a
+}
+
+pub fn App.width(move a: App, w: i32) -> App {
+    a.width = w
+    a
+}
+
+pub fn App.height(move a: App, h: i32) -> App {
+    a.height = h
+    a
+}
+
+pub fn App.solid(move a: App) -> App {
+    a.render_cfg.render_mode = vitro_host.host.RENDER_MODE_SOLID
+    a.frame.render_cfg.render_mode = vitro_host.host.RENDER_MODE_SOLID
+    a.frame.surface_mode = vitro_ui.mode.solid()
+    a
+}
+
+pub fn App.glass(move a: App) -> App {
+    a.render_cfg.render_mode = vitro_host.host.RENDER_MODE_GLASS
+    a.frame.render_cfg.render_mode = vitro_host.host.RENDER_MODE_GLASS
+    a.frame.surface_mode = vitro_ui.mode.glass()
+    a
+}
+
+pub fn App.mode(move a: App, m: vitro_ui.mode.SurfaceMode) -> App {
+    if vitro_ui.mode.is_glass(m) {
+        a.glass()
+    } else {
+        a.solid()
+    }
+}
+
+pub fn App.fps(move a: App, fps_cap: i32) -> App {
+    let norm = vitro_host.render_config.normalize_fps_cap(fps_cap)
+    a.render_cfg.fps_cap = norm
+    a.frame.render_cfg.fps_cap = norm
+    a
+}
+
+pub fn App.config(move a: App, cfg: vitro_host.render_config.RenderConfig) -> App {
+    let norm = cfg
+    norm.render_mode = vitro_host.render_config.normalize_render_mode(cfg.render_mode)
+    norm.fps_cap = vitro_host.render_config.normalize_fps_cap(cfg.fps_cap)
+    a.render_cfg = norm
+    a.frame.render_cfg = norm
+    a.frame.surface_mode = vitro_ui.mode.surface_mode_for_render_mode(norm.render_mode)
+    a
+}
+
+pub fn App.config_path(move a: App, path: str) -> App {
+    a.config_path = path.clone()
+    a
+}
+
+pub fn App.light(move a: App, enabled: bool) -> App {
+    a.light_theme = enabled
+    a.frame.light_theme = enabled
+    a
+}
+
+pub fn App.dark(move a: App) -> App {
+    a.light(false)
+}
+
+pub fn App.screenshot_prefix(move a: App, prefix: str) -> App {
+    a.screenshot_prefix = prefix.clone()
+    a
+}
+
+pub fn App.measure_name(move a: App, name: str) -> App {
+    a.measure_name = name.clone()
+    a
+}
+
+pub fn App.is_glass(a: App) -> bool {
+    a.frame.is_glass()
+}
+
+pub fn App.is_solid(a: App) -> bool {
+    a.frame.is_solid()
+}
+
+pub fn App.step(mut a: App, inp: vitro_host.host.VitroInput) {
+    a.frame.begin(inp)
+}
+
+// Interactive application loop with automatic host lifecycle, wallpaper sync,
+// solid/glass + FPS hotkey handling, MeasureHook reporting, and screenshot capture.
+pub fn App.run(
+    mut a: App,
+    on_frame: (mut Frame) -> (),
+) -> u8 needs { vitro_host.host.VitroHost, std.sys.Host } {
+    vitro_host.render_config.apply_to_host(a.frame.render_cfg)
+    let rc = vitro_host.host.VitroHost.init(a.width, a.height, 0)
+    if rc != 0 {
+        std.sys.Stdio.eprintln("[${a.measure_name}] Interactive init failed: ${rc}")
+        return 1
+    }
+
+    vitro_host.host.VitroHost.set_wallpaper(if a.frame.light_theme { 2 } else { 3 })
+    let hook = vitro_host.render_config.measure_hook_new(a.frame.render_cfg)
+    let inp = vitro_host.host.empty_input()
+    let stats = vitro_host.host.empty_stats()
+    let scene_dirty: i32 = 1
+    let shot_idx: i32 = 0
+
+    while true {
+        vitro_host.host.VitroHost.poll_input(mut inp)
+        if inp.should_close != 0 || inp.key_escape != 0 {
+            break
+        }
+
+        a.frame.begin(inp)
+        if a.frame.resized() {
+            scene_dirty = 1
+        }
+
+        on_frame(mut a.frame)
+
+        if a.frame.should_quit {
+            break
+        }
+        if a.frame.request_redraw {
+            scene_dirty = 1
+        }
+        if a.frame.theme_changed {
+            vitro_host.host.VitroHost.set_wallpaper(if a.frame.light_theme { 2 } else { 3 })
+            scene_dirty = 1
+        }
+        if a.frame.mode_changed || a.frame.fps_changed {
+            if hook.frames_total > 0 {
+                let seg = vitro_host.render_config.measure_summarize(hook)
+                let vname = vitro_host.render_config.render_mode_name(seg.render_mode)
+                std.sys.Stdio.eprintln(vitro_host.render_config.format_measure_line(
+                    a.measure_name, vname, stats.backend_id, a.frame.registry.nodes.len().to_i64(), 0, seg,
+                ))
+            }
+            vitro_host.render_config.apply_to_host(a.frame.render_cfg)
+            if a.config_path.len() > 0 {
+                let _ = vitro_host.render_config.save_config_file(a.frame.render_cfg, a.config_path)
+            }
+            hook = vitro_host.render_config.measure_hook_new(a.frame.render_cfg)
+            scene_dirty = 1
+        }
+
+        vitro_host.host.VitroHost.render_frame(scene_dirty, mut stats)
+        vitro_host.render_config.measure_record_frame(mut hook, stats)
+        scene_dirty = 0
+
+        if inp.key_screenshot != 0 {
+            shot_idx += 1
+            let rname = vitro_host.render_config.render_mode_name(a.frame.render_cfg.render_mode)
+            let path = "${a.screenshot_prefix}_${rname}_shot_${shot_idx}.png"
+            let _ = vitro_host.host.save_screenshot(path)
+        }
+    }
+
+    if hook.frames_total > 0 {
+        let final_sum = vitro_host.render_config.measure_summarize(hook)
+        let vname = vitro_host.render_config.render_mode_name(final_sum.render_mode)
+        std.sys.Stdio.eprintln(vitro_host.render_config.format_measure_line(
+            a.measure_name, vname, stats.backend_id, a.frame.registry.nodes.len().to_i64(), 0, final_sum,
+        ))
+    }
+
+    vitro_host.host.VitroHost.shutdown()
+    0
+}
+
+test "app_builder_defaults_and_mode_chain" {
+    let a = App.new("Demo")
+        .size(1024, 640)
+        .glass()
+        .fps(vitro_host.host.FPS_CAP_30)
+        .light(true)
+        .config_path("custom.cfg")
+
+    assert a.title == "Demo"
+    assert a.width == 1024
+    assert a.height == 640
+    assert a.is_glass()
+    assert a.frame.light_theme
+    assert a.frame.render_cfg.fps_cap == 30
+    assert a.config_path == "custom.cfg"
+
+    let b = a.solid().dark()
+    assert b.is_solid()
+    assert !b.frame.light_theme
+
+    let inp = vitro_host.host.empty_input()
+    inp.window_width = 1024
+    inp.window_height = 640
+    inp.key_cycle_render_mode = 1
+    b.step(inp)
+    assert b.frame.mode_changed
+    assert b.is_glass()
+    assert b.frame.width() == 1024.0
+    assert b.frame.height() == 640.0
+}

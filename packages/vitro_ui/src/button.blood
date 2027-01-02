@@ -6,6 +6,28 @@ pub struct UiButton {
     pub glass: vitro_basic_glass.button.GlassButtonState,
 }
 
+fn sync_button_pos_both(mut u: UiButton, cx: f32, cy: f32) {
+    u.solid.core.cx = cx
+    u.solid.core.cy = cy
+    u.solid.core.pos_spring.x.value = cx
+    u.solid.core.pos_spring.x.target = cx
+    u.solid.core.pos_spring.x.velocity = 0.0
+    u.solid.core.pos_spring.y.value = cy
+    u.solid.core.pos_spring.y.target = cy
+    u.solid.core.pos_spring.y.velocity = 0.0
+
+    u.glass.core.cx = cx
+    u.glass.core.cy = cy
+    u.glass.core.pos_spring.x.value = cx
+    u.glass.core.pos_spring.x.target = cx
+    u.glass.core.pos_spring.x.velocity = 0.0
+    u.glass.core.pos_spring.y.value = cy
+    u.glass.core.pos_spring.y.target = cy
+    u.glass.core.pos_spring.y.velocity = 0.0
+}
+
+// --- Classic Procedural Facade (Preserved for Backward Compatibility) ---
+
 pub fn button_solid(
     id: str,
     label: str,
@@ -23,7 +45,7 @@ pub fn button_solid(
         id.clone(), label.clone(), icon_kind, cx, cy, width, variant, size, content_mode, disabled, loading, false,
     )
     let g = vitro_basic_glass.button.button_new(
-        id, label, icon_kind, cx, cy, width, variant, size, content_mode, disabled, loading, 0, 0.0,
+        id.clone(), label.clone(), icon_kind, cx, cy, width, variant, size, content_mode, disabled, loading, 0, 0.0,
     )
     UiButton { mode: vitro_ui.mode.solid(), solid: s, glass: g }
 }
@@ -107,4 +129,261 @@ pub fn button_draw(
     } else {
         vitro_solid.solid_button.draw_solid_button(u.solid, mcfg, mut reg, win_w)
     }
+}
+
+// --- Builder-Chain API (Neon brief 101) ---
+
+// Smart defaults: Solid mode, large 44px hit target (size=2), text content_mode=1,
+// default variant=0, width=120.0, centered at (0, 0).
+pub fn UiButton.new(label: str) -> UiButton {
+    button_solid(
+        label.clone(),
+        label.clone(),
+        0,
+        0.0,
+        0.0,
+        120.0,
+        vitro_solid.solid_material.SOLID_BTN_DEFAULT,
+        2,
+        1,
+        false,
+        false,
+    )
+}
+
+pub fn UiButton.id(move u: UiButton, id: str) -> UiButton {
+    u.solid.core.id = id.clone()
+    u.glass.core.id = id.clone()
+    u
+}
+
+pub fn UiButton.label(move u: UiButton, label: str) -> UiButton {
+    u.solid.core.label = label.clone()
+    u.glass.core.label = label.clone()
+    u
+}
+
+pub fn UiButton.solid(move u: UiButton) -> UiButton {
+    button_set_mode(mut u, vitro_ui.mode.solid())
+    u
+}
+
+pub fn UiButton.glass(move u: UiButton) -> UiButton {
+    button_set_mode(mut u, vitro_ui.mode.glass())
+    u
+}
+
+pub fn UiButton.mode(move u: UiButton, next_mode: vitro_ui.mode.SurfaceMode) -> UiButton {
+    button_set_mode(mut u, next_mode)
+    u
+}
+
+pub fn UiButton.width(move u: UiButton, w: f32) -> UiButton {
+    u.solid.core.width = w
+    u.glass.core.width = w
+    u
+}
+
+pub fn UiButton.at(move u: UiButton, cx: f32, cy: f32) -> UiButton {
+    sync_button_pos_both(mut u, cx, cy)
+    u
+}
+
+pub fn UiButton.in_rect(move u: UiButton, r: vitro_basic.layout_core.LayoutRect) -> UiButton {
+    u.solid.core.width = r.w
+    u.glass.core.width = r.w
+    sync_button_pos_both(mut u, r.x + r.w * 0.5, r.y + r.h * 0.5)
+    u
+}
+
+pub fn UiButton.variant(move u: UiButton, v: i32) -> UiButton {
+    u.solid.cfg.variant = v
+    u.glass.cfg.variant = v
+    u
+}
+
+pub fn UiButton.prominent(move u: UiButton) -> UiButton {
+    u.variant(vitro_solid.solid_material.SOLID_BTN_PROMINENT)
+}
+
+pub fn UiButton.destructive(move u: UiButton) -> UiButton {
+    u.variant(vitro_solid.solid_material.SOLID_BTN_DESTRUCTIVE)
+}
+
+pub fn UiButton.borderless(move u: UiButton) -> UiButton {
+    u.variant(vitro_solid.solid_material.SOLID_BTN_BORDERLESS)
+}
+
+pub fn UiButton.size_preset(move u: UiButton, sz: i32) -> UiButton {
+    u.solid.core.size = sz
+    u.glass.core.size = sz
+    u
+}
+
+pub fn UiButton.small(move u: UiButton) -> UiButton { u.size_preset(0) }
+pub fn UiButton.regular(move u: UiButton) -> UiButton { u.size_preset(1) }
+pub fn UiButton.large(move u: UiButton) -> UiButton { u.size_preset(2) }
+
+pub fn UiButton.icon(move u: UiButton, icon_kind: i32) -> UiButton {
+    u.solid.core.icon_kind = icon_kind
+    u.glass.core.icon_kind = icon_kind
+    u
+}
+
+pub fn UiButton.disabled(move u: UiButton, d: bool) -> UiButton {
+    u.solid.core.disabled = d
+    u.glass.core.disabled = d
+    u
+}
+
+pub fn UiButton.loading(move u: UiButton, l: bool) -> UiButton {
+    u.solid.core.loading = l
+    u.glass.core.loading = l
+    u
+}
+
+// --- Runtime Mutation, Layout Placement, Click Events & Core Escape Hatch ---
+
+pub fn UiButton.set_mode(mut u: UiButton, next_mode: vitro_ui.mode.SurfaceMode) {
+    button_set_mode(mut u, next_mode)
+}
+
+pub fn UiButton.set_at(mut u: UiButton, cx: f32, cy: f32) {
+    sync_button_pos_both(mut u, cx, cy)
+}
+
+pub fn UiButton.set_width(mut u: UiButton, w: f32) {
+    u.solid.core.width = w
+    u.glass.core.width = w
+}
+
+pub fn UiButton.place_in(mut u: UiButton, r: vitro_basic.layout_core.LayoutRect) {
+    u.solid.core.width = r.w
+    u.glass.core.width = r.w
+    sync_button_pos_both(mut u, r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+pub fn UiButton.is_glass(u: UiButton) -> bool {
+    vitro_ui.mode.is_glass(u.mode)
+}
+
+pub fn UiButton.is_solid(u: UiButton) -> bool {
+    vitro_ui.mode.is_solid(u.mode)
+}
+
+pub fn UiButton.core(u: UiButton) -> vitro_basic.button_core.ButtonCore {
+    button_core(u)
+}
+
+pub fn UiButton.sync_from_active_core(mut u: UiButton) {
+    if vitro_ui.mode.is_glass(u.mode) {
+        u.solid.core = u.glass.core.clone()
+    } else {
+        u.glass.core = u.solid.core.clone()
+    }
+}
+
+pub fn UiButton.step(mut u: UiButton, mut frame: vitro_ui.app.Frame) -> bool {
+    button_set_mode(mut u, frame.surface_mode)
+    let clicked = false
+    if vitro_ui.mode.is_glass(u.mode) {
+        let env = frame.glass_env()
+        let (c, _) = vitro_basic_glass.button.update_button_twin(
+            mut u.glass, frame.input, frame.ui_consumed, 0.0, 0.0, frame.mcfg, env,
+        )
+        clicked = c
+    } else {
+        let env = frame.solid_env()
+        let (c, _) = vitro_solid.solid_button.update_solid_button_twin(
+            mut u.solid, frame.input, frame.ui_consumed, 0.0, 0.0, frame.mcfg, env,
+        )
+        clicked = c
+    }
+    if clicked {
+        frame.ui_consumed = true
+        let c = button_core(u)
+        frame.events.push_click(c.id, c.cx, c.cy, c.click_count)
+    }
+    clicked
+}
+
+pub fn UiButton.on_click(mut u: UiButton, mut frame: vitro_ui.app.Frame, handler: () -> ()) {
+    if u.step(mut frame) {
+        handler()
+    }
+}
+
+pub fn UiButton.render(u: UiButton, mut frame: vitro_ui.app.Frame) needs { vitro_host.host.VitroHost } {
+    if vitro_ui.mode.is_glass(u.mode) {
+        let env = frame.glass_env()
+        vitro_basic_glass.button.draw_button_twin(
+            u.glass,
+            frame.glass_cfg,
+            frame.mcfg,
+            mut frame.registry,
+            frame.width(),
+            env,
+            frame.input.mouse_x,
+            frame.input.mouse_y,
+            false,
+            0.14,
+            0.52,
+            1.00,
+            true,
+        )
+    } else {
+        let env = frame.solid_env()
+        vitro_solid.solid_button.draw_solid_button_twin(
+            u.solid,
+            frame.mcfg,
+            mut frame.registry,
+            frame.width(),
+            env,
+        )
+    }
+}
+
+test "button_builder_chain_click_events_and_escape_hatch" {
+    let b = UiButton.new("+")
+        .id("btn_inc")
+        .prominent()
+        .width(96.0)
+        .at(640.0, 380.0)
+        .glass()
+
+    assert b.is_glass()
+    assert b.core().id == "btn_inc"
+    assert b.core().label == "+"
+    assert b.core().width == 96.0
+    assert b.core().cx == 640.0
+    assert b.core().cy == 380.0
+    assert b.glass.cfg.variant == vitro_solid.solid_material.SOLID_BTN_PROMINENT
+    assert b.solid.cfg.variant == vitro_solid.solid_material.SOLID_BTN_PROMINENT
+
+    // Core escape hatch: mutate core directly and sync to twin
+    b.glass.core.width = 110.0
+    b.sync_from_active_core()
+    assert b.solid.core.width == 110.0
+
+    // Click event via Frame + on_click closure
+    let frame = vitro_ui.app.Frame.new(vitro_host.render_config.default_glass_config(), false)
+    let inp = vitro_host.host.empty_input()
+    inp.window_width = 1280
+    inp.window_height = 720
+    inp.dt_sec = 0.01667
+    inp.mouse_x = 640.0
+    inp.mouse_y = 380.0
+    inp.mouse_down = 1
+    inp.mouse_just_pressed = 1
+    frame.begin(inp)
+    let _ = b.step(mut frame)
+
+    inp.mouse_down = 0
+    inp.mouse_just_pressed = 0
+    inp.mouse_just_released = 1
+    frame.begin(inp)
+    let hits: i32 = 0
+    b.on_click(mut frame) { hits += 1 }
+    assert hits == 1
+    assert frame.was_clicked("btn_inc")
 }

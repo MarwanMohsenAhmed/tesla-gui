@@ -6,6 +6,8 @@ pub struct UiSurface {
     pub glass: vitro_basic_glass.surface.GlassSurfaceState,
 }
 
+// --- Classic Procedural Facade (Preserved for Backward Compatibility) ---
+
 pub fn surface_solid(
     id: str,
     title: str,
@@ -22,7 +24,7 @@ pub fn surface_solid(
         id.clone(), title.clone(), subtitle.clone(), x, y, width, height, corner_radius, variant, interactive,
     )
     let g = vitro_basic_glass.surface.surface_new(
-        id, title, subtitle, x, y, width, height, corner_radius, variant, interactive,
+        id.clone(), title.clone(), subtitle.clone(), x, y, width, height, corner_radius, variant, interactive,
     )
     UiSurface { mode: vitro_ui.mode.solid(), solid: s, glass: g }
 }
@@ -99,5 +101,203 @@ pub fn surface_draw(
         vitro_basic_glass.surface.draw_surface(u.glass, mcfg, mut reg)
     } else {
         vitro_solid.solid_surface.draw_solid_surface(u.solid, mcfg, mut reg)
+    }
+}
+
+// --- Builder-Chain API (Neon brief 101) ---
+
+// Smart defaults: Solid mode, 320x220, corner_radius=18.0,
+// Solid elevated (3) / Glass regular (0), non-interactive.
+pub fn UiSurface.new(title: str) -> UiSurface {
+    let s = vitro_solid.solid_surface.solid_surface_new(
+        title.clone(),
+        title.clone(),
+        "",
+        0.0,
+        0.0,
+        320.0,
+        220.0,
+        18.0,
+        vitro_solid.solid_material.SOLID_SURFACE_ELEVATED,
+        false,
+    )
+    let g = vitro_basic_glass.surface.surface_new(
+        title.clone(),
+        title.clone(),
+        "",
+        0.0,
+        0.0,
+        320.0,
+        220.0,
+        18.0,
+        vitro_basic_glass.surface.SURFACE_REGULAR,
+        false,
+    )
+    UiSurface { mode: vitro_ui.mode.solid(), solid: s, glass: g }
+}
+
+pub fn UiSurface.id(move u: UiSurface, id: str) -> UiSurface {
+    u.solid.core.id = id.clone()
+    u.glass.core.id = id.clone()
+    u
+}
+
+pub fn UiSurface.title(move u: UiSurface, title: str) -> UiSurface {
+    u.solid.core.title = title.clone()
+    u.glass.core.title = title.clone()
+    u
+}
+
+pub fn UiSurface.subtitle(move u: UiSurface, subtitle: str) -> UiSurface {
+    u.solid.core.subtitle = subtitle.clone()
+    u.glass.core.subtitle = subtitle.clone()
+    u
+}
+
+pub fn UiSurface.solid(move u: UiSurface) -> UiSurface {
+    surface_set_mode(mut u, vitro_ui.mode.solid())
+    u
+}
+
+pub fn UiSurface.glass(move u: UiSurface) -> UiSurface {
+    surface_set_mode(mut u, vitro_ui.mode.glass())
+    u
+}
+
+pub fn UiSurface.mode(move u: UiSurface, next_mode: vitro_ui.mode.SurfaceMode) -> UiSurface {
+    surface_set_mode(mut u, next_mode)
+    u
+}
+
+pub fn UiSurface.at(move u: UiSurface, x: f32, y: f32) -> UiSurface {
+    u.solid.core.x = x
+    u.solid.core.y = y
+    u.glass.core.x = x
+    u.glass.core.y = y
+    u
+}
+
+pub fn UiSurface.width(move u: UiSurface, w: f32) -> UiSurface {
+    u.solid.core.width = w
+    u.glass.core.width = w
+    u
+}
+
+pub fn UiSurface.height(move u: UiSurface, h: f32) -> UiSurface {
+    u.solid.core.height = h
+    u.glass.core.height = h
+    u
+}
+
+pub fn UiSurface.size(move u: UiSurface, w: f32, h: f32) -> UiSurface {
+    u.solid.core.width = w
+    u.solid.core.height = h
+    u.glass.core.width = w
+    u.glass.core.height = h
+    u
+}
+
+pub fn UiSurface.in_rect(move u: UiSurface, r: vitro_basic.layout_core.LayoutRect) -> UiSurface {
+    u.at(r.x, r.y).size(r.w, r.h)
+}
+
+pub fn UiSurface.radius(move u: UiSurface, r: f32) -> UiSurface {
+    u.solid.core.corner_radius = r
+    u.glass.core.corner_radius = r
+    u
+}
+
+pub fn UiSurface.elevated(move u: UiSurface) -> UiSurface {
+    u.solid.cfg.variant = vitro_solid.solid_material.SOLID_SURFACE_ELEVATED
+    u.glass.cfg.variant = vitro_basic_glass.surface.SURFACE_REGULAR
+    u
+}
+
+pub fn UiSurface.regular(move u: UiSurface) -> UiSurface {
+    u.solid.cfg.variant = vitro_solid.solid_material.SOLID_SURFACE_PRIMARY
+    u.glass.cfg.variant = vitro_basic_glass.surface.SURFACE_REGULAR
+    u
+}
+
+pub fn UiSurface.prominent(move u: UiSurface) -> UiSurface {
+    u.solid.cfg.variant = vitro_solid.solid_material.SOLID_SURFACE_PROMINENT
+    u.glass.cfg.variant = vitro_basic_glass.surface.SURFACE_PROMINENT
+    u
+}
+
+pub fn UiSurface.clear(move u: UiSurface) -> UiSurface {
+    u.solid.cfg.variant = vitro_solid.solid_material.SOLID_SURFACE_PLAIN
+    u.glass.cfg.variant = vitro_basic_glass.surface.SURFACE_CLEAR
+    u
+}
+
+pub fn UiSurface.interactive(move u: UiSurface, b: bool) -> UiSurface {
+    u.solid.core.interactive = b
+    u.glass.core.interactive = b
+    u
+}
+
+// --- Runtime Mutation, Layout Placement, Frame Step & Core Escape Hatch ---
+
+pub fn UiSurface.set_mode(mut u: UiSurface, next_mode: vitro_ui.mode.SurfaceMode) {
+    surface_set_mode(mut u, next_mode)
+}
+
+pub fn UiSurface.set_subtitle(mut u: UiSurface, subtitle: str) {
+    u.solid.core.subtitle = subtitle.clone()
+    u.glass.core.subtitle = subtitle.clone()
+}
+
+pub fn UiSurface.place_in(mut u: UiSurface, r: vitro_basic.layout_core.LayoutRect) {
+    u.solid.core.x = r.x
+    u.solid.core.y = r.y
+    u.solid.core.width = r.w
+    u.solid.core.height = r.h
+    u.glass.core.x = r.x
+    u.glass.core.y = r.y
+    u.glass.core.width = r.w
+    u.glass.core.height = r.h
+}
+
+pub fn UiSurface.rect(u: UiSurface) -> vitro_basic.layout_core.LayoutRect {
+    let c = surface_core(u)
+    vitro_basic.layout_core.layout_rect(c.x, c.y, c.width, c.height)
+}
+
+pub fn UiSurface.core(u: UiSurface) -> vitro_basic.surface_core.SurfaceCore {
+    surface_core(u)
+}
+
+pub fn UiSurface.sync_from_active_core(mut u: UiSurface) {
+    if vitro_ui.mode.is_glass(u.mode) {
+        u.solid.core = u.glass.core.clone()
+    } else {
+        u.glass.core = u.solid.core.clone()
+    }
+}
+
+pub fn UiSurface.step(mut u: UiSurface, mut frame: vitro_ui.app.Frame) -> bool {
+    surface_set_mode(mut u, frame.surface_mode)
+    let clicked = if vitro_ui.mode.is_glass(u.mode) {
+        let env = frame.glass_env()
+        vitro_basic_glass.surface.update_surface_with_env(mut u.glass, frame.input, frame.ui_consumed, frame.mcfg, env)
+    } else {
+        let env = frame.solid_env()
+        vitro_solid.solid_surface.update_solid_surface_with_env(mut u.solid, frame.input, frame.ui_consumed, frame.mcfg, env)
+    }
+    if clicked {
+        let c = surface_core(u)
+        frame.events.push_click(c.id, c.x + c.width * 0.5, c.y + c.height * 0.5, c.click_count)
+    }
+    clicked
+}
+
+pub fn UiSurface.render(u: UiSurface, mut frame: vitro_ui.app.Frame) needs { vitro_host.host.VitroHost } {
+    if vitro_ui.mode.is_glass(u.mode) {
+        let env = frame.glass_env()
+        vitro_basic_glass.surface.draw_surface_with_env(u.glass, frame.mcfg, mut frame.registry, env)
+    } else {
+        let env = frame.solid_env()
+        vitro_solid.solid_surface.draw_solid_surface_with_env(u.solid, frame.mcfg, mut frame.registry, env)
     }
 }

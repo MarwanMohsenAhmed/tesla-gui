@@ -6,6 +6,8 @@ pub struct UiToggle {
     pub glass: vitro_basic_glass.toggle.GlassToggleState,
 }
 
+// --- Classic Procedural Facade (Preserved for Backward Compatibility) ---
+
 pub fn toggle_solid(
     id: str,
     label: str,
@@ -16,7 +18,7 @@ pub fn toggle_solid(
     disabled: bool,
 ) -> UiToggle {
     let s = vitro_solid.solid_toggle.solid_toggle_new(id.clone(), label.clone(), x, y, initial_on, tint_variant, disabled)
-    let g = vitro_basic_glass.toggle.toggle_new(id, label, x, y, initial_on, tint_variant, disabled)
+    let g = vitro_basic_glass.toggle.toggle_new(id.clone(), label.clone(), x, y, initial_on, tint_variant, disabled)
     UiToggle { mode: vitro_ui.mode.solid(), solid: s, glass: g }
 }
 
@@ -89,5 +91,154 @@ pub fn toggle_draw(
         vitro_basic_glass.toggle.draw_toggle(u.glass, glass_cfg, mcfg, mut reg, label_x)
     } else {
         vitro_solid.solid_toggle.draw_solid_toggle(u.solid, mcfg, mut reg, label_x)
+    }
+}
+
+// --- Builder-Chain API (Neon brief 101) ---
+
+// Smart defaults: Solid mode, off (false), tint=0, enabled, positioned at (0, 0).
+pub fn UiToggle.new(label: str) -> UiToggle {
+    toggle_solid(label.clone(), label.clone(), 0.0, 0.0, false, 0, false)
+}
+
+pub fn UiToggle.id(move u: UiToggle, id: str) -> UiToggle {
+    u.solid.core.id = id.clone()
+    u.glass.core.id = id.clone()
+    u
+}
+
+pub fn UiToggle.label(move u: UiToggle, label: str) -> UiToggle {
+    u.solid.core.label = label.clone()
+    u.glass.core.label = label.clone()
+    u
+}
+
+pub fn UiToggle.solid(move u: UiToggle) -> UiToggle {
+    toggle_set_mode(mut u, vitro_ui.mode.solid())
+    u
+}
+
+pub fn UiToggle.glass(move u: UiToggle) -> UiToggle {
+    toggle_set_mode(mut u, vitro_ui.mode.glass())
+    u
+}
+
+pub fn UiToggle.mode(move u: UiToggle, next_mode: vitro_ui.mode.SurfaceMode) -> UiToggle {
+    toggle_set_mode(mut u, next_mode)
+    u
+}
+
+pub fn UiToggle.at(move u: UiToggle, x: f32, y: f32) -> UiToggle {
+    u.solid.core.x = x
+    u.solid.core.y = y
+    u.glass.core.x = x
+    u.glass.core.y = y
+    u
+}
+
+pub fn UiToggle.in_rect(move u: UiToggle, r: vitro_basic.layout_core.LayoutRect) -> UiToggle {
+    u.at(r.x, r.y)
+}
+
+pub fn UiToggle.on(move u: UiToggle, initial_on: bool) -> UiToggle {
+    u.solid.core.value = initial_on
+    u.glass.core.value = initial_on
+    u
+}
+
+pub fn UiToggle.tint(move u: UiToggle, tint_variant: i32) -> UiToggle {
+    u.solid.core.tint_variant = tint_variant
+    u.glass.core.tint_variant = tint_variant
+    u
+}
+
+pub fn UiToggle.disabled(move u: UiToggle, d: bool) -> UiToggle {
+    u.solid.core.disabled = d
+    u.glass.core.disabled = d
+    u
+}
+
+// --- Runtime Mutation, Layout Placement, Events & Core Escape Hatch ---
+
+pub fn UiToggle.set_mode(mut u: UiToggle, next_mode: vitro_ui.mode.SurfaceMode) {
+    toggle_set_mode(mut u, next_mode)
+}
+
+pub fn UiToggle.set_at(mut u: UiToggle, x: f32, y: f32) {
+    u.solid.core.x = x
+    u.solid.core.y = y
+    u.glass.core.x = x
+    u.glass.core.y = y
+}
+
+pub fn UiToggle.place_in(mut u: UiToggle, r: vitro_basic.layout_core.LayoutRect) {
+    u.set_at(r.x, r.y)
+}
+
+pub fn UiToggle.is_on(u: UiToggle) -> bool {
+    if vitro_ui.mode.is_glass(u.mode) { u.glass.core.value } else { u.solid.core.value }
+}
+
+pub fn UiToggle.set_on(mut u: UiToggle, v: bool) {
+    u.solid.core.value = v
+    u.glass.core.value = v
+}
+
+pub fn UiToggle.core(u: UiToggle) -> vitro_basic.toggle_core.ToggleCore {
+    toggle_core(u)
+}
+
+pub fn UiToggle.sync_from_active_core(mut u: UiToggle) {
+    if vitro_ui.mode.is_glass(u.mode) {
+        u.solid.core = u.glass.core.clone()
+    } else {
+        u.glass.core = u.solid.core.clone()
+    }
+}
+
+pub fn UiToggle.step(mut u: UiToggle, mut frame: vitro_ui.app.Frame) -> bool {
+    toggle_set_mode(mut u, frame.surface_mode)
+    let changed = false
+    if vitro_ui.mode.is_glass(u.mode) {
+        let env = frame.glass_env()
+        vitro_basic_glass.toggle.toggle_set_appearance_env(mut u.glass, env)
+        let (c, _) = vitro_basic_glass.toggle.update_toggle(
+            mut u.glass, frame.input, frame.ui_consumed, 0.0, frame.mcfg,
+        )
+        changed = c
+        if changed {
+            u.solid.core.value = u.glass.core.value
+        }
+    } else {
+        let env = frame.solid_env()
+        vitro_solid.solid_toggle.solid_toggle_set_appearance_env(mut u.solid, env)
+        let (c, _) = vitro_solid.solid_toggle.update_solid_toggle(
+            mut u.solid, frame.input, frame.ui_consumed, 0.0, frame.mcfg,
+        )
+        changed = c
+        if changed {
+            u.glass.core.value = u.solid.core.value
+        }
+    }
+    if changed {
+        frame.ui_consumed = true
+        let c = toggle_core(u)
+        frame.events.push_change(c.id, c.value, if c.value { 1.0 } else { 0.0 }, if c.value { 1 } else { 0 })
+    }
+    changed
+}
+
+pub fn UiToggle.on_change(mut u: UiToggle, mut frame: vitro_ui.app.Frame, handler: (bool) -> ()) {
+    if u.step(mut frame) {
+        handler(u.is_on())
+    }
+}
+
+pub fn UiToggle.render(u: UiToggle, mut frame: vitro_ui.app.Frame, label_x: f32) needs { vitro_host.host.VitroHost } {
+    if vitro_ui.mode.is_glass(u.mode) {
+        vitro_basic_glass.toggle.draw_toggle(u.glass, frame.glass_cfg, frame.mcfg, mut frame.registry, label_x)
+    } else {
+        let env = frame.solid_env()
+        vitro_solid.solid_toggle.draw_solid_toggle_with_env(u.solid, frame.mcfg, mut frame.registry, label_x, env)
     }
 }
