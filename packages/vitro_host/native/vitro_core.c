@@ -211,6 +211,34 @@ typedef struct UiStorageGPU {
     UiGlyphGPU glyphs[VITRO_MAX_GLYPHS];
 } UiStorageGPU;
 
+/* Phase 3 WebGPU Spec Conformance: compile-time WGSL/C layout, 16-byte stride,
+ * buffer limit ceiling, and R8 font atlas alignment assertions. */
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(SceneUniformsGPU) == 32, "SceneUniformsGPU must match WGSL SceneUniforms (32B)");
+_Static_assert((sizeof(SceneUniformsGPU) % 16) == 0, "SceneUniformsGPU must be 16-byte aligned");
+_Static_assert(sizeof(BlurUniformsGPU) == 16, "BlurUniformsGPU must match WGSL BlurUniforms (16B)");
+_Static_assert((sizeof(BlurUniformsGPU) % 16) == 0, "BlurUniformsGPU must be 16-byte aligned");
+_Static_assert(sizeof(VitroGlassPill) == 96, "VitroGlassPill must match WGSL GlassPill (96B)");
+_Static_assert((sizeof(VitroGlassPill) % 16) == 0, "VitroGlassPill must be 16-byte aligned for uniform array stride");
+_Static_assert(sizeof(GlassUniformsGPU) == 6352, "GlassUniformsGPU must match WGSL GlassUniforms (6352B)");
+_Static_assert((sizeof(GlassUniformsGPU) % 16) == 0, "GlassUniformsGPU must be 16-byte aligned");
+_Static_assert(sizeof(GlassUniformsGPU) <= 65536, "GlassUniformsGPU must fit within core WebGPU maxUniformBufferBindingSize (64 KiB)");
+_Static_assert(offsetof(GlassUniformsGPU, group_bboxes) == 16, "GlassUniformsGPU.group_bboxes offset must be 16");
+_Static_assert(offsetof(GlassUniformsGPU, group_masks) == 144, "GlassUniformsGPU.group_masks offset must be 144");
+_Static_assert(offsetof(GlassUniformsGPU, pills) == 208, "GlassUniformsGPU.pills offset must be 208");
+_Static_assert(sizeof(VitroUiRect) == 64, "VitroUiRect must match WGSL UiRect (64B)");
+_Static_assert((sizeof(VitroUiRect) % 16) == 0, "VitroUiRect must be 16-byte aligned");
+_Static_assert(sizeof(UiGlyphGPU) == 48, "UiGlyphGPU must match WGSL UiGlyph (48B)");
+_Static_assert((sizeof(UiGlyphGPU) % 16) == 0, "UiGlyphGPU must be 16-byte aligned");
+_Static_assert(sizeof(UiStorageGPU) == 245776, "UiStorageGPU must match WGSL UiUniforms (245776B)");
+_Static_assert((sizeof(UiStorageGPU) % 16) == 0, "UiStorageGPU must be 16-byte aligned");
+_Static_assert(sizeof(UiStorageGPU) <= 134217728, "UiStorageGPU must fit within core WebGPU maxStorageBufferBindingSize (128 MiB)");
+_Static_assert(offsetof(UiStorageGPU, rects) == 16, "UiStorageGPU.rects offset must be 16");
+_Static_assert(offsetof(UiStorageGPU, glyphs) == 49168, "UiStorageGPU.glyphs offset must be 49168");
+_Static_assert((VITRO_FONT_ATLAS_W % 256) == 0, "Font atlas width must be a 256-byte multiple for WebGPU bytesPerRow alignment");
+_Static_assert(sizeof(VITRO_FONT_ATLAS_R8) == (size_t)VITRO_FONT_ATLAS_W * (size_t)VITRO_FONT_ATLAS_H, "Font atlas R8 byte size must equal W*H");
+#endif
+
 #define VITRO_TILE_SIZE 64
 #define VITRO_MAX_TILES_X 64
 #define VITRO_MAX_TILES_Y 36
@@ -451,7 +479,8 @@ static WGPUTexture create_rgba8_texture(uint32_t w, uint32_t h, const uint8_t* r
     WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture = tex;
     WGPUTexelCopyBufferLayout lay = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    lay.bytesPerRow = w * 4u;
+    lay.offset = 0;
+    lay.bytesPerRow = w * 4u; /* queue.writeTexture allows tight row stride (no 256B copyBuffer alignment requirement) */
     lay.rowsPerImage = h;
     WGPUExtent3D ext = { w, h, 1 };
     wgpuQueueWriteTexture(G.queue, &dst, rgba, (size_t)w * (size_t)h * 4u, &lay, &ext);
@@ -1094,6 +1123,30 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
             (int)info.device.length, info.device.data ? info.device.data : "unknown", G.backend_id, bname);
     wgpuAdapterInfoFreeMembers(info);
 
+#if defined(WGPU_LIMITS_INIT)
+    {
+        WGPULimits alim = WGPU_LIMITS_INIT;
+        if (wgpuAdapterGetLimits(G.adapter, &alim) == WGPUStatus_Success) {
+            if (alim.maxUniformBufferBindingSize < sizeof(GlassUniformsGPU)) {
+                fprintf(stderr, "[vitro][webgpu] ERROR: maxUniformBufferBindingSize=%llu < required %zu\n",
+                        (unsigned long long)alim.maxUniformBufferBindingSize, sizeof(GlassUniformsGPU));
+            }
+            if (alim.maxStorageBufferBindingSize < sizeof(UiStorageGPU)) {
+                fprintf(stderr, "[vitro][webgpu] ERROR: maxStorageBufferBindingSize=%llu < required %zu\n",
+                        (unsigned long long)alim.maxStorageBufferBindingSize, sizeof(UiStorageGPU));
+            }
+            if (alim.maxStorageBuffersInVertexStage < 1u) {
+                fprintf(stderr, "[vitro][webgpu] ERROR: maxStorageBuffersInVertexStage=%u < 1 (required by WGSL_UI_RECT_INSTANCED; see shaders/WEBGPU_CONFORMANCE.md fallback policy)\n",
+                        (unsigned)alim.maxStorageBuffersInVertexStage);
+            }
+            if (alim.maxTextureDimension2D < (uint32_t)VITRO_FONT_ATLAS_W) {
+                fprintf(stderr, "[vitro][webgpu] ERROR: maxTextureDimension2D=%u < required %u\n",
+                        (unsigned)alim.maxTextureDimension2D, (unsigned)VITRO_FONT_ATLAS_W);
+            }
+        }
+    }
+#endif
+
     DeviceReq dreq = {0};
     WGPUDeviceDescriptor ddesc = WGPU_DEVICE_DESCRIPTOR_INIT;
     ddesc.uncapturedErrorCallbackInfo.callback = on_uncaptured_error;
@@ -1184,7 +1237,7 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
         G.blit_bgl = wgpuDeviceCreateBindGroupLayout(G.device, &d);
     }
     {
-        /* Upload embedded Inter Regular R8 font atlas texture (512x256) */
+        /* Upload embedded Dual Font R8 atlas texture (Inter + Noto Sans, 512x512 R8Unorm, 256B-aligned bytesPerRow=512) */
         WGPUTextureDescriptor ftd = WGPU_TEXTURE_DESCRIPTOR_INIT;
         ftd.size.width = VITRO_FONT_ATLAS_W;
         ftd.size.height = VITRO_FONT_ATLAS_H;
@@ -1199,7 +1252,8 @@ int32_t vitro_host_init(int32_t width, int32_t height, int32_t headless) {
         WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
         dst.texture = G.font_tex;
         WGPUTexelCopyBufferLayout lay = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-        lay.bytesPerRow = VITRO_FONT_ATLAS_W;
+        lay.offset = 0;
+        lay.bytesPerRow = VITRO_FONT_ATLAS_W; /* 512 == 2 * 256 (WebGPU 256B-aligned) */
         lay.rowsPerImage = VITRO_FONT_ATLAS_H;
         WGPUExtent3D ext = { VITRO_FONT_ATLAS_W, VITRO_FONT_ATLAS_H, 1 };
         wgpuQueueWriteTexture(G.queue, &dst, VITRO_FONT_ATLAS_R8, sizeof(VITRO_FONT_ATLAS_R8), &lay, &ext);
