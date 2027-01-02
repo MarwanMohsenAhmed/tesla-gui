@@ -2,17 +2,26 @@
 #define VITRO_PACER_H
 
 /*
- * Vitro Frame Pacer (Neon brief 100)
+ * Vitro Frame Pacer (Neon brief 100, Web/WASM Phase 4 guard)
  *
  * Enforces exact wall-clock FPS caps (24 / 30 / 60 / unlimited) without being
  * defeated by high-frequency OS input messages (e.g., 125-1000 Hz WM_MOUSEMOVE)
  * and selects the matching WebGPU swapchain PresentMode so `unlimited` is not
  * silently throttled by VSync (Fifo) and capped modes avoid VSync quantization.
+ *
+ * On Web/WASM (`__EMSCRIPTEN__` or `__wasm__`), blocking sleep/spin-wait loops
+ * are illegal on the browser main thread. `vitro_pacer_pace()` becomes a
+ * non-blocking no-op and `packages/vitro_host/web/vitro_web_host.js` enforces
+ * 24/30/60 FPS caps via a timestamp accumulator inside `requestAnimationFrame`.
  */
 
 #include <stdint.h>
 
-#ifdef _WIN32
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#elif defined(__wasm__)
+extern double vitro_web_now_sec(void);
+#elif defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -35,7 +44,11 @@ typedef struct VitroFramePacer {
 
 /* Portable monotonic clock in seconds */
 static inline double vitro_pacer_now_sec(void) {
-#ifdef _WIN32
+#if defined(__EMSCRIPTEN__)
+    return emscripten_get_now() * 1e-3;
+#elif defined(__wasm__)
+    return vitro_web_now_sec();
+#elif defined(_WIN32)
     static LARGE_INTEGER freq = {0};
     if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
     LARGE_INTEGER ctr;
@@ -118,6 +131,15 @@ static inline double vitro_pacer_pace(
     double work_end_sec,
     int (*should_abort)(void)
 ) {
+#if defined(__EMSCRIPTEN__) || defined(__wasm__)
+    /* Browser main thread must never block; rAF accumulator in vitro_web_host.js
+     * enforces 24/30/60 caps non-blockingly. */
+    (void)p;
+    (void)eff_fps;
+    (void)work_end_sec;
+    (void)should_abort;
+    return 0.0;
+#else
     if (!p || eff_fps <= 0) {
         if (p) vitro_pacer_reset(p);
         return 0.0;
@@ -188,6 +210,7 @@ static inline double vitro_pacer_pace(
         p->next_deadline_sec = deadline + target_sec;
     }
     return (after > work_end_sec) ? ((after - work_end_sec) * 1000.0) : 0.0;
+#endif
 }
 
 #endif /* VITRO_PACER_H */

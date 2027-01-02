@@ -4,6 +4,11 @@ namespace vitro_ui.app
 // Eliminates manual host init/poll/clear/render/shutdown boilerplate while keeping full access
 // to `frame.input`, `frame.render_cfg`, `frame.mcfg`, `frame.glass_cfg`, and `frame.registry`
 // as an escape hatch.
+//
+// Phase 4 (Web Host): Factors interactive lifecycle into non-blocking
+// `App.init_interactive()`, `App.tick_interactive()`, and `App.shutdown_interactive()`
+// so native platforms run the synchronous `while` loop in `App.run()` while Web/WASM
+// drives `tick_interactive()` from `requestAnimationFrame` with zero component changes.
 
 pub struct Frame {
     pub input: vitro_host.host.VitroInput,
@@ -181,6 +186,37 @@ pub fn Frame.draw_text_centered(
     vitro_basic.text.draw_label_centered(x, y, w, h, 0, scale, text, r, g, b, alpha)
 }
 
+// --- Non-Blocking Interactive Session State (Phase 4: Web rAF + Native) ---
+
+pub struct InteractiveSession {
+    pub hook: vitro_host.render_config.MeasureHook,
+    pub inp: vitro_host.host.VitroInput,
+    pub stats: vitro_host.host.VitroFrameStats,
+    pub scene_dirty: i32,
+    pub shot_idx: i32,
+    pub active: bool,
+    pub exit_code: u8,
+}
+
+pub fn InteractiveSession.inactive(
+    cfg: vitro_host.render_config.RenderConfig,
+    exit_code: u8,
+) -> InteractiveSession {
+    InteractiveSession {
+        hook: vitro_host.render_config.measure_hook_new(cfg),
+        inp: vitro_host.host.empty_input(),
+        stats: vitro_host.host.empty_stats(),
+        scene_dirty: 1,
+        shot_idx: 0,
+        active: false,
+        exit_code: exit_code,
+    }
+}
+
+pub fn InteractiveSession.is_active(s: InteractiveSession) -> bool {
+    s.active
+}
+
 // --- Builder-Chain App Shell ---
 
 pub struct App {
@@ -345,87 +381,132 @@ pub fn App.step(mut a: App, inp: vitro_host.host.VitroInput) {
     a.frame.begin(inp)
 }
 
-// Interactive application loop with automatic host lifecycle, wallpaper sync,
-// solid/glass + FPS hotkey handling, MeasureHook reporting, and screenshot capture.
-pub fn App.run(
+// Initialize an interactive Vitro session without entering a blocking loop.
+// On Web/WASM, call once after async WebGPU init, then drive `App.tick_interactive`
+// from `requestAnimationFrame` and finish with `App.shutdown_interactive`.
+pub fn App.init_interactive(
     mut a: App,
-    on_frame: (mut Frame) -> (),
-) -> u8 needs { vitro_host.host.VitroHost, std.sys.Host } {
+) -> InteractiveSession needs { vitro_host.host.VitroHost, std.sys.Host } {
     vitro_host.render_config.apply_to_host(a.frame.render_cfg)
     let rc = vitro_host.host.VitroHost.init(a.width, a.height, 0)
     if rc != 0 {
         std.sys.Stdio.eprintln("[${a.measure_name}] Interactive init failed: ${rc}")
-        return 1
+        return InteractiveSession.inactive(a.frame.render_cfg, 1)
     }
 
     vitro_host.host.VitroHost.set_wallpaper(if a.frame.light_theme { 2 } else { 3 })
-    let hook = vitro_host.render_config.measure_hook_new(a.frame.render_cfg)
-    let inp = vitro_host.host.empty_input()
-    let stats = vitro_host.host.empty_stats()
-    let scene_dirty: i32 = 1
-    let shot_idx: i32 = 0
+    InteractiveSession {
+        hook: vitro_host.render_config.measure_hook_new(a.frame.render_cfg),
+        inp: vitro_host.host.empty_input(),
+        stats: vitro_host.host.empty_stats(),
+        scene_dirty: 1,
+        shot_idx: 0,
+        active: true,
+        exit_code: 0,
+    }
+}
 
-    while true {
-        vitro_host.host.VitroHost.poll_input(mut inp)
-        if inp.should_close != 0 || inp.key_escape != 0 {
-            break
-        }
-
-        a.frame.begin(inp)
-        if a.frame.resized() {
-            scene_dirty = 1
-        }
-
-        on_frame(mut a.frame)
-
-        if a.frame.should_quit {
-            break
-        }
-        if a.frame.request_redraw {
-            scene_dirty = 1
-        }
-        if a.frame.theme_changed {
-            vitro_host.host.VitroHost.set_wallpaper(if a.frame.light_theme { 2 } else { 3 })
-            scene_dirty = 1
-        }
-        if a.frame.mode_changed || a.frame.fps_changed {
-            if hook.frames_total > 0 {
-                let seg = vitro_host.render_config.measure_summarize(hook)
-                let vname = vitro_host.render_config.render_mode_name(seg.render_mode)
-                std.sys.Stdio.eprintln(vitro_host.render_config.format_measure_line(
-                    a.measure_name, vname, stats.backend_id, a.frame.registry.nodes.len().to_i64(), 0, seg,
-                ))
-            }
-            vitro_host.render_config.apply_to_host(a.frame.render_cfg)
-            if a.config_path.len() > 0 {
-                let _ = vitro_host.render_config.save_config_file(a.frame.render_cfg, a.config_path)
-            }
-            hook = vitro_host.render_config.measure_hook_new(a.frame.render_cfg)
-            scene_dirty = 1
-        }
-
-        vitro_host.host.VitroHost.render_frame(scene_dirty, mut stats)
-        vitro_host.render_config.measure_record_frame(mut hook, stats)
-        scene_dirty = 0
-
-        if inp.key_screenshot != 0 {
-            shot_idx += 1
-            let rname = vitro_host.render_config.render_mode_name(a.frame.render_cfg.render_mode)
-            let path = "${a.screenshot_prefix}_${rname}_shot_${shot_idx}.png"
-            let _ = vitro_host.host.save_screenshot(path)
-        }
+// Execute a single non-blocking interactive frame iteration.
+// Returns `true` while the session should continue running, or `false` when the
+// window closed, Escape was pressed, or `frame.quit()` was requested.
+pub fn App.tick_interactive(
+    mut a: App,
+    mut session: InteractiveSession,
+    on_frame: (mut Frame) -> (),
+) -> bool needs { vitro_host.host.VitroHost, std.sys.Host } {
+    if !session.active {
+        return false
     }
 
-    if hook.frames_total > 0 {
-        let final_sum = vitro_host.render_config.measure_summarize(hook)
+    vitro_host.host.VitroHost.poll_input(mut session.inp)
+    if session.inp.should_close != 0 || session.inp.key_escape != 0 {
+        session.active = false
+        return false
+    }
+
+    a.frame.begin(session.inp)
+    if a.frame.resized() {
+        session.scene_dirty = 1
+    }
+
+    on_frame(mut a.frame)
+
+    if a.frame.should_quit {
+        session.active = false
+        return false
+    }
+    if a.frame.request_redraw {
+        session.scene_dirty = 1
+    }
+    if a.frame.theme_changed {
+        vitro_host.host.VitroHost.set_wallpaper(if a.frame.light_theme { 2 } else { 3 })
+        session.scene_dirty = 1
+    }
+    if a.frame.mode_changed || a.frame.fps_changed {
+        if session.hook.frames_total > 0 {
+            let seg = vitro_host.render_config.measure_summarize(session.hook)
+            let vname = vitro_host.render_config.render_mode_name(seg.render_mode)
+            std.sys.Stdio.eprintln(vitro_host.render_config.format_measure_line(
+                a.measure_name, vname, session.stats.backend_id, a.frame.registry.nodes.len().to_i64(), 0, seg,
+            ))
+        }
+        vitro_host.render_config.apply_to_host(a.frame.render_cfg)
+        if a.config_path.len() > 0 {
+            let _ = vitro_host.render_config.save_config_file(a.frame.render_cfg, a.config_path)
+        }
+        session.hook = vitro_host.render_config.measure_hook_new(a.frame.render_cfg)
+        session.scene_dirty = 1
+    }
+
+    vitro_host.host.VitroHost.render_frame(session.scene_dirty, mut session.stats)
+    vitro_host.render_config.measure_record_frame(mut session.hook, session.stats)
+    session.scene_dirty = 0
+
+    if session.inp.key_screenshot != 0 {
+        session.shot_idx += 1
+        let rname = vitro_host.render_config.render_mode_name(a.frame.render_cfg.render_mode)
+        let path = "${a.screenshot_prefix}_${rname}_shot_${session.shot_idx}.png"
+        let _ = vitro_host.host.save_screenshot(path)
+    }
+
+    true
+}
+
+// Finalize an interactive session, emit the final MeasureHook summary, and shut down the host.
+pub fn App.shutdown_interactive(
+    mut a: App,
+    mut session: InteractiveSession,
+) -> u8 needs { vitro_host.host.VitroHost, std.sys.Host } {
+    session.active = false
+    if session.hook.frames_total > 0 {
+        let final_sum = vitro_host.render_config.measure_summarize(session.hook)
         let vname = vitro_host.render_config.render_mode_name(final_sum.render_mode)
         std.sys.Stdio.eprintln(vitro_host.render_config.format_measure_line(
-            a.measure_name, vname, stats.backend_id, a.frame.registry.nodes.len().to_i64(), 0, final_sum,
+            a.measure_name, vname, session.stats.backend_id, a.frame.registry.nodes.len().to_i64(), 0, final_sum,
         ))
     }
 
     vitro_host.host.VitroHost.shutdown()
-    0
+    session.exit_code
+}
+
+// Interactive application loop with automatic host lifecycle, wallpaper sync,
+// solid/glass + FPS hotkey handling, MeasureHook reporting, and screenshot capture.
+// Native platforms run the synchronous `while` loop; Web/WASM drives `tick_interactive`
+// directly from `requestAnimationFrame`.
+pub fn App.run(
+    mut a: App,
+    on_frame: (mut Frame) -> (),
+) -> u8 needs { vitro_host.host.VitroHost, std.sys.Host } {
+    let session = a.init_interactive()
+    if !session.active {
+        return session.exit_code
+    }
+
+    while a.tick_interactive(mut session, on_frame) {
+    }
+
+    a.shutdown_interactive(mut session)
 }
 
 test "app_builder_defaults_and_mode_chain" {
@@ -457,4 +538,13 @@ test "app_builder_defaults_and_mode_chain" {
     assert b.is_glass()
     assert b.frame.width() == 1024.0
     assert b.frame.height() == 640.0
+}
+
+test "app_interactive_session_inactive_defaults" {
+    let cfg = vitro_host.render_config.default_solid_config()
+    let s = InteractiveSession.inactive(cfg, 1)
+    assert !s.is_active()
+    assert s.exit_code == 1
+    assert s.scene_dirty == 1
+    assert s.shot_idx == 0
 }
