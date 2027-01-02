@@ -1,3 +1,5 @@
+[Vitro README](../../README.md) / [Docs](../README.md) / [Components](./index.md) / **Surface**
+
 # Surface (`UiSurface`)
 
 - **Namespace:** `vitro_ui.surface`
@@ -95,3 +97,7 @@ let card = vitro_ui.builder.surface("Telemetry")
 let _ = card.step(mut frame)
 card.render(mut frame)
 ```
+
+---
+
+← Previous: [TabBar](./tabbar.md) &nbsp;|&nbsp; [Component Index](./index.md) &nbsp;|&nbsp; Next: [Layout](./layout.md) →

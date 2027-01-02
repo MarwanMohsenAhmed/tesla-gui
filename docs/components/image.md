@@ -1,3 +1,5 @@
+[Vitro README](../../README.md) / [Docs](../README.md) / [Components](./index.md) / **Image**
+
 # Image (`UiImage`)
 
 - **Namespace:** `vitro_ui.image`
@@ -89,3 +91,7 @@ if hero.step(mut frame) {
 }
 hero.render(mut frame)
 ```
+
+---
+
+← Previous: [TextLabel](./text_label.md) &nbsp;|&nbsp; [Component Index](./index.md)

@@ -1,3 +1,5 @@
+[Vitro README](../README.md) / [Docs](./README.md) / **Multi-Platform Guide**
+
 # Vitro Multi-Platform Developer & Operations Guide (`v0.10.0`)
 
 Vitro (`tesla-gui` v0.10.0) runs the exact same Blood UI packages (`vitro_basic`, `vitro_basic_glass`, `vitro_solid`, `vitro_ui`) and the exact same 5 WGSL shaders (`packages/vitro_host/shaders/*.wgsl`) across four interactive host targets: **Windows**, **Linux**, **macOS**, and **Web (WASM32 + Browser WebGPU)**.

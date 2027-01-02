@@ -1,3 +1,5 @@
+[Vitro README](../../README.md) / [Docs](../README.md) / [Components](./index.md) / **TabBar**
+
 # TabBar (`UiTabBar`)
 
 - **Namespace:** `vitro_ui.tabbar`
@@ -97,3 +99,7 @@ if nav.step(mut frame) {
 }
 nav.render(mut frame)
 ```
+
+---
+
+← Previous: [Segmented](./segmented.md) &nbsp;|&nbsp; [Component Index](./index.md) &nbsp;|&nbsp; Next: [Surface](./surface.md) →

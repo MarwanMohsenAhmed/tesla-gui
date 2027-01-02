@@ -1,3 +1,5 @@
+[Vitro README](../../README.md) / [Docs](../README.md) / **Components (12)**
+
 # Vitro Component Documentation Index
 
 Welcome to the English reference documentation for the **12 core UI components** in `vitro_ui` (Blood + wgpu). Every component exposes a unified builder-chain API (`vitro_ui.builder`), dual **Solid** and **Glass** rendering twins, shared `GlassProps` optical overrides, frame-scoped events (`vitro_ui.app.Frame`), and a direct escape hatch to its underlying `vitro_basic` core state.

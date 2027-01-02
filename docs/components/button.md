@@ -1,3 +1,5 @@
+[Vitro README](../../README.md) / [Docs](../README.md) / [Components](./index.md) / **Button**
+
 # Button (`UiButton`)
 
 - **Namespace:** `vitro_ui.button`
@@ -105,3 +107,7 @@ if btn_launch.step(mut frame) {
 btn_save.render(mut frame)
 btn_launch.render(mut frame)
 ```
+
+---
+
+[Component Index](./index.md) &nbsp;|&nbsp; Next: [Toggle](./toggle.md) →

@@ -1,3 +1,5 @@
+[Vitro README](../../README.md) / [Docs](../README.md) / [Components](./index.md) / **Slider**
+
 # Slider (`UiSlider`)
 
 - **Namespace:** `vitro_ui.slider`
@@ -98,3 +100,7 @@ if sld_gain.step(mut frame) {
 }
 sld_gain.render(mut frame)
 ```
+
+---
+
+← Previous: [Toggle](./toggle.md) &nbsp;|&nbsp; [Component Index](./index.md) &nbsp;|&nbsp; Next: [Stepper](./stepper.md) →

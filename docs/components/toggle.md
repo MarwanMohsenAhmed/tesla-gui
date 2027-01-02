@@ -1,3 +1,5 @@
+[Vitro README](../../README.md) / [Docs](../README.md) / [Components](./index.md) / **Toggle**
+
 # Toggle (`UiToggle`)
 
 - **Namespace:** `vitro_ui.toggle`
@@ -90,3 +92,7 @@ tog_auto.on_change(mut frame) |enabled| {
 }
 tog_auto.render(mut frame, 120.0)
 ```
+
+---
+
+← Previous: [Button](./button.md) &nbsp;|&nbsp; [Component Index](./index.md) &nbsp;|&nbsp; Next: [Slider](./slider.md) →

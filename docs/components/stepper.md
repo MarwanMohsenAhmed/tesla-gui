@@ -1,3 +1,5 @@
+[Vitro README](../../README.md) / [Docs](../README.md) / [Components](./index.md) / **Stepper**
+
 # Stepper (`UiStepper`)
 
 - **Namespace:** `vitro_ui.stepper`
@@ -95,3 +97,7 @@ if stp_seats.step(mut frame) {
 }
 stp_seats.render(mut frame)
 ```
+
+---
+
+← Previous: [Slider](./slider.md) &nbsp;|&nbsp; [Component Index](./index.md) &nbsp;|&nbsp; Next: [TextField](./textfield.md) →

@@ -1,3 +1,5 @@
+[Vitro README](../../README.md) / [Docs](../README.md) / [Components](./index.md) / **Layout**
+
 # Layout (`UiLayout`)
 
 - **Namespace:** `vitro_ui.layout`
@@ -108,3 +110,7 @@ let slots = btn_row.solve_equal(3, 96.0, 44.0)
 // Place buttons into slots[0], slots[1], slots[2], then render backdrop:
 panel.render(mut frame)
 ```
+
+---
+
+← Previous: [Surface](./surface.md) &nbsp;|&nbsp; [Component Index](./index.md) &nbsp;|&nbsp; Next: [TextLabel](./text_label.md) →

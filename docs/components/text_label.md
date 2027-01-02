@@ -1,3 +1,5 @@
+[Vitro README](../../README.md) / [Docs](../README.md) / [Components](./index.md) / **TextLabel**
+
 # TextLabel (`UiTextLabel`)
 
 - **Namespace:** `vitro_ui.text_label`
@@ -92,3 +94,7 @@ let status_chip = vitro_ui.builder.text_label("Live • 60 FPS")
 // Inside frame loop:
 status_chip.render(mut frame)
 ```
+
+---
+
+← Previous: [Layout](./layout.md) &nbsp;|&nbsp; [Component Index](./index.md) &nbsp;|&nbsp; Next: [Image](./image.md) →

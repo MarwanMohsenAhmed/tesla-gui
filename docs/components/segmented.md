@@ -1,3 +1,5 @@
+[Vitro README](../../README.md) / [Docs](../README.md) / [Components](./index.md) / **Segmented**
+
 # Segmented Control (`UiSegmented`)
 
 - **Namespace:** `vitro_ui.segmented`
@@ -96,3 +98,7 @@ if seg_range.step(mut frame) {
 }
 seg_range.render(mut frame)
 ```
+
+---
+
+← Previous: [SearchField](./searchfield.md) &nbsp;|&nbsp; [Component Index](./index.md) &nbsp;|&nbsp; Next: [TabBar](./tabbar.md) →

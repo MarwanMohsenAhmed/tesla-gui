@@ -1,3 +1,5 @@
+[Vitro README](../../README.md) / [Docs](../README.md) / [Components](./index.md) / **SearchField**
+
 # SearchField (`UiSearchField`)
 
 - **Namespace:** `vitro_ui.searchfield`
@@ -89,3 +91,7 @@ if sf_docs.step(mut frame) && sf_docs.core().just_submitted {
 }
 sf_docs.render(mut frame)
 ```
+
+---
+
+← Previous: [TextField](./textfield.md) &nbsp;|&nbsp; [Component Index](./index.md) &nbsp;|&nbsp; Next: [Segmented](./segmented.md) →
