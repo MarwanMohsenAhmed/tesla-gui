@@ -4,7 +4,24 @@ pub struct UiToggle {
     pub mode: vitro_ui.mode.SurfaceMode,
     pub solid: vitro_solid.solid_toggle.SolidToggleState,
     pub glass: vitro_basic_glass.toggle.GlassToggleState,
+    pub glass_props: vitro_ui.glass.GlassProps,
 }
+fn sync_toggle_glass_props(mut u: UiToggle) {
+    if u.glass_props.has_tint_rgb {
+        u.solid.core.use_custom_tint = true
+        u.solid.core.custom_tint_r = u.glass_props.tint_r
+        u.solid.core.custom_tint_g = u.glass_props.tint_g
+        u.solid.core.custom_tint_b = u.glass_props.tint_b
+        u.glass.core.use_custom_tint = true
+        u.glass.core.custom_tint_r = u.glass_props.tint_r
+        u.glass.core.custom_tint_g = u.glass_props.tint_g
+        u.glass.core.custom_tint_b = u.glass_props.tint_b
+    }
+    if u.glass_props.has_preset {
+        u.glass.glass_variant = u.glass_props.preset
+    }
+}
+
 
 // --- Classic Procedural Facade (Preserved for Backward Compatibility) ---
 
@@ -19,7 +36,7 @@ pub fn toggle_solid(
 ) -> UiToggle {
     let s = vitro_solid.solid_toggle.solid_toggle_new(id.clone(), label.clone(), x, y, initial_on, tint_variant, disabled)
     let g = vitro_basic_glass.toggle.toggle_new(id.clone(), label.clone(), x, y, initial_on, tint_variant, disabled)
-    UiToggle { mode: vitro_ui.mode.solid(), solid: s, glass: g }
+    UiToggle { mode: vitro_ui.mode.solid(), solid: s, glass: g, glass_props: vitro_ui.glass.default_glass_props() }
 }
 
 pub fn toggle_glass(
@@ -88,7 +105,8 @@ pub fn toggle_draw(
     label_x: f32,
 ) needs { vitro_host.host.VitroHost } {
     if vitro_ui.mode.is_glass(u.mode) {
-        vitro_basic_glass.toggle.draw_toggle(u.glass, glass_cfg, mcfg, mut reg, label_x)
+        let eff_cfg = u.glass_props.resolve(glass_cfg)
+        vitro_basic_glass.toggle.draw_toggle(u.glass, eff_cfg, mcfg, mut reg, label_x)
     } else {
         vitro_solid.solid_toggle.draw_solid_toggle(u.solid, mcfg, mut reg, label_x)
     }
@@ -157,6 +175,159 @@ pub fn UiToggle.disabled(move u: UiToggle, d: bool) -> UiToggle {
     u.glass.core.disabled = d
     u
 }
+// --- Advanced Component Props (Neon brief 102) ---
+
+pub fn UiToggle.tint_variant(move u: UiToggle, tint_variant: i32) -> UiToggle {
+    u.tint(tint_variant)
+}
+
+pub fn UiToggle.size_preset(move u: UiToggle, sz: i32) -> UiToggle {
+    u.solid.core.size_preset = sz
+    u.glass.core.size_preset = sz
+    u
+}
+
+pub fn UiToggle.show_on_off_labels(move u: UiToggle, show: bool) -> UiToggle {
+    u.solid.core.show_on_off_labels = show
+    u.glass.core.show_on_off_labels = show
+    u
+}
+
+pub fn UiToggle.font_family(move u: UiToggle, ff: i32) -> UiToggle {
+    u.solid.core.font_family = ff
+    u.glass.core.font_family = ff
+    u
+}
+
+pub fn UiToggle.label_scale(move u: UiToggle, s: f32) -> UiToggle {
+    let clamped = vitro_basic.math.clamp_f32(s, 0.5, 4.0)
+    u.solid.core.label_scale = clamped
+    u.glass.core.label_scale = clamped
+    u
+}
+
+pub fn UiToggle.shadow(move u: UiToggle, enabled: bool) -> UiToggle {
+    u.solid.core.shadow_enabled = enabled
+    u.glass.core.shadow_enabled = enabled
+    u
+}
+
+pub fn UiToggle.reduce_motion(move u: UiToggle, r: bool) -> UiToggle {
+    u.solid.core.reduce_motion = r
+    u.glass.core.reduce_motion = r
+    u
+}
+
+pub fn UiToggle.reduce_transparency(move u: UiToggle, r: bool) -> UiToggle {
+    u.solid.core.reduce_transparency = r
+    u.glass.core.reduce_transparency = r
+    u
+}
+
+pub fn UiToggle.increase_contrast(move u: UiToggle, c: bool) -> UiToggle {
+    u.solid.core.increase_contrast = c
+    u.glass.core.increase_contrast = c
+    u
+}
+
+pub fn UiToggle.tinted_mode(move u: UiToggle, t: bool) -> UiToggle {
+    u.glass.tinted_mode = t
+    u
+}
+
+pub fn UiToggle.pointer_shimmer(move u: UiToggle, enabled: bool, strength: f32) -> UiToggle {
+    u.glass.pointer_shimmer_enabled = enabled
+    u.glass.pointer_shimmer_strength = vitro_basic.math.clamp_f32(strength, 0.0, 2.0)
+    u
+}
+
+pub fn UiToggle.group(move u: UiToggle, group_id: i32, smooth_min_k: f32) -> UiToggle {
+    u.glass.group_id = group_id
+    u.glass.smooth_min_k = vitro_basic.math.clamp_f32(smooth_min_k, 0.0, 64.0)
+    u.glass.in_group = group_id > 0
+    u
+}
+
+// --- Glass Family Declaration Controls (Neon brief 102) ---
+
+pub fn UiToggle.glass_props(move u: UiToggle, gp: vitro_ui.glass.GlassProps) -> UiToggle {
+    u.glass_props = u.glass_props.merge(gp)
+    sync_toggle_glass_props(mut u)
+    u
+}
+
+pub fn UiToggle.refraction(move u: UiToggle, strength: f32) -> UiToggle {
+    u.glass_props = u.glass_props.refraction(strength)
+    sync_toggle_glass_props(mut u)
+    u
+}
+
+pub fn UiToggle.blur(move u: UiToggle, mix: f32) -> UiToggle {
+    u.glass_props = u.glass_props.blur(mix)
+    sync_toggle_glass_props(mut u)
+    u
+}
+
+pub fn UiToggle.rim(move u: UiToggle, intensity: f32) -> UiToggle {
+    u.glass_props = u.glass_props.rim(intensity)
+    sync_toggle_glass_props(mut u)
+    u
+}
+
+pub fn UiToggle.dispersion(move u: UiToggle, spread: f32) -> UiToggle {
+    u.glass_props = u.glass_props.dispersion(spread)
+    sync_toggle_glass_props(mut u)
+    u
+}
+
+pub fn UiToggle.tint_alpha(move u: UiToggle, alpha: f32) -> UiToggle {
+    u.glass_props = u.glass_props.tint_alpha(alpha)
+    sync_toggle_glass_props(mut u)
+    u
+}
+
+pub fn UiToggle.tint_rgb(move u: UiToggle, r: f32, g: f32, b: f32) -> UiToggle {
+    u.glass_props = u.glass_props.tint_rgb(r, g, b)
+    sync_toggle_glass_props(mut u)
+    u
+}
+
+pub fn UiToggle.tint_rgba(move u: UiToggle, r: f32, g: f32, b: f32, alpha: f32) -> UiToggle {
+    u.glass_props = u.glass_props.tint_rgba(r, g, b, alpha)
+    sync_toggle_glass_props(mut u)
+    u
+}
+
+pub fn UiToggle.clarity(move u: UiToggle, bias: f32) -> UiToggle {
+    u.glass_props = u.glass_props.clarity(bias)
+    sync_toggle_glass_props(mut u)
+    u
+}
+
+pub fn UiToggle.bevel(move u: UiToggle, px: f32) -> UiToggle {
+    u.glass_props = u.glass_props.bevel(px)
+    sync_toggle_glass_props(mut u)
+    u
+}
+
+pub fn UiToggle.glass_preset(move u: UiToggle, material_preset: i32) -> UiToggle {
+    u.glass_props = u.glass_props.preset(material_preset)
+    sync_toggle_glass_props(mut u)
+    u
+}
+
+pub fn UiToggle.set_glass_props(mut u: UiToggle, gp: vitro_ui.glass.GlassProps) {
+    u.glass_props = u.glass_props.merge(gp)
+    sync_toggle_glass_props(mut u)
+}
+
+pub fn UiToggle.resolved_glass_cfg(
+    u: UiToggle,
+    base: vitro_basic_glass.material.GlassSurfaceConfig,
+) -> vitro_basic_glass.material.GlassSurfaceConfig {
+    u.glass_props.resolve(base)
+}
+
 
 // --- Runtime Mutation, Layout Placement, Events & Core Escape Hatch ---
 
@@ -236,7 +407,8 @@ pub fn UiToggle.on_change(mut u: UiToggle, mut frame: vitro_ui.app.Frame, handle
 
 pub fn UiToggle.render(u: UiToggle, mut frame: vitro_ui.app.Frame, label_x: f32) needs { vitro_host.host.VitroHost } {
     if vitro_ui.mode.is_glass(u.mode) {
-        vitro_basic_glass.toggle.draw_toggle(u.glass, frame.glass_cfg, frame.mcfg, mut frame.registry, label_x)
+        let eff_cfg = u.glass_props.resolve(frame.glass_cfg)
+        vitro_basic_glass.toggle.draw_toggle(u.glass, eff_cfg, frame.mcfg, mut frame.registry, label_x)
     } else {
         let env = frame.solid_env()
         vitro_solid.solid_toggle.draw_solid_toggle_with_env(u.solid, frame.mcfg, mut frame.registry, label_x, env)

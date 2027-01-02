@@ -4,7 +4,24 @@ pub struct UiSearchField {
     pub mode: vitro_ui.mode.SurfaceMode,
     pub solid: vitro_solid.solid_searchfield.SolidSearchFieldState,
     pub glass: vitro_basic_glass.searchfield.SearchFieldState,
+    pub glass_props: vitro_ui.glass.GlassProps,
 }
+fn sync_searchfield_glass_props(mut u: UiSearchField) {
+    if u.glass_props.has_tint_rgb {
+        u.solid.custom_tint_enabled = true
+        u.solid.tint_r = u.glass_props.tint_r
+        u.solid.tint_g = u.glass_props.tint_g
+        u.solid.tint_b = u.glass_props.tint_b
+        u.glass.custom_tint_enabled = true
+        u.glass.tint_r = u.glass_props.tint_r
+        u.glass.tint_g = u.glass_props.tint_g
+        u.glass.tint_b = u.glass_props.tint_b
+    }
+    if u.glass_props.has_preset {
+        u.glass.material_preset = u.glass_props.preset
+    }
+}
+
 
 pub fn searchfield_solid(
     id: str,
@@ -21,7 +38,7 @@ pub fn searchfield_solid(
     let g = vitro_basic_glass.searchfield.searchfield_new(
         id, x, y, collapsed_w, expanded_w, height, placeholder,
     )
-    UiSearchField { mode: vitro_ui.mode.solid(), solid: s, glass: g }
+    UiSearchField { mode: vitro_ui.mode.solid(), solid: s, glass: g, glass_props: vitro_ui.glass.default_glass_props() }
 }
 
 pub fn searchfield_glass(
@@ -86,7 +103,8 @@ pub fn searchfield_draw(
     mut reg: vitro_basic.registry.SceneRegistry,
 ) needs { vitro_host.host.VitroHost } {
     if vitro_ui.mode.is_glass(u.mode) {
-        vitro_basic_glass.searchfield.draw_searchfield(u.glass, glass_cfg, mut reg)
+        let eff_cfg = u.glass_props.resolve(glass_cfg)
+        vitro_basic_glass.searchfield.draw_searchfield(u.glass, eff_cfg, mut reg)
     } else {
         vitro_solid.solid_searchfield.draw_solid_searchfield(u.solid, mut reg)
     }
@@ -156,6 +174,158 @@ pub fn UiSearchField.height(move u: UiSearchField, h: f32) -> UiSearchField {
 pub fn UiSearchField.in_rect(move u: UiSearchField, r: vitro_basic.layout_core.LayoutRect) -> UiSearchField {
     u.at(r.x, r.y).width(r.w).height(r.h)
 }
+// --- Advanced Component Props (Neon brief 102) ---
+
+pub fn UiSearchField.placeholder(move u: UiSearchField, ph: str) -> UiSearchField {
+    u.solid.core.field.placeholder = ph.clone()
+    u.glass.core.field.placeholder = ph.clone()
+    u
+}
+
+pub fn UiSearchField.text(move u: UiSearchField, text: str) -> UiSearchField {
+    u.solid.core.field.text = text.clone()
+    u.glass.core.field.text = text.clone()
+    u
+}
+
+pub fn UiSearchField.disabled(move u: UiSearchField, d: bool) -> UiSearchField {
+    u.solid.core.field.disabled = d
+    u.glass.core.field.disabled = d
+    u
+}
+
+pub fn UiSearchField.max_length(move u: UiSearchField, len: i32) -> UiSearchField {
+    let clamped = if len < 0 { 0 } else { len }
+    u.solid.core.field.max_length = clamped
+    u.glass.core.field.max_length = clamped
+    u
+}
+
+pub fn UiSearchField.recent_popover(move u: UiSearchField, show: bool, max_items: i32) -> UiSearchField {
+    let clamped = if max_items < 0 { 0 } else { max_items }
+    u.solid.core.show_recent_popover = show
+    u.solid.core.max_recent_items = clamped
+    u.glass.core.show_recent_popover = show
+    u.glass.core.max_recent_items = clamped
+    u
+}
+
+pub fn UiSearchField.popover_header(move u: UiSearchField, header: str) -> UiSearchField {
+    u.solid.core.popover_header_text = header.clone()
+    u.glass.core.popover_header_text = header.clone()
+    u
+}
+
+pub fn UiSearchField.popover_radius(move u: UiSearchField, r: f32) -> UiSearchField {
+    let clamped = vitro_basic.math.clamp_f32(r, 0.0, 48.0)
+    u.solid.core.popover_radius = clamped
+    u.glass.core.popover_radius = clamped
+    u
+}
+
+pub fn UiSearchField.popover_neck(move u: UiSearchField, k: f32) -> UiSearchField {
+    u.glass.popover_neck_k = vitro_basic.math.clamp_f32(k, 0.0, 48.0)
+    u
+}
+
+pub fn UiSearchField.font_family(move u: UiSearchField, ff: i32) -> UiSearchField {
+    u.solid.core.field.font_family = ff
+    u.glass.core.field.font_family = ff
+    u
+}
+
+pub fn UiSearchField.shadow(move u: UiSearchField, enabled: bool) -> UiSearchField {
+    u.solid.shadow_enabled = enabled
+    u
+}
+
+pub fn UiSearchField.group(move u: UiSearchField, group_id: i32, smooth_min_k: f32) -> UiSearchField {
+    u.glass.group_id = group_id
+    u.glass.smooth_min_k = vitro_basic.math.clamp_f32(smooth_min_k, 0.0, 64.0)
+    u.glass.in_group = group_id > 0
+    u
+}
+
+// --- Glass Family Declaration Controls (Neon brief 102) ---
+
+pub fn UiSearchField.glass_props(move u: UiSearchField, gp: vitro_ui.glass.GlassProps) -> UiSearchField {
+    u.glass_props = u.glass_props.merge(gp)
+    sync_searchfield_glass_props(mut u)
+    u
+}
+
+pub fn UiSearchField.refraction(move u: UiSearchField, strength: f32) -> UiSearchField {
+    u.glass_props = u.glass_props.refraction(strength)
+    sync_searchfield_glass_props(mut u)
+    u
+}
+
+pub fn UiSearchField.blur(move u: UiSearchField, mix: f32) -> UiSearchField {
+    u.glass_props = u.glass_props.blur(mix)
+    sync_searchfield_glass_props(mut u)
+    u
+}
+
+pub fn UiSearchField.rim(move u: UiSearchField, intensity: f32) -> UiSearchField {
+    u.glass_props = u.glass_props.rim(intensity)
+    sync_searchfield_glass_props(mut u)
+    u
+}
+
+pub fn UiSearchField.dispersion(move u: UiSearchField, spread: f32) -> UiSearchField {
+    u.glass_props = u.glass_props.dispersion(spread)
+    sync_searchfield_glass_props(mut u)
+    u
+}
+
+pub fn UiSearchField.tint_alpha(move u: UiSearchField, alpha: f32) -> UiSearchField {
+    u.glass_props = u.glass_props.tint_alpha(alpha)
+    sync_searchfield_glass_props(mut u)
+    u
+}
+
+pub fn UiSearchField.tint_rgb(move u: UiSearchField, r: f32, g: f32, b: f32) -> UiSearchField {
+    u.glass_props = u.glass_props.tint_rgb(r, g, b)
+    sync_searchfield_glass_props(mut u)
+    u
+}
+
+pub fn UiSearchField.tint_rgba(move u: UiSearchField, r: f32, g: f32, b: f32, alpha: f32) -> UiSearchField {
+    u.glass_props = u.glass_props.tint_rgba(r, g, b, alpha)
+    sync_searchfield_glass_props(mut u)
+    u
+}
+
+pub fn UiSearchField.clarity(move u: UiSearchField, bias: f32) -> UiSearchField {
+    u.glass_props = u.glass_props.clarity(bias)
+    sync_searchfield_glass_props(mut u)
+    u
+}
+
+pub fn UiSearchField.bevel(move u: UiSearchField, px: f32) -> UiSearchField {
+    u.glass_props = u.glass_props.bevel(px)
+    sync_searchfield_glass_props(mut u)
+    u
+}
+
+pub fn UiSearchField.glass_preset(move u: UiSearchField, material_preset: i32) -> UiSearchField {
+    u.glass_props = u.glass_props.preset(material_preset)
+    sync_searchfield_glass_props(mut u)
+    u
+}
+
+pub fn UiSearchField.set_glass_props(mut u: UiSearchField, gp: vitro_ui.glass.GlassProps) {
+    u.glass_props = u.glass_props.merge(gp)
+    sync_searchfield_glass_props(mut u)
+}
+
+pub fn UiSearchField.resolved_glass_cfg(
+    u: UiSearchField,
+    base: vitro_basic_glass.material.GlassSurfaceConfig,
+) -> vitro_basic_glass.material.GlassSurfaceConfig {
+    u.glass_props.resolve(base)
+}
+
 
 pub fn UiSearchField.core(u: UiSearchField) -> vitro_basic.searchfield_core.SearchFieldCore {
     searchfield_core(u)

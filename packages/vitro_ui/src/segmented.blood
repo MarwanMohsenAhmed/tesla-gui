@@ -4,7 +4,24 @@ pub struct UiSegmented {
     pub mode: vitro_ui.mode.SurfaceMode,
     pub solid: vitro_solid.solid_segmented.SolidSegmentedState,
     pub glass: vitro_basic_glass.segmented.SegmentedControlState,
+    pub glass_props: vitro_ui.glass.GlassProps,
 }
+fn sync_segmented_glass_props(mut u: UiSegmented) {
+    if u.glass_props.has_tint_rgb {
+        u.solid.core.use_custom_tint = true
+        u.solid.core.custom_tint_r = u.glass_props.tint_r
+        u.solid.core.custom_tint_g = u.glass_props.tint_g
+        u.solid.core.custom_tint_b = u.glass_props.tint_b
+        u.glass.core.use_custom_tint = true
+        u.glass.core.custom_tint_r = u.glass_props.tint_r
+        u.glass.core.custom_tint_g = u.glass_props.tint_g
+        u.glass.core.custom_tint_b = u.glass_props.tint_b
+    }
+    if u.glass_props.has_preset {
+        u.glass.material_preset = u.glass_props.preset
+    }
+}
+
 
 pub fn segmented_solid(
     id: str,
@@ -22,7 +39,7 @@ pub fn segmented_solid(
     let g = vitro_basic_glass.segmented.segmented_new(
         id, x, y, width, height, items.clone(), initial_idx, tint_variant,
     )
-    UiSegmented { mode: vitro_ui.mode.solid(), solid: s, glass: g }
+    UiSegmented { mode: vitro_ui.mode.solid(), solid: s, glass: g, glass_props: vitro_ui.glass.default_glass_props() }
 }
 
 pub fn segmented_glass(
@@ -92,7 +109,8 @@ pub fn segmented_draw(
     mut reg: vitro_basic.registry.SceneRegistry,
 ) needs { vitro_host.host.VitroHost } {
     if vitro_ui.mode.is_glass(u.mode) {
-        vitro_basic_glass.segmented.draw_segmented(u.glass, glass_cfg, mcfg, mut reg)
+        let eff_cfg = u.glass_props.resolve(glass_cfg)
+        vitro_basic_glass.segmented.draw_segmented(u.glass, eff_cfg, mcfg, mut reg)
     } else {
         vitro_solid.solid_segmented.draw_solid_segmented(u.solid, mcfg, mut reg)
     }
@@ -158,6 +176,168 @@ pub fn UiSegmented.selected(move u: UiSegmented, idx: i32) -> UiSegmented {
     u.glass.core.selected_index = idx
     u
 }
+// --- Advanced Component Props (Neon brief 102) ---
+
+pub fn UiSegmented.tint_variant(move u: UiSegmented, v: i32) -> UiSegmented {
+    u.solid.core.tint_variant = v
+    u.glass.core.tint_variant = v
+    u
+}
+
+pub fn UiSegmented.size_preset(move u: UiSegmented, sz: i32) -> UiSegmented {
+    u.solid.core.size_preset = sz
+    u.glass.core.size_preset = sz
+    u
+}
+
+pub fn UiSegmented.disabled(move u: UiSegmented, d: bool) -> UiSegmented {
+    u.solid.core.disabled = d
+    u.glass.core.disabled = d
+    u
+}
+
+pub fn UiSegmented.dividers(move u: UiSegmented, show: bool) -> UiSegmented {
+    u.solid.core.show_dividers = show
+    u.glass.core.show_dividers = show
+    u
+}
+
+pub fn UiSegmented.inner_pad(move u: UiSegmented, px: f32) -> UiSegmented {
+    let clamped = vitro_basic.math.clamp_f32(px, 0.0, 24.0)
+    u.solid.core.inner_pad_px = clamped
+    u.glass.core.inner_pad_px = clamped
+    u
+}
+
+pub fn UiSegmented.text_dir(move u: UiSegmented, dir: i32) -> UiSegmented {
+    u.solid.core.text_dir = dir
+    u.glass.core.text_dir = dir
+    u
+}
+
+pub fn UiSegmented.font_family(move u: UiSegmented, ff: i32) -> UiSegmented {
+    u.solid.core.font_family = ff
+    u.glass.core.font_family = ff
+    u
+}
+
+pub fn UiSegmented.label_scale(move u: UiSegmented, s: f32) -> UiSegmented {
+    let clamped = vitro_basic.math.clamp_f32(s, 0.5, 4.0)
+    u.solid.core.label_scale = clamped
+    u.glass.core.label_scale = clamped
+    u
+}
+
+pub fn UiSegmented.shadow(move u: UiSegmented, enabled: bool) -> UiSegmented {
+    u.solid.shadow_enabled = enabled
+    u
+}
+
+pub fn UiSegmented.reduce_motion(move u: UiSegmented, r: bool) -> UiSegmented {
+    u.solid.core.reduce_motion = r
+    u.glass.core.reduce_motion = r
+    u
+}
+
+pub fn UiSegmented.reduce_transparency(move u: UiSegmented, r: bool) -> UiSegmented {
+    u.solid.core.reduce_transparency = r
+    u.glass.core.reduce_transparency = r
+    u
+}
+
+pub fn UiSegmented.increase_contrast(move u: UiSegmented, c: bool) -> UiSegmented {
+    u.solid.core.increase_contrast = c
+    u.glass.core.increase_contrast = c
+    u
+}
+
+pub fn UiSegmented.group(move u: UiSegmented, group_id: i32, smooth_min_k: f32) -> UiSegmented {
+    u.glass.group_id = group_id
+    u.glass.smooth_min_k = vitro_basic.math.clamp_f32(smooth_min_k, 0.0, 64.0)
+    u.glass.in_group = group_id > 0
+    u
+}
+
+// --- Glass Family Declaration Controls (Neon brief 102) ---
+
+pub fn UiSegmented.glass_props(move u: UiSegmented, gp: vitro_ui.glass.GlassProps) -> UiSegmented {
+    u.glass_props = u.glass_props.merge(gp)
+    sync_segmented_glass_props(mut u)
+    u
+}
+
+pub fn UiSegmented.refraction(move u: UiSegmented, strength: f32) -> UiSegmented {
+    u.glass_props = u.glass_props.refraction(strength)
+    sync_segmented_glass_props(mut u)
+    u
+}
+
+pub fn UiSegmented.blur(move u: UiSegmented, mix: f32) -> UiSegmented {
+    u.glass_props = u.glass_props.blur(mix)
+    sync_segmented_glass_props(mut u)
+    u
+}
+
+pub fn UiSegmented.rim(move u: UiSegmented, intensity: f32) -> UiSegmented {
+    u.glass_props = u.glass_props.rim(intensity)
+    sync_segmented_glass_props(mut u)
+    u
+}
+
+pub fn UiSegmented.dispersion(move u: UiSegmented, spread: f32) -> UiSegmented {
+    u.glass_props = u.glass_props.dispersion(spread)
+    sync_segmented_glass_props(mut u)
+    u
+}
+
+pub fn UiSegmented.tint_alpha(move u: UiSegmented, alpha: f32) -> UiSegmented {
+    u.glass_props = u.glass_props.tint_alpha(alpha)
+    sync_segmented_glass_props(mut u)
+    u
+}
+
+pub fn UiSegmented.tint_rgb(move u: UiSegmented, r: f32, g: f32, b: f32) -> UiSegmented {
+    u.glass_props = u.glass_props.tint_rgb(r, g, b)
+    sync_segmented_glass_props(mut u)
+    u
+}
+
+pub fn UiSegmented.tint_rgba(move u: UiSegmented, r: f32, g: f32, b: f32, alpha: f32) -> UiSegmented {
+    u.glass_props = u.glass_props.tint_rgba(r, g, b, alpha)
+    sync_segmented_glass_props(mut u)
+    u
+}
+
+pub fn UiSegmented.clarity(move u: UiSegmented, bias: f32) -> UiSegmented {
+    u.glass_props = u.glass_props.clarity(bias)
+    sync_segmented_glass_props(mut u)
+    u
+}
+
+pub fn UiSegmented.bevel(move u: UiSegmented, px: f32) -> UiSegmented {
+    u.glass_props = u.glass_props.bevel(px)
+    sync_segmented_glass_props(mut u)
+    u
+}
+
+pub fn UiSegmented.glass_preset(move u: UiSegmented, material_preset: i32) -> UiSegmented {
+    u.glass_props = u.glass_props.preset(material_preset)
+    sync_segmented_glass_props(mut u)
+    u
+}
+
+pub fn UiSegmented.set_glass_props(mut u: UiSegmented, gp: vitro_ui.glass.GlassProps) {
+    u.glass_props = u.glass_props.merge(gp)
+    sync_segmented_glass_props(mut u)
+}
+
+pub fn UiSegmented.resolved_glass_cfg(
+    u: UiSegmented,
+    base: vitro_basic_glass.material.GlassSurfaceConfig,
+) -> vitro_basic_glass.material.GlassSurfaceConfig {
+    u.glass_props.resolve(base)
+}
+
 
 pub fn UiSegmented.core(u: UiSegmented) -> vitro_basic.segmented_core.SegmentedCore {
     segmented_core(u)

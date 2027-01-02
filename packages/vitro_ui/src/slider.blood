@@ -4,7 +4,24 @@ pub struct UiSlider {
     pub mode: vitro_ui.mode.SurfaceMode,
     pub solid: vitro_solid.solid_slider.SolidSliderState,
     pub glass: vitro_basic_glass.slider.GlassSliderState,
+    pub glass_props: vitro_ui.glass.GlassProps,
 }
+fn sync_slider_glass_props(mut u: UiSlider) {
+    if u.glass_props.has_tint_rgb {
+        u.solid.core.use_custom_tint = true
+        u.solid.core.custom_tint_r = u.glass_props.tint_r
+        u.solid.core.custom_tint_g = u.glass_props.tint_g
+        u.solid.core.custom_tint_b = u.glass_props.tint_b
+        u.glass.core.use_custom_tint = true
+        u.glass.core.custom_tint_r = u.glass_props.tint_r
+        u.glass.core.custom_tint_g = u.glass_props.tint_g
+        u.glass.core.custom_tint_b = u.glass_props.tint_b
+    }
+    if u.glass_props.has_preset {
+        u.glass.glass_variant = u.glass_props.preset
+    }
+}
+
 
 pub fn slider_solid(
     id: str,
@@ -28,7 +45,7 @@ pub fn slider_solid(
     let g = vitro_basic_glass.slider.slider_new(
         id, label, unit, x, y, width, min_val, max_val, step, initial_val, tint_variant, show_bubble, tick_count, disabled,
     )
-    UiSlider { mode: vitro_ui.mode.solid(), solid: s, glass: g }
+    UiSlider { mode: vitro_ui.mode.solid(), solid: s, glass: g, glass_props: vitro_ui.glass.default_glass_props() }
 }
 
 pub fn slider_glass(
@@ -110,7 +127,8 @@ pub fn slider_draw(
     mut reg: vitro_basic.registry.SceneRegistry,
 ) needs { vitro_host.host.VitroHost } {
     if vitro_ui.mode.is_glass(u.mode) {
-        vitro_basic_glass.slider.draw_slider(u.glass, glass_cfg, mcfg, mut reg)
+        let eff_cfg = u.glass_props.resolve(glass_cfg)
+        vitro_basic_glass.slider.draw_slider(u.glass, eff_cfg, mcfg, mut reg)
     } else {
         vitro_solid.solid_slider.draw_solid_slider(u.solid, mcfg, mut reg)
     }
@@ -192,6 +210,175 @@ pub fn UiSlider.disabled(move u: UiSlider, d: bool) -> UiSlider {
     u.glass.core.disabled = d
     u
 }
+// --- Advanced Component Props (Neon brief 102) ---
+
+pub fn UiSlider.label(move u: UiSlider, label: str) -> UiSlider {
+    u.solid.core.label = label.clone()
+    u.glass.core.label = label.clone()
+    u
+}
+
+pub fn UiSlider.tint_variant(move u: UiSlider, v: i32) -> UiSlider {
+    u.solid.core.tint_variant = v
+    u.glass.core.tint_variant = v
+    u
+}
+
+pub fn UiSlider.show_bubble(move u: UiSlider, show: bool) -> UiSlider {
+    u.solid.core.show_bubble = show
+    u.glass.core.show_bubble = show
+    u
+}
+
+pub fn UiSlider.ticks(move u: UiSlider, count: i32) -> UiSlider {
+    let clamped = if count < 0 { 0 } else { count }
+    u.solid.core.tick_count = clamped
+    u.glass.core.tick_count = clamped
+    u
+}
+
+pub fn UiSlider.track_height(move u: UiSlider, px: f32) -> UiSlider {
+    let clamped = vitro_basic.math.clamp_f32(px, 2.0, 24.0)
+    u.solid.core.track_height_px = clamped
+    u.glass.core.track_height_px = clamped
+    u
+}
+
+pub fn UiSlider.font_family(move u: UiSlider, ff: i32) -> UiSlider {
+    u.solid.core.font_family = ff
+    u.glass.core.font_family = ff
+    u
+}
+
+pub fn UiSlider.label_scale(move u: UiSlider, s: f32) -> UiSlider {
+    let clamped = vitro_basic.math.clamp_f32(s, 0.5, 4.0)
+    u.solid.core.label_scale = clamped
+    u.glass.core.label_scale = clamped
+    u
+}
+
+pub fn UiSlider.shadow(move u: UiSlider, enabled: bool) -> UiSlider {
+    u.solid.core.shadow_enabled = enabled
+    u.glass.core.shadow_enabled = enabled
+    u
+}
+
+pub fn UiSlider.reduce_motion(move u: UiSlider, r: bool) -> UiSlider {
+    u.solid.core.reduce_motion = r
+    u.glass.core.reduce_motion = r
+    u
+}
+
+pub fn UiSlider.reduce_transparency(move u: UiSlider, r: bool) -> UiSlider {
+    u.solid.core.reduce_transparency = r
+    u.glass.core.reduce_transparency = r
+    u
+}
+
+pub fn UiSlider.increase_contrast(move u: UiSlider, c: bool) -> UiSlider {
+    u.solid.core.increase_contrast = c
+    u.glass.core.increase_contrast = c
+    u
+}
+
+pub fn UiSlider.tinted_mode(move u: UiSlider, t: bool) -> UiSlider {
+    u.glass.tinted_mode = t
+    u
+}
+
+pub fn UiSlider.pointer_shimmer(move u: UiSlider, enabled: bool, strength: f32) -> UiSlider {
+    u.glass.pointer_shimmer_enabled = enabled
+    u.glass.pointer_shimmer_strength = vitro_basic.math.clamp_f32(strength, 0.0, 2.0)
+    u
+}
+
+pub fn UiSlider.group(move u: UiSlider, group_id: i32, smooth_min_k: f32) -> UiSlider {
+    u.glass.group_id = group_id
+    u.glass.smooth_min_k = vitro_basic.math.clamp_f32(smooth_min_k, 0.0, 64.0)
+    u.glass.in_group = group_id > 0
+    u
+}
+
+// --- Glass Family Declaration Controls (Neon brief 102) ---
+
+pub fn UiSlider.glass_props(move u: UiSlider, gp: vitro_ui.glass.GlassProps) -> UiSlider {
+    u.glass_props = u.glass_props.merge(gp)
+    sync_slider_glass_props(mut u)
+    u
+}
+
+pub fn UiSlider.refraction(move u: UiSlider, strength: f32) -> UiSlider {
+    u.glass_props = u.glass_props.refraction(strength)
+    sync_slider_glass_props(mut u)
+    u
+}
+
+pub fn UiSlider.blur(move u: UiSlider, mix: f32) -> UiSlider {
+    u.glass_props = u.glass_props.blur(mix)
+    sync_slider_glass_props(mut u)
+    u
+}
+
+pub fn UiSlider.rim(move u: UiSlider, intensity: f32) -> UiSlider {
+    u.glass_props = u.glass_props.rim(intensity)
+    sync_slider_glass_props(mut u)
+    u
+}
+
+pub fn UiSlider.dispersion(move u: UiSlider, spread: f32) -> UiSlider {
+    u.glass_props = u.glass_props.dispersion(spread)
+    sync_slider_glass_props(mut u)
+    u
+}
+
+pub fn UiSlider.tint_alpha(move u: UiSlider, alpha: f32) -> UiSlider {
+    u.glass_props = u.glass_props.tint_alpha(alpha)
+    sync_slider_glass_props(mut u)
+    u
+}
+
+pub fn UiSlider.tint_rgb(move u: UiSlider, r: f32, g: f32, b: f32) -> UiSlider {
+    u.glass_props = u.glass_props.tint_rgb(r, g, b)
+    sync_slider_glass_props(mut u)
+    u
+}
+
+pub fn UiSlider.tint_rgba(move u: UiSlider, r: f32, g: f32, b: f32, alpha: f32) -> UiSlider {
+    u.glass_props = u.glass_props.tint_rgba(r, g, b, alpha)
+    sync_slider_glass_props(mut u)
+    u
+}
+
+pub fn UiSlider.clarity(move u: UiSlider, bias: f32) -> UiSlider {
+    u.glass_props = u.glass_props.clarity(bias)
+    sync_slider_glass_props(mut u)
+    u
+}
+
+pub fn UiSlider.bevel(move u: UiSlider, px: f32) -> UiSlider {
+    u.glass_props = u.glass_props.bevel(px)
+    sync_slider_glass_props(mut u)
+    u
+}
+
+pub fn UiSlider.glass_preset(move u: UiSlider, material_preset: i32) -> UiSlider {
+    u.glass_props = u.glass_props.preset(material_preset)
+    sync_slider_glass_props(mut u)
+    u
+}
+
+pub fn UiSlider.set_glass_props(mut u: UiSlider, gp: vitro_ui.glass.GlassProps) {
+    u.glass_props = u.glass_props.merge(gp)
+    sync_slider_glass_props(mut u)
+}
+
+pub fn UiSlider.resolved_glass_cfg(
+    u: UiSlider,
+    base: vitro_basic_glass.material.GlassSurfaceConfig,
+) -> vitro_basic_glass.material.GlassSurfaceConfig {
+    u.glass_props.resolve(base)
+}
+
 
 pub fn UiSlider.place_in(mut u: UiSlider, r: vitro_basic.layout_core.LayoutRect) {
     u.solid.core.x = r.x
